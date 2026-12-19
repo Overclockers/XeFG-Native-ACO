@@ -63,7 +63,8 @@ def physical(path):
 
 
 def label(folder):
-    return 'matrix45/'+folder.name if folder.parent.name=='matrix45' else folder.name
+    parent=folder.parent.name
+    return parent+'/'+folder.name if parent in ('matrix45','matrix26timed') else folder.name
 
 
 def verify(folder,cfg):

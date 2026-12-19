@@ -69,30 +69,35 @@ def matrix(root, release, widths=()):
     return records
 
 
-def timed(folder, base, release, width):
+def timed(folder, base, release, width, n=4, samples=480):
     size,expected,control=EXTENTS[width]
+    if n!=4:
+        require(width in (3840,2560) and n in (2,3,5,6),'unsupported multiplier check')
+        expected=control='fused-758-plain' if width==3840 else 'fused=false'
     cfg=json.loads((folder/'pins.json').read_bytes())
-    require(cfg['dimensions']==size and cfg['n']==4 and cfg['fmt']==24
-            and cfg['samples']==cfg['verify']==480 and not cfg['flags'] and cfg['scene']=='walk'
+    require(cfg['dimensions']==size and cfg['n']==n and cfg['fmt']==24
+            and cfg['samples']==samples and cfg['verify']==(480 if samples==480 else 8)
+            and not cfg['flags'] and cfg['scene']=='walk'
             and cfg['plugins']['A']==base and not cfg['profile'],'wrong primary')
     item=validate_case(folder,release,False,expected)
-    require(item['records']==3388,'incomplete primary readback')
+    require(item['records']==(cfg['verify']+4)*(n+3),'incomplete primary readback')
     measurements=json.loads((folder/'runs.json').read_bytes())
     for r in measurements:
         p=folder/'{load}-{index:02}-{arm}.csv'.format(**r)
         require(r['raw']==digest(p),p)
         data=rows(p)
         log=p.with_suffix('.log').read_text(errors='replace')
-        check_route(data,log,4)
+        check_route(data,log,n)
         marker=expected if r['arm']=='B' else control
-        for phase in (1,2,3):
-            events=[s for s in log.splitlines() if f'dispatch phase={phase}/3 ' in s]
+        for phase in range(1,n):
+            events=[s for s in log.splitlines() if f'dispatch phase={phase}/{n-1} ' in s]
             require(events and all(marker in s for s in events),p)
-        require(all(r[k]==v for k,v in metrics(data,4,480).items()),p)
+        require(all(r[k]==v for k,v in metrics(data,n,samples).items()),p)
     report=compare(measurements)
     require(set(report)==set(cfg['loads']) and len(cfg['loads'])==len(report),'incorrect load manifest')
-    for load,fields in report.items():
-        require(all(not v['repeatable_loss'] for v in fields.values()),(folder,load,'regression'))
+    if samples==480:
+        for load,fields in report.items():
+            require(all(not v['repeatable_loss'] for v in fields.values()),(folder,load,'regression'))
     return cfg,item,report
 
 
@@ -134,6 +139,49 @@ def bundle(out, release, base, label='E45d'):
     print(archive,digest(archive))
 
 
+def wide_checks(args,release):
+    from audit_evidence import audit
+    from fault_evidence import audit as fault
+    from verify_dll import verify_dll
+    require(args.wide_tail and args.wide_missing and args.wide_stress and args.qhd and args.stress,
+            'missing cumulative E26 evidence')
+    verify_dll(args.release)
+    data=audit(args.wide_tail)
+    require(data['packed_tails']==data['physical_phases']==1440 and
+            data['dispatches']['candidate'].get(788)==1440 and data['readbacks']==3388,
+            'incomplete 788 trace')
+    failure=fault(args.wide_missing)
+    require(failure['case']=='missing resource 788' and failure['records']==84,'wrong fault control')
+    names='jitter hud unshared drs forward rgba bgra switch cut reset'.split()
+    wide=[validate_case(args.wide_stress/name,release) for name in names]
+    for row in wide:
+        require(row['resolution']==EXTENTS[3440][0],row['case'])
+        if row['case'] in ('jitter','hud','unshared','forward','rgba','bgra'):
+            require('fused-788-plain' not in row['paths'],row['case'])
+        elif row['case'] in ('reset','cut'):
+            require('fused-788-plain' in row['paths'],row['case'])
+    dump(args.out/'stressWide.csv',wide)
+    primary(args.qhd,digest(args.base),release,2560,args.qhd_repeat)
+
+
+def multipliers(root, repeats, base, release):
+    pending={}
+    for n in (2,3,5,6):
+        for width in (3840,2560):
+            cfg,_,report=timed(root/f'{width}-{n}x',base,release,width,n,192)
+            require(set(report)=={'idle'},'expected one multiplier short run')
+            if any(v['repeatable_loss'] for v in report['idle'].values()):
+                pending[width,n]=cfg
+    for folder in repeats:
+        cfg=json.loads((folder/'pins.json').read_bytes())
+        key=cfg['dimensions'][0],cfg['n']
+        require(key in pending,('not an unresolved regression',folder))
+        old=pending.pop(key)
+        require(cfg==dict(old,verify=480,samples=480),'multiplier confirmation conditions changed')
+        timed(folder,base,release,*key)
+    require(not pending,('unconfirmed short-run regression',list(pending)))
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--base',type=Path,default=OUT/'base/bin'/DLL)
@@ -143,7 +191,12 @@ def main():
     p.add_argument('--wide',type=Path,help='E26 protected 3440x1440 confirmation')
     p.add_argument('--fhd',type=Path,help='E26 protected 1920x1080 confirmation')
     p.add_argument('--wide-repeat',type=Path,help='One independent repeat of all uncertain wide loads')
+    for name in ('wide-tail','wide-missing','wide-stress','qhd'):
+        p.add_argument('--'+name,type=Path)
     p.add_argument('--primary-repeat',type=Path,help='One independent repeat of all uncertain UHD loads')
+    p.add_argument('--qhd-repeat',type=Path,help='One independent repeat of all uncertain QHD loads')
+    p.add_argument('--multipliers',type=Path)
+    p.add_argument('--multiplier-repeat',action='append',type=Path,default=[])
     p.add_argument('--package',type=Path)
     args=p.parse_args()
     for dll in [args.base,args.release]:
@@ -162,6 +215,11 @@ def main():
                 and sorted(build['extents'])==sorted(widths),'extent build mismatch')
     result=matrix(args.matrix,release,widths)
     args.out.mkdir(exist_ok=True,parents=True)
+    if args.wide:
+        require(args.multipliers,'include secondary multiplier tests for a cumulative release')
+        wide_checks(args,release)
+    if args.multipliers:
+        multipliers(args.multipliers,args.multiplier_repeat,digest(args.base),release)
     version='26' if widths else '45'
     dump(args.out/f'matrix{version}.csv',result)
     if args.stress:

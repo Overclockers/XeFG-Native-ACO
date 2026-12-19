@@ -1192,10 +1192,14 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	// Only the measured gfx1201 QHD configuration can defer the 681 tail.
 	const bool qhdTail = w == 2560 && h == 1440 && frameCount == 3 && tenBit && inverted &&
 		rw == 1706 && rh == 960 && prevSize.x == rw && prevSize.y == rh;
-	const bool fuseTail = (navi31 ? settings.navi31TailFusion && nativeImages : (uhd || qhdTail) && useOutputHooks) &&
+	const bool cellTail = !navi31 && frameCount == 3 && timedShare && time == 0.0f &&
+		inverted && tenBit && prevSize.x == rw && prevSize.y == rh &&
+		((w == 3440 && h == 1440 && rw == 2293 && rh == 960));
+	const bool fuseTail = (navi31 ? settings.navi31TailFusion && nativeImages : (uhd || qhdTail || cellTail) && useOutputHooks) &&
 		settings.uiMode == XEFGD_UI_MODE_AUTO && mark == NetworkPort::ColorMark::WithCamera && !debugLines;
 	DirectOutput::Scope direct(useOutputHooks || fuseTail, useOutputHooks && canRedirect ? output : nullptr);
 	direct.fuseTail = fuseTail;
+	direct.cellTailWidth = fuseTail && cellTail ? w : 0;
 	direct.pairProjection = fuseTail && uhd && !navi31 && frameCount == 3 && timedShare && time == 0.0f &&
 		inverted && tenBit && rw == 2560 && rh == 1440 && prevSize.x == rw && prevSize.y == rh;
 		direct.outputIndex = frameIndex - 1;

@@ -188,3 +188,27 @@ python %R%\variable.py obj\gfx12\dynamic45 obj\gfx12\variableRepeat --out obj\gf
 E19 和 E30 的诊断 DLL 在同一变体上加 --probe，用 --profile tensors --fusion E19 或 E30 校验物理派发和张量。645-stacked 需要三份同时就绪的输入，编译后不生成可直接替换 645 的清单。单相位实验 645-strips 按三段分别读取原始边界。E10a、E46、E47 用 E45d 作计时对照。
 
 traverse 的相机沿近街轨迹行进。variable 在额外视图和独立计算队列上施加可变负载，每 40 个位置变一次。回放逐批校验视图数量，并保持输入视图不变。variable.py 对两轮交叉试验按相同的 480 个动画位置重新分组，保留全部样本。projection_cost.py 还会核对诊断与计时进程的宿主身份、输入和图像读回。
+
+## 累计版本复核
+
+以下示例继续使用前文的 W、P 和 U。受保护的超宽版按编译清单重建，verify_dll.py 以只读数据资源方式核对 Windows DLL 内两张资源表的全部槽位。这里 P 是带探针的 --control，只用于正向深度诊断。计时用无探针的基线。
+
+~~~bat
+python %R%\verify_dll.py %W%
+python %R%\matrix.py --runtime %U% --test %W% --forward-base %P% --qhd --out obj\gfx12\matrix26
+python %R%\matrix.py --runtime %U% --test %W% --forward-base %P% --stress wide --out obj\gfx12\stressWide
+python %R%\matrix.py --runtime %U% --test %W% --forward-base %P% --stress uhd --out obj\gfx12\stress26
+python %R%\matrix.py --runtime %U% --test %W% --forward-base %P% --qhd --time-multipliers --out obj\gfx12\matrix26timed --only 3840-2x 2560-2x 3840-3x 2560-3x 3840-5x 2560-5x 3840-6x 2560-6x
+python %R%\replay.py --runtime %U% --test %W% --expect fused-785-pair --verify 480 --samples 480 --loads idle light heavy async --out obj\gfx12\ext4K
+python %R%\replay.py --runtime %U% --test %W% --size 2560 1440 1706 960 --expect fused-759-plain --verify 480 --samples 480 --loads idle light heavy async --out obj\gfx12\extQHD
+~~~
+
+若首轮某些负载的完整插帧未超过噪声且无稳定回退，只再做一次独立确认。复制该轮 replay.py 命令，改用新的输出目录，将 --loads 设为所有未确认负载。保留两次测试。下面列出本轮的复测选择，重新运行时依据新测量决定是否传入 --primary-repeat 和 --wide-repeat。打包工具会拒绝复用原始时间戳、改动主机或输入、只复核部分未确认负载及任何稳定回退。
+
+~~~bat
+python %R%\replay.py --runtime %U% --test %W% %S% --expect fused-788-plain --verify 480 --samples 480 --loads async --out obj\gfx12\wideRepeat
+python %R%\replay.py --runtime %U% --test %W% --expect fused-785-pair --verify 480 --samples 480 --loads idle --out obj\gfx12\ext4Krepeat
+python %R%\replay.py --runtime %U% --test %W% --size 2560 1440 1706 960 --expect fused-759-plain --verify 480 --samples 480 --loads idle --out obj\gfx12\extQHDrepeat
+python %R%\replay.py --runtime %U% --test %W% --n 3 --expect fused-758-plain --verify 480 --samples 480 --loads idle --out obj\gfx12\ext3xrepeat
+python %R%\acceptance.py --release %W% --multipliers obj\gfx12\matrix26timed --multiplier-repeat obj\gfx12\ext3xrepeat --qhd-repeat obj\gfx12\extQHDrepeat --primary obj\gfx12\ext4K --primary-repeat obj\gfx12\ext4Krepeat --matrix obj\gfx12\matrix26 --stress obj\gfx12\stress26 --wide obj\gfx12\wideFull --wide-repeat obj\gfx12\wideRepeat --wide-tail obj\gfx12\wideTail --wide-stress obj\gfx12\stressWide --wide-missing obj\gfx12\missing788 --qhd obj\gfx12\extQHD --out obj\gfx12\reports26 --package obj\gfx12\validated-E26b
+~~~

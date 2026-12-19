@@ -91,6 +91,7 @@ namespace DirectOutput
 		bool written = false;
 		bool fuseTail = false;
 		bool pairProjection = false;
+		UINT cellTailWidth = 0;
 		UINT outputIndex = 0; // XeFG composition constant 16, zero-based within the pair.
 		LumaCache* previousLuma = nullptr;
 		LumaCache* currentLuma = nullptr;

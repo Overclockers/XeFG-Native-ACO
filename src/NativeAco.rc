@@ -206,3 +206,4 @@ ID_ACO_TAIL_COMPOSE_1440 RCDATA "../experiments/native-aco/elf/tail-compose-1440
 ID_ACO_FEATURE_PAIR RCDATA "../experiments/native-aco/elf/feature-pair.elf"
 ID_ACO_TAIL_PAIR RCDATA "../experiments/native-aco/elf/tail-pair.elf"
 ID_ACO_COMPOSE_PAIR RCDATA "../experiments/native-aco/elf/compose-pair.elf"
+ID_ACO_TAIL_COMPOSE_W3440 RCDATA "../experiments/native-aco/elf/tail-compose-w3440.elf"

@@ -18,7 +18,8 @@ import build as b
 NAMES = {734: 'sdk-7456', 736: 'sdk-7475', 745: 'feature-jitter-sdk-rounding',
          758: 'tail-compose', 759: 'tail-compose-1440', 783: 'feature-wide-fullframe'}
 E01 = '7fd353521c5d9a5a6d95817694bd241f62c48044d4e4421328806cbacbab76d5'
-PAIRED = {'783-sparse':'feature-pair','758-omit1':'tail-pair','736-omit1':'compose-pair'}
+RETAINED = {'783-sparse':'feature-pair','758-omit1':'tail-pair','736-omit1':'compose-pair',
+            '759-ultra':'tail-compose-w3440'}
 
 
 def uid(tag, data):
@@ -167,10 +168,10 @@ def build(fixtures, out, labels):
                 raise ValueError(f'Unexpected reference ELF for {rid}')
         elif label == '783-0123':
             expected = E01
-        elif label in PAIRED:
-            expected = b.sha((HERE.parent/'elf'/(PAIRED[label]+'.elf')).read_bytes())
+        elif label in RETAINED:
+            expected = b.sha((HERE.parent/'elf'/(RETAINED[label]+'.elf')).read_bytes())
             if expected!=pins[label]['sha256']:
-                raise ValueError(f'Unexpected paired ELF for {label}')
+                raise ValueError(f'Unexpected retained ELF for {label}')
         info = dict(id=rid, variant=label, sha256=digest, expected=expected, config=config,
                     spv=b.sha(spv.read_bytes()), body=b.sha((folder/'body.bin').read_bytes()),
                     driver=b.sha((driver/'libvulkan_radeon.so').read_bytes()),
@@ -187,7 +188,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fixtures', type=Path, required=True)
     parser.add_argument('--out', type=Path, default=b.ROOT/'obj/gfx12/images')
-    parser.add_argument('variants', nargs='*', default=['734','736','745','758','759','783','783-0123',*PAIRED])
+    parser.add_argument('variants', nargs='*', default=['734','736','745','758','759','783','783-0123',*RETAINED])
     args = parser.parse_args()
     if not __debug__:
         raise RuntimeError('Compiler checks require Python assertions')

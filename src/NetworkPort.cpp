@@ -366,8 +366,20 @@ namespace
 	constexpr Original<BarrierFn, Barrier> barrier;
 
 	// The original tail can still be issued until its full-frame consumer is identified.
+	struct CellTail
+	{
+		UINT width, height, renderWidth, renderHeight;
+		WORD resource;
+		const char* reason;
+	};
+	constexpr CellTail cellTails[] = {
+		{ 3440, 1440, 2293, 960, ID_ACO_TAIL_COMPOSE_W3440, "fused-788-plain" },
+	};
+
 	struct PendingTail
 	{
+		UINT columns = 32;
+		const CellTail* cell = nullptr;
 		ID3D12PipelineState* pso = nullptr;
 		ID3D12RootSignature* root = nullptr;
 		ID3D12DescriptorHeap* heap = nullptr;
@@ -532,6 +544,7 @@ namespace
 		ComPtr<ID3D12PipelineState> wideFeature, fullFrameFeature;
 		NativeAco::Pipeline tailCompose, tailCompose1440;
 		NativeAco::Pipeline pairFeature, pairTail, pairCompose;
+		NativeAco::Pipeline cellCompose[std::size(cellTails)];
 		bool triedPair = false;
 		NativeAco::Pipeline flow;
 		NativeAco::Pipeline flowCells, scatterClear, lumaSeed, lumaReuse;
@@ -2265,16 +2278,24 @@ namespace
                     r.diagTailReason = !scope ? "no-direct-scope" : !scope->fuseTail ? "frame-gate" :
                         !r.activeHeap ? "no-sdk-heap" : (r.markedWidth!=3840 && !r.plainTailWidth) ? "feature-geometry" :
                         audit ? "tensor-audit" : tail.resource!=680 ? "different-tail" : "tail-grid";
+					const CellTail* cell = nullptr;
+					if (scope && scope->cellTailWidth && !NativeAco::ReducedSet() && tail.resource == 508 && columns == 16)
+						for (const auto& spec : cellTails)
+							if (scope->cellTailWidth == spec.width && r.plainTailWidth == spec.width &&
+								W * 2 == spec.width && H * 2 == spec.height)
+								cell = &spec;
 					const bool compatibleTail =
 						(W == 1920 && H == 1080 && (r.markedWidth == 3840 || r.plainTailWidth == 3840)) ||
 						(W == 1280 && H == 720 && r.plainTailWidth == 2560);
 					const bool qhdTail = !NativeAco::ReducedSet() && W == 1280 && H == 720 && tail.resource == 681;
-					if (scope && scope->fuseTail && r.activeHeap && compatibleTail && !audit &&
-						(tail.resource == 680 || qhdTail) && columns == 32 && rows == 16)
+					if (scope && scope->fuseTail && r.activeHeap && !audit && rows == 16 &&
+						(cell || (compatibleTail && (tail.resource == 680 || qhdTail) && columns == 32)))
 					{
 						auto& pending = r.tail;
 						r.diagTailReason = "pending-compose";
 						pending.pso = tail.pso.Get();
+						pending.columns = columns;
+						pending.cell = cell;
 						pending.root = tail.root.Get();
 						pending.heap = r.activeHeap;
 						pending.skip = input;
@@ -2571,7 +2592,7 @@ namespace
 		setConstants(r.list, 0, UINT(t.words.size()), t.words.data(), 0);
 		setTable(r.list, 1, t.skip);
 		setTable(r.list, 4, t.output);
-		dispatch(r.list, (t.words[0] + 31) / 32, (t.words[1] + 15) / 16, 1);
+		dispatch(r.list, (t.words[0] + t.columns - 1) / t.columns, (t.words[1] + 15) / 16, 1);
 		UavBarrier(r.list);
 #ifdef XEFG_LAYER_PROBE
 		LayerProbe::CaptureTail(r.list, t.transition.Transition.pResource, barrier);
@@ -3184,12 +3205,13 @@ namespace
 		const bool qhd = t.words[0] == 1280;
 #ifdef XEFG_LAYER_PROBE
 		// Exercise the real fallback and preserve its tail as an independent reference.
-		if (qhd && GetEnvironmentVariableW(L"XEFG_REFERENCE_TAIL", nullptr, 0)) return false;
+		if ((qhd || t.cell) && GetEnvironmentVariableW(L"XEFG_REFERENCE_TAIL", nullptr, 0)) return false;
 		const UINT keepTail = LayerProbe::AuditTail();
 #else
 		constexpr UINT keepTail = 0;
 #endif
-		auto& pipe = r.pairProjection ? CurrentPort().pairTail :
+		auto& pipe = t.cell ? CurrentPort().cellCompose[t.cell - cellTails] :
+			r.pairProjection ? CurrentPort().pairTail :
 			qhd ? CurrentPort().tailCompose1440 : CurrentPort().tailCompose;
 		if (r.pairProjection && (!pipe.pso || qhd)) return false;
 		if (!pipe.pso)
@@ -3197,7 +3219,7 @@ namespace
 			ComPtr<ID3D12Device> device;
 			if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device)))) return false;
 			pipe = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT,
-				qhd ? ID_ACO_TAIL_COMPOSE_1440 : ID_ACO_TAIL_COMPOSE, 128, 1);
+				t.cell ? t.cell->resource : qhd ? ID_ACO_TAIL_COMPOSE_1440 : ID_ACO_TAIL_COMPOSE, 128, 1);
 			if (!pipe.pso) return false;
 		}
 		setRootSignature(r.list, pipe.root.Get());
@@ -3213,10 +3235,10 @@ namespace
 		setConstants(r.list, 8, 6, t.addresses.data(), 0);
 		const UINT layout[] = {t.words[2], keepTail};
 		setConstants(r.list, 8, 2, layout, 6);
-		r.diagTailReason = r.pairProjection ? "fused-785-pair" :
+		r.diagTailReason = t.cell ? t.cell->reason : r.pairProjection ? "fused-785-pair" :
 			qhd ? "fused-759-plain" : r.plainTailWidth ? "fused-758-plain" : "fused-758";
-		// Both specializations cover 16x8 half-resolution texels per group.
-		dispatch(r.list, t.words[0] / 16, t.words[1] / 8, 1);
+		// Edge workgroups clip all image stores to the exact half-resolution extent.
+		dispatch(r.list, (t.words[0] + 15) / 16, (t.words[1] + 7) / 8, 1);
 #ifdef XEFG_LAYER_PROBE
 		LayerProbe::CaptureTail(r.list, t.transition.Transition.pResource, barrier);
 #endif
@@ -3254,11 +3276,11 @@ namespace
 		// This SDK variant uses the same composition for modes 0 and 1. Other modes read HUD textures.
 		const auto* fusionScope = DirectOutput::Scope::current;
 		const UINT fullWidth = plain ? r.plainTailWidth : 3840;
-		const UINT fullHeight = fullWidth == 2560 ? 1440 : 2160;
+		const UINT fullHeight = plain && r.tail.cell ? r.tail.cell->height : fullWidth == 2560 ? 1440 : 2160;
 		const bool full = (id == ID_ACO_COMPOSE_CAMERA || plain) && words && words->size() == 18 &&
 			x == fullWidth / 8 && y == fullHeight / 8 && z == 1 &&
 			(*words)[12] == fullWidth && (*words)[13] == fullHeight && (*words)[14] <= 1 && (*words)[15] == 0 &&
-			((!NativeAco::ReducedSet() && fullWidth != 2560) || ((*words)[10] == fullWidth / 2 && (*words)[11] == fullHeight / 2 &&
+			((!NativeAco::ReducedSet() && fullWidth == 3840) || ((*words)[10] == fullWidth / 2 && (*words)[11] == fullHeight / 2 &&
 				(*words)[17] == fullWidth / 2 && fusionScope && (*words)[16] == fusionScope->outputIndex)) &&
 			std::all_of(words->begin(), words->begin() + 10, [](UINT offset) { return offset == 0; });
 		if (!full && r.tail.pso) FinishTail(r, "different-compose");
@@ -3464,6 +3486,22 @@ namespace
 				c[36] == 640 && c[37] == 360 && c[38] == 2560 && c[39] == 1440 &&
 				c[46] >= 640 && c[48] == 0)
 				r.plainTailWidth = 2560;
+			const auto* activeScope = DirectOutput::Scope::current;
+			if (activeScope && activeScope->cellTailWidth && r.nativeImages && r.shader->sdkElf == ID_ACO_FEATURE &&
+				r.colorMark == NetworkPort::ColorMark::WithCamera && c.size() == 51 && alignedBase &&
+				!c[0] && !c[1] && !c[4] && !c[5] && !c[48])
+			{
+				for (const auto& spec : cellTails)
+				{
+					const UINT w = spec.width, h = spec.height;
+					if (activeScope->cellTailWidth == w && x == (w + 15) / 16 && y == (h + 31) / 32 &&
+						c[8] == w && c[9] == h && c[12] == spec.renderWidth && c[13] == spec.renderHeight &&
+						c[16] == spec.renderWidth && c[17] == spec.renderHeight &&
+						c[28] == w / 2 && c[29] == h / 2 && c[30] >= w / 2 && c[31] >= h / 2 &&
+						c[36] == w / 4 && c[37] == ((h / 4 + 3) & ~3u) && c[38] == w && c[39] == h && c[46] >= w / 4)
+						r.plainTailWidth = w;
+				}
+			}
 			const bool fullGeometry = fullOutput && c[12] == 2560 && c[13] == 1440 && c[16] == 2560 && c[17] == 1440;
 			const bool tiled = fullGeometry && zeroJitter;
 			// PQ conversion belongs to the generic feature kernel. Its projected colors
