@@ -45,11 +45,41 @@ namespace NetworkPort
 		bool first = true;
 	};
 
+	enum class ColorMark { None, Reprojected, WithCamera };
+
 	//
 	// paddedSplat: XeFG's motion vector splat is recorded as the dll's own (shaders/XeFGSplatPadded.hlsl), for depth
 	// and motion vectors smaller than the output. DLSSG_TO_XEFG_PADDED_SPLAT=0 keeps XeFG's
-	void Begin(ID3D12GraphicsCommandList* list, WaveMatrix::Path path, float time, Pair pair = {}, bool paddedSplat = false);
-	void End();
+	bool Begin(ID3D12GraphicsCommandList* list, WaveMatrix::Path path, float time, bool dedicatedAco,
+		Pair pair = {}, bool paddedSplat = false, ColorMark colorMark = ColorMark::None, bool nativeImages = false, ID3D12Resource* cutSource = nullptr, ID3D12Resource* cutTarget = nullptr);
+	enum class AcoSupport { Unsupported, Known, NeedsTest, Passed, MatrixFailed, ImportFailed, DispatchFailed, CacheFailed, ReplayOnly, MatrixReadbackFailed };
+	struct AcoDeviceInfo
+	{
+		AcoSupport support = AcoSupport::Unsupported;
+		WaveMatrix::AmdLayout expected = WaveMatrix::AmdLayout::None;
+	};
+	inline bool ReducedAcoSet(WaveMatrix::AmdLayout layout)
+	{
+#ifdef XEFG_ACO_P0
+		(void)layout;
+		return true;
+#else
+		return layout == WaveMatrix::AmdLayout::Rdna3;
+#endif
+	}
+	AcoDeviceInfo AcoDevice(ID3D12Device* device);
+	AcoSupport TestAcoDevice(ID3D12Device* device);
+	const char* AcoBlockReason(AcoSupport support);
+	bool DisabledByEnvironment();
+	enum class BackendOverride { None, Dedicated, Other };
+	BackendOverride EnvironmentBackend();
+	// Per generated phase. A strict route is active after recording the required native stages, including any verified flow reuse.
+	enum class AcoStatus { Waiting, Off, NetworkOnly, Dedicated, LegacyFull, Copied, Failed };
+	struct PhaseInfo
+	{
+		bool direct = false, fused = false, reused = false;
+	};
+	AcoStatus End(bool generated, UINT frameIndex, UINT frameCount, PhaseInfo& info);
 
 	// Drops everything the port holds of device (kernels, buffers, XeFG's pipelines) and waits for the worker to be
 	// done with it: for a device whose owner is about to destroy what it stands on (D3D12OnVk)

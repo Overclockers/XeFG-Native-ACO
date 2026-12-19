@@ -1,0 +1,70 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+
+// A wave owns sixteen adjacent pooled pixels. Each lane fetches the central
+// two source columns and takes its two outer columns from adjacent lanes.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Geometry {
+    uint width,height,pitch,rows,sourceWidth,sourceHeight,sourcePitch,sourceRows;
+};
+layout(set=0,binding=0,std430) readonly buffer Filters { uint weights[]; };
+layout(set=0,binding=1,std430) readonly buffer Parameters { float affine[]; };
+layout(set=0,binding=2,std430) writeonly buffer Result { uvec2 outputData[]; };
+layout(set=1,binding=0) uniform utexture2D sourceImage;
+
+#define A coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define B coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define C coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+uvec2 fetchOctet(ivec2 p,uint halfWave) {
+    uvec4 sampleValue=uvec4(0);
+    if(all(greaterThanEqual(p,ivec2(0))) && p.x<int(sourceWidth) && p.y<int(sourceHeight))
+        sampleValue=texelFetch(sourceImage,p,0);
+    return (halfWave==0 ? sampleValue.xy : sampleValue.zw)+0x80808080u;
+}
+B fragment(uvec2 v) {
+    B tile;
+    [[unroll]] for(uint k=0;k<8;k++) tile[k]=int8_t(v[k/4]>>(8*(k%4)));
+    return tile;
+}
+void main() {
+    uint lane=gl_SubgroupInvocationID,halfWave=lane/16,col=lane%16;
+    uint x=16*gl_WorkGroupID.x+col,y=(4*gl_WorkGroupID.y+gl_SubgroupID)*OUTPUT_ROWS;
+    B inputRows[2*OUTPUT_ROWS+2][4];
+    [[unroll]] for(uint dy=0;dy<2*OUTPUT_ROWS+2;dy++) {
+        ivec2 p=ivec2(2*x,2*y+dy)-ivec2(0,1);
+        uvec2 even=fetchOctet(p,halfWave),odd=fetchOctet(p+ivec2(1,0),halfWave);
+        uvec2 prev=subgroupShuffleUp(odd,1),next=subgroupShuffleDown(even,1);
+        if(col==0) prev=fetchOctet(p-ivec2(1,0),halfWave);
+        if(col==15) next=fetchOctet(p+ivec2(2,0),halfWave);
+        inputRows[dy][0]=fragment(prev);
+        inputRows[dy][1]=fragment(even);
+        inputRows[dy][2]=fragment(odd);
+        inputRows[dy][3]=fragment(next);
+    }
+    C sums[OUTPUT_ROWS][4];
+    [[unroll]] for(uint r=0;r<OUTPUT_ROWS;r++)
+        [[unroll]] for(uint j=0;j<4;j++) sums[r][j]=C(0);
+    [[unroll]] for(uint tap=0;tap<9;tap++) {
+        A filterTile;
+        coopMatLoad(filterTile,weights,tap*64,4,gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for(uint r=0;r<OUTPUT_ROWS;r++)
+            [[unroll]] for(uint j=0;j<4;j++)
+                sums[r][j]=coopMatMulAdd(filterTile,inputRows[2*r+tap/3+j/2][tap%3+j%2],sums[r][j]);
+    }
+    [[unroll]] for(uint r=0;r<OUTPUT_ROWS;r++) {
+        uvec2 encoded=uvec2(0);
+        [[unroll]] for(uint j=0;j<8;j++) {
+            int peak=max(max(sums[r][0][j],sums[r][1][j]),max(sums[r][2][j],sums[r][3][j]));
+            uint ch=8*halfWave+j;
+            int q=int(float(peak)*affine[ch]+affine[16+ch]);
+            encoded[j/4]|=uint(clamp(q,0,127))<<(8*(j%4));
+        }
+        if(x<width && y+r<height) outputData[2*((y+r+1)*pitch+x+1)+halfWave]=encoded;
+    }
+}

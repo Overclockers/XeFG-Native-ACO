@@ -78,37 +78,47 @@ inline void PinThisModule()
 	(void)pinned;
 }
 
-// Whether module made the call a hook is in: the hook's return address is in it, or another hook sits in front of this
-// one (installed after it, OptiScaler's other frame generation providers do) and module is a few calls up the stack.
-// layered tells which
-inline bool CalledFrom(HMODULE module, void* returnAddress, bool* layered = nullptr)
-{
-	if (!module)
-		return false;
+extern "C" IMAGE_DOS_HEADER __ImageBase;
 
+inline bool AddressInImage(HMODULE module, void* address)
+{
 	const auto base = reinterpret_cast<uintptr_t>(module);
 	const auto headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(
 		base + reinterpret_cast<const IMAGE_DOS_HEADER*>(module)->e_lfanew);
-	const auto inModule = [base, size = headers->OptionalHeader.SizeOfImage](void* address)
-		{ return reinterpret_cast<uintptr_t>(address) - base < size; };
+	return reinterpret_cast<uintptr_t>(address) - base < headers->OptionalHeader.SizeOfImage;
+}
 
+// An intervening hook can hide the SDK's return address. Stop at our own calls, including those
+// made through a driver or another hook during a nested ACO import while the port lock is held.
+inline bool CalledFrom(HMODULE module, void* returnAddress, bool* layered = nullptr)
+{
 	if (layered)
 		*layered = false;
-
-	if (inModule(returnAddress))
-		return true;
-
-	// This function's, the hook's, the hooks' in front of it, then the caller's
-	void* frames[12];
-	const USHORT count = RtlCaptureStackBackTrace(0, ULONG(std::size(frames)), frames, nullptr);
-
-	if (!std::any_of(frames, frames + count, inModule))
+	if (!module)
 		return false;
 
-	if (layered)
-		*layered = true;
+	if (AddressInImage(module, returnAddress))
+		return true;
+	const auto self = reinterpret_cast<HMODULE>(&__ImageBase);
+	if (AddressInImage(self, returnAddress))
+		return false;
 
-	return true;
+	// Anchor at the caller of the hook, skipping the hook's own frames regardless of inlining.
+	void* frames[12];
+	const USHORT count = RtlCaptureStackBackTrace(0, ULONG(std::size(frames)), frames, nullptr);
+	const auto end = frames + count;
+	for (auto it = std::find(frames, end, returnAddress); it != end; ++it)
+	{
+		if (AddressInImage(self, *it))
+			return false;
+		if (AddressInImage(module, *it))
+		{
+			if (layered)
+				*layered = true;
+			return true;
+		}
+	}
+	return false;
 }
 
 inline void Barrier(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* resource, D3D12_RESOURCE_STATES before,

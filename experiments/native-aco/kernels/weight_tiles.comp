@@ -1,0 +1,68 @@
+#version 460
+#extension GL_EXT_control_flow_attributes : require
+
+// Each lane reads a complete SDK channel quartet. Tiled convolutions transpose
+// four uint4 rows in registers and issue four aligned 16-byte stores.
+layout(local_size_x=64) in;
+layout(push_constant) uniform Shape { uint workers, channels, blocks, sdkGroup; };
+#if KIND == 10 || KIND == 15
+layout(set=0,binding=0,std430) writeonly buffer Destination { uint dst[]; };
+#else
+layout(set=0,binding=0,std430) writeonly buffer Destination { uvec4 dst[]; };
+#endif
+#if KIND == 13
+layout(set=2,binding=0,std430) readonly buffer Source { uint src[]; };
+#else
+layout(set=2,binding=0,std430) readonly buffer Source { uvec4 src[]; };
+#endif
+#if KIND == 12 || KIND == 17
+layout(set=3,binding=0,std430) readonly buffer Second { uvec4 aux[]; };
+#endif
+
+void main() {
+    uint id=gl_GlobalInvocationID.x;
+    if(id>=workers) return;
+#if KIND == 10
+    uint quartet=id/9, tap=id%9;
+    uvec4 column=src[id];
+    [[unroll]] for(uint r=0;r<4;++r) dst[9*(4*quartet+r)+tap]=column[r];
+#elif KIND == 11 || KIND == 16
+    uint q=id%4, tile=id/4;
+    uint inputBlocks=KIND==16 ? blocks/16 : blocks;
+    uint inputBlock=tile%inputBlocks, tap=(tile/inputBlocks)%9, outputBlock=tile/(9*inputBlocks);
+#if KIND == 16
+    uint first=((outputBlock*inputBlocks+inputBlock)*9+tap)*16+q;
+    const uint step=4;
+#else
+    uint quartet=outputBlock*4+q, quads=sdkGroup/4;
+    uint first=(((quartet/quads)*inputBlocks+inputBlock)*quads+quartet%quads)*36+4*tap;
+    const uint step=1;
+#endif
+    uvec4 a=src[first], b=src[first+step], c=src[first+2*step], d=src[first+3*step];
+    [[unroll]] for(uint r=0;r<4;++r) dst[4*id+r]=uvec4(a[r],b[r],c[r],d[r]);
+#elif KIND == 12
+    uvec4 bias=src[id], slope=aux[id];
+    dst[2*id]=uvec4(bias.x,slope.x,bias.y,slope.y);
+    dst[2*id+1]=uvec4(bias.z,slope.z,bias.w,slope.w);
+#elif KIND == 13
+    uint channel=id/14, block=id%14;
+    uint first=4*block*channels+channel;
+    dst[id]=uvec4(src[first],src[first+channels],src[first+2*channels],src[first+3*channels]);
+#elif KIND == 14
+    dst[id]=src[id];
+#elif KIND == 15
+    uint quartet=id/10,tap=id%10;
+    uvec4 lo=uvec4(0),hi=uvec4(0);
+    if(tap<9) {
+        lo=src[quartet*18+2*tap];
+        hi=src[quartet*18+2*tap+1];
+    }
+    [[unroll]] for(uint r=0;r<4;++r) {
+        uint at=2*(10*(4*quartet+r)+tap);
+        dst[at]=lo[r]; dst[at+1]=hi[r];
+    }
+#elif KIND == 17
+    dst[id]=src[id];
+    dst[channels/4+id]=aux[id];
+#endif
+}

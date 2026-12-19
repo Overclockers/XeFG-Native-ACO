@@ -1,6 +1,11 @@
+#include "NativeAcoImageIds.h"
+#include "DirectOutput.h"
 #include "NetworkPort.h"
 #include "D3D12OnVk.h"
 #include "D3D12Vtables.h"
+#ifdef XEFG_NATIVE_ACO
+#include "NativeAcoTest.h"
+#endif
 #include "Log.h"
 #include "Util.h"
 #include "shaders/PortCoarse.h"
@@ -39,6 +44,10 @@
 
 #include <Windows.h>
 #include <wrl/client.h>
+#ifdef XEFG_NATIVE_ACO
+#include <wrl/implements.h>
+#include <memory>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -60,6 +69,17 @@
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
+enum class TensorOrder { Planar, ChannelRow, ChannelTile };
+#ifdef XEFG_LAYER_PROBE
+#include "../experiments/native-aco/LayerProbe.h"
+#else
+#define PROBE_BEGIN(...)
+#define PROBE_END(...)
+#define PROBE_COUNT_BEGIN(...)
+#define PROBE_COUNT_END(...)
+#define PROBE_TENSOR_IF(...)
+#define PROBE_TENSOR(...)
+#endif
 using Path = WaveMatrix::Path;
 
 namespace
@@ -89,7 +109,10 @@ namespace
 		UNet8,       // 35316
 		UNet9,       // 35852
 		UNet10,      // 28764
-		FlowUp,      // 3892, not ported: replaced by XeFGFlowUp.hlsl, which scales the flows
+		FlowUp,      // 3892
+		Compose,     // 6108
+		FeaturePack, // 42068
+		SdkImage,
 	};
 
 	struct Known
@@ -98,9 +121,23 @@ namespace
 		uint64_t hash;
 		Layer layer;
 		uint32_t clamp; // of the sums before requantizing
+		WORD sdkElf = 0;
 	};
 
 	constexpr Known KnownShaders[] = {
+		{42068, 0x650b97d5a03a5927ULL, Layer::FeaturePack, 0, ID_ACO_FEATURE},
+		{6108, 0x1213971ea7ad8726ULL, Layer::Compose, 0, ID_ACO_COMPOSE},
+#ifdef XEFG_NATIVE_ACO
+		{ 42068, 0xeb22e9f2b50412adULL, Layer::SdkImage, 0, ID_ACO_FEATURE_FORWARD },
+		{ 42492, 0xfdf4f4f4df41139cULL, Layer::SdkImage, 0, ID_ACO_FEATURE_JITTER },
+		{ 41888, 0x0e500914f10bb805ULL, Layer::SdkImage, 0, ID_ACO_FEATURE_8BIT },
+		{ 6032, 0xd18d9634b80ffd65ULL, Layer::SdkImage, 0, ID_ACO_COMPOSE_8BIT },
+		{ 7296, 0x8b8d4e8a62c9a4c5ULL, Layer::SdkImage, 0, ID_ACO_LUMA },
+		{ 3916, 0xcaeef87fbb7e0959ULL, Layer::SdkImage, 0, ID_ACO_SDK_7424 },
+		{ 3832, 0x651fedbd5c1b1bdbULL, Layer::SdkImage, 0, ID_ACO_SDK_7481 },
+		{ 3216, 0x282eb50221c695ebULL, Layer::SdkImage, 0, ID_ACO_SDK_7467 },
+		{ 4004, 0x93ba36c35641a467ULL, Layer::SdkImage, 0, ID_ACO_SDK_7456 },
+#endif
 		{ 6468, 0x021b07c6f988f1b3, Layer::CoarseIn, 65536 },
 		{ 11764, 0xd4442f2667a7866c, Layer::CoarseDown, 131072 },
 		{ 12068, 0x1f938761d8d596fb, Layer::CoarseConv, 65536 },
@@ -151,6 +188,7 @@ namespace
 	{
 		Layer layer;
 		uint32_t clamp;
+		WORD sdkElf;
 		std::vector<Param> params;
 		// Held so that no other pipeline gets its address while it's known (XeFG recreates its pipelines with its
 		// context)
@@ -160,9 +198,20 @@ namespace
 	// A root argument as XeFG set it
 	struct Arg
 	{
-		D3D12_ROOT_PARAMETER_TYPE type = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		int type = -1; // unset slot, or a D3D12_ROOT_PARAMETER_TYPE
 		uint64_t value = 0; // GPU descriptor handle or virtual address
 		std::vector<uint32_t> constants;
+	};
+
+	// XeFG uses consecutive root parameter indices. Each dispatch snapshot owns
+	// its arguments, including constants that later setters can partially update.
+	struct RootArguments : std::vector<Arg>
+	{
+		Arg& Slot(UINT index)
+		{
+			if (size() <= index) resize(size_t(index) + 1);
+			return (*this)[index];
+		}
 	};
 
 	// One of XeFG's dispatches that wasn't recorded
@@ -171,7 +220,7 @@ namespace
 		const Shader* shader = nullptr;
 		ID3D12RootSignature* rootSignature = nullptr;
 		ID3D12PipelineState* pso = nullptr;
-		std::map<UINT, Arg> args;
+		RootArguments args;
 		UINT groups[3]{};
 	};
 
@@ -195,7 +244,7 @@ namespace
 	constexpr const char* PartNames[Parts] = { "coarse flow net", "refinement flow net", "fusion U-Net" };
 	constexpr const char* LayerNames[] = { "CoarseIn", "CoarseDown", "CoarseConv", "CoarseHead", "RefineIn", "RefineDown",
 		"RefineConv", "RefineHead", "UNet0", "UNet1", "UNet2", "UNet3", "UNet4", "UNet5", "UNet6", "UNet7", "UNet8", "UNet9",
-		"UNet10", "FlowUp" };
+		"UNet10", "FlowUp", "Compose", "FeaturePack", "SdkImage" };
 
 	// Every compute pipeline XeFG created, by blob size and hash: what a part that didn't match should have found
 	struct Seen
@@ -243,7 +292,7 @@ namespace
 	// The original methods of each command list class XeFG has recorded into, by vtable. Entries are filled before
 	// classCount covers them and never change after
 	enum Method { SetPipelineState, SetRootSignature, SetTable, SetConstant, SetConstants, SetCbv, SetSrv, SetUav,
-		Dispatch, Barrier, Methods };
+		Dispatch, Barrier, SetHeaps, ClearUint, CopyFull, IndirectCall, BundleCall, Methods };
 	struct ListClass
 	{
 		void** vtable;
@@ -253,6 +302,27 @@ namespace
 	ListClass listClasses[MaxListClasses];
 	std::atomic_size_t classCount = 0;
 
+#if defined(XEFG_LAYER_PROBE) && defined(XEFG_NATIVE_ACO)
+	thread_local ID3D12GraphicsCommandList* auditList;
+	thread_local ID3D12PipelineState* auditPipeline;
+	thread_local unsigned auditPhase;
+
+	void AuditDispatch(ID3D12GraphicsCommandList* list, UINT x, UINT y, UINT z)
+	{
+		if (list != auditList || (!LayerProbe::active && auditPhase > 3)) return;
+		WORD resource = 0;
+		UINT bytes = sizeof(resource);
+		if (auditPipeline) auditPipeline->GetPrivateData(NativeAco::ImportedResource, &bytes, &resource);
+		if (auditPhase <= 3)
+			std::printf("physical-start,%u,%u,%u,%u,%u\n", auditPhase, resource, x, y, z);
+		if (LayerProbe::active)
+		{
+			LayerProbe::Begin(list, "ELF", resource);
+			auto& s = LayerProbe::spans.back();
+			s.grid[0] = x; s.grid[1] = y; s.grid[2] = z;
+		}
+	}
+#endif
 	// Calls a list's original method, whichever class it is of
 	template <class F, Method M> struct Original;
 	template <class R, class... Args, Method M>
@@ -261,12 +331,26 @@ namespace
 		using F = R(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, Args...);
 		R operator()(ID3D12GraphicsCommandList* list, Args... args) const
 		{
+#ifdef XEFG_LAYER_PROBE
+			if constexpr (M == Dispatch) TensorAudit::Groups(args...);
+#endif
 			auto vtable = *reinterpret_cast<void***>(list);
 			const size_t count = classCount;
 			size_t i = 0;
 			while (i + 1 < count && listClasses[i].vtable != vtable)
 				i++;
-			return reinterpret_cast<F>(listClasses[i].original[M])(list, args...);
+#if defined(XEFG_LAYER_PROBE) && defined(XEFG_NATIVE_ACO)
+			if (LayerProbe::Physical())
+			{
+				if constexpr (M == SetPipelineState) ((auditPipeline = args), ...);
+				if constexpr (M == Dispatch) AuditDispatch(list, args...);
+			}
+#endif
+			reinterpret_cast<F>(listClasses[i].original[M])(list, args...);
+#if defined(XEFG_LAYER_PROBE) && defined(XEFG_NATIVE_ACO)
+			if constexpr (M == Dispatch)
+				if (LayerProbe::Physical() && list == auditList) LayerProbe::End(list);
+#endif
 		}
 	};
 
@@ -281,6 +365,18 @@ namespace
 	constexpr Original<DispatchFn, Dispatch> dispatch;
 	constexpr Original<BarrierFn, Barrier> barrier;
 
+	// The original tail can still be issued until its full-frame consumer is identified.
+	struct PendingTail
+	{
+		ID3D12PipelineState* pso = nullptr;
+		ID3D12RootSignature* root = nullptr;
+		ID3D12DescriptorHeap* heap = nullptr;
+		D3D12_GPU_DESCRIPTOR_HANDLE skip{}, output{};
+		std::array<UINT, 32> words{};
+		std::array<UINT64, 3> addresses{};
+		D3D12_RESOURCE_BARRIER transition{};
+	};
+
 	// What XeFG set on the list it records into, from Begin to End
 	struct Recording
 	{
@@ -291,8 +387,31 @@ namespace
 		ID3D12RootSignature* rootSignature = nullptr;
 		ID3D12PipelineState* pso = nullptr;
 		const Shader* shader = nullptr;
-		std::map<UINT, Arg> args;
+		RootArguments args;
 		std::vector<Capture> captured;
+		bool strict = false, failed = false;
+		NetworkPort::ColorMark colorMark = NetworkPort::ColorMark::None;
+		bool nativeImages = false;
+		bool recordedFeature = false, recordedCompose = false, fused = false;
+		ID3D12DescriptorHeap* activeHeap = nullptr;
+		UINT markedWidth = 0;
+        bool plainFeatureForTail = false;
+		PendingTail tail;
+		D3D12_GPU_DESCRIPTOR_HANDLE camera[2]{};
+		UINT cameraX = 0, cameraY = 0;
+		UINT nativeParts = 0;
+        ID3D12Resource* cutSource = nullptr;
+        ID3D12Resource* cutTarget = nullptr;
+        unsigned copies = 0;
+        bool copiedFrame = false, indirectWork = false;
+        UINT diagCalls = 0, diagUnknown = 0, diagPsoBinds = 0;
+        UINT diagLayers = 0, diagFirstX = 0, diagFirstY = 0;
+        WORD diagFeature = 0, diagCompose = 0, diagTail = 0;
+        int diagPQ = -1;
+        bool diagHeap = false;
+        UINT diagMark = 0;
+        const char* diagTailReason = "tail-not-reached";
+        const char* diagReplay = nullptr;
 
 		// Sharing the flow nets between the generated frames of a pair, see PairFlows
 		const void* pair = nullptr;    // the pair's key, null: not shared
@@ -315,10 +434,22 @@ namespace
 	constexpr uint32_t Layers = 9;      // XeFG's dispatches per ported flow net
 	constexpr uint32_t UNetLayers = 12; // and of the U-Net
 
+#ifdef XEFG_NATIVE_ACO
+	struct TailVariant { WORD resource; UINT query, columns, rows=16; };
+	constexpr TailVariant tailKernels[]={{630,920,16},{631,921,32},{634,940,16},{635,941,32},{638,970,32},{639,971,32},{640,980,32},
+		{658,1120,32},{659,1121,32},{660,1122,32},{661,1130,32},{662,1131,32,8},{663,1132,32,8},{664,1140,32},{665,1141,32},{680,1210,32},{681,1220,32}};
+#endif
+
 	struct Kernel
 	{
 		ComPtr<ID3D12RootSignature> rootSignature;
 		ComPtr<ID3D12PipelineState> pso;
+#ifdef XEFG_NATIVE_ACO
+		NativeAco::Pipeline pool, tail, conv, convWide, unet, misc, dedicated, stripe, alternate, channel, splitUp, splitConv;
+		NativeAco::Pipeline refineRow, refineTile, rowFusedInt, rowFusedHalf, poolPairs;
+		NativeAco::Pipeline doubleRows[2][2], refineInput[2][2], tailVariants[std::size(tailKernels)], columnLoad, columnPool, parityPool, directPool, columnDecoder, shiftDecoder, paddedDecoder, coarseBands, coarseScatter, coarseRows, imageRow, imagePair, coarseTwinsX, coarseTwinsY;
+		UINT miscId = 0;
+#endif
 	};
 
 	struct Tensor
@@ -326,6 +457,19 @@ namespace
 		ComPtr<ID3D12Resource> buffer;
 		uint32_t width = 0, height = 0, channels = 0, padded = 0, rows = 0; // padded: WP, pixels per buffer row; rows
 		                                                                // per channel block, halo included
+		TensorOrder order = TensorOrder::Planar;
+	};
+
+	// Layers 0 and 1 have distinct shapes or a later residual consumer.
+	// After layer 1, each hidden result is read only by the following layer.
+	struct FlowTensors
+	{
+		Tensor* storage;
+		bool reuse = false;
+		Tensor& operator[](UINT layer) const
+		{
+			return storage[reuse && layer >= 2 ? 2 + layer % 2 : layer];
+		}
 	};
 
 	// A ported part's repacked weights and params per layer and its tensors between the layers (ups: the U-Net's up
@@ -378,12 +522,51 @@ namespace
 		uint32_t dotTable = 0;                    // PortDotConvs' for the device's subgroup size: 0 for 32, 1 for 64
 		bool dxilDots = false;                    // the dot product kernels are DXIL (PortDotDxil.h), not SPIR-V
 		Part coarse, refine, unet;
+#ifdef XEFG_NATIVE_ACO
+		// Each physical layout keeps its own zero halo across mixed-arm submissions.
+		Tensor refineRowTensors[8], refineTileTensors[8];
+		Tensor coarsePitchTensors[3][4];
+		std::array<ComPtr<ID3D12PipelineState>, ID_ACO_COMPOSE_8BIT - ID_ACO_LUMA + 1> sdkImages;
+		ComPtr<ID3D12PipelineState> fullCameraCompose;
+		ComPtr<ID3D12PipelineState> wideFeature, fullFrameFeature;
+		NativeAco::Pipeline tailCompose;
+		NativeAco::Pipeline flow;
+		NativeAco::Pipeline flowCells, scatterClear, lumaSeed, lumaReuse;
+		ComPtr<ID3D12PipelineState> imagePasses[ID_FEATURE_CAMERA_NEIGHBORHOOD_1440 - ID_FEATURE_PACK + 1];
+#ifdef XEFG_LAYER_PROBE
+		NativeAco::Pipeline edgeAudit;
+#endif
+		bool triedFlow = false;
+#endif
 		std::vector<ComPtr<ID3D12Resource>> retired; // tensors of other sizes, maybe still in flight
 		bool failed = false;
 	};
 
 	// Never destroyed: at process exit the device may be gone before static destructors run
-	Port& port = *new Port;
+	Port& defaultPort = *new Port;
+#ifdef XEFG_NATIVE_ACO
+	// Keep both sets of tensors and pipelines alive across in-flight menu switches.
+	Port& dedicatedPort = *new Port;
+#endif
+	ID3D12Device* portDevice = nullptr;
+
+	Port& CurrentPort()
+	{
+#ifdef XEFG_NATIVE_ACO
+		if (NativeAco::playerDedicated)
+			return dedicatedPort;
+#endif
+		return defaultPort;
+	}
+
+	void ResetPorts(ID3D12Device* device)
+	{
+		defaultPort = Port{};
+#ifdef XEFG_NATIVE_ACO
+		dedicatedPort = Port{};
+#endif
+		portDevice = device;
+	}
 
 	uint64_t Fnv(const void* data, size_t size)
 	{
@@ -400,7 +583,7 @@ namespace
 			D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS };
 		ComPtr<ID3D12Resource> buffer;
 		// Committed resources start zeroed: the tensors' halos stay zero, the kernels never write them
-		if (FAILED(port.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
+		if (FAILED(CurrentPort().device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
 			nullptr, IID_PPV_ARGS(&buffer))))
 			return nullptr;
 		buffer->SetName(L"dlssg-to-xefg network port");
@@ -434,6 +617,11 @@ namespace
 	// Set while this thread creates one of the port's own pipelines, which OnPipeline then leaves alone
 	thread_local bool creatingKernel = false;
 
+#ifdef XEFG_NATIVE_ACO
+	Blob ConvBlob(Path path, ConvKind kind, int sizeClass);
+	Blob RefineInBlob();
+#endif
+
 	bool CreateKernel(const Job& job, Kernel& kernel)
 	{
 		const auto [data, size] = job.blob;
@@ -458,7 +646,143 @@ namespace
 
 		D3D12_COMPUTE_PIPELINE_STATE_DESC desc{ kernel.rootSignature.Get(), { data, size } };
 		creatingKernel = true;
-		const HRESULT result = job.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&kernel.pso));
+		HRESULT result = job.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&kernel.pso));
+#ifdef XEFG_NATIVE_ACO
+		if (SUCCEEDED(result))
+		{
+			auto load = [&](WORD id,UINT threads,NativeAco::Pipeline& destination) {
+				if (!NativeAco::Needed(id)) return;
+				destination=NativeAco::Import(job.device.Get(),id==412 || id==413 ? 411 : 501,id,threads,1);
+				if (!destination.pso && NativeAco::Required(id))
+				{
+					Log::Error("Required native ACO pipeline {} unavailable",id);
+					result=E_FAIL;
+				}
+			};
+			const auto& layers = WaveMatrix::Layout() == WaveMatrix::AmdLayout::Rdna3 ?
+				PortUNetRdna3Layers : PortUNetAgsLayers;
+			const auto* refineInput = RefineInBlob().data;
+			auto matchesLayer = [&](UINT i) {
+				return std::ranges::any_of(layers, [&](const auto& size) { return size[i].blob == data; });
+			};
+			if (matchesLayer(0) || matchesLayer(1))
+			{
+				const bool image = matchesLayer(0);
+				load(image?412:413,128,kernel.pool);
+				load(image?502:503,128,kernel.dedicated);
+				load(image?570:571,128,kernel.alternate);
+				load(image?645:646,128,kernel.columnPool);
+				load(image?672:673,128,kernel.parityPool);
+				if (!image) load(676,128,kernel.directPool);
+				if (image)
+				{
+					load(632,128,kernel.imageRow);
+					load(633,128,kernel.imagePair);
+				}
+			}
+			if (matchesLayer(11))
+			{
+				load(415,128,kernel.tail);
+				load(508,128,kernel.dedicated);
+				for (size_t i=0;i<std::size(tailKernels);++i)
+					load(tailKernels[i].resource,128,kernel.tailVariants[i]);
+			}
+			const uint8_t* const misc[]={PortCoarseIn,PortCoarseHead,refineInput,PortRefineHead,nullptr,
+				PortRepack6468,PortRepackConv,PortRepackParams,PortRepackHead,PortRepackHeadBias,
+				PortRepack16432,PortRepackUNet,PortRepackUNetParams};
+			for (UINT i=0;i<std::size(misc);++i)
+				if (data==misc[i])
+				{
+					kernel.miscId=430+i;
+					load(WORD(430+i),i==1?32:i==2?128:64,kernel.misc);
+					load(WORD(i<4 ? 541+i : 525+i),i<4?128:64,kernel.dedicated);
+				}
+			if (data==PortRefineHead)
+			{
+				load(599,128,kernel.alternate);
+				load(613,128,kernel.refineRow);
+				load(617,128,kernel.refineTile);
+				load(618,128,kernel.stripe);
+				load(619,128,kernel.channel);
+				load(622,128,kernel.rowFusedInt);
+				load(623,128,kernel.rowFusedHalf);
+			}
+			if (data == refineInput)
+			{
+				load(610,128,kernel.refineRow);
+				load(614,128,kernel.refineTile);
+			}
+			if (data==PortUNetUp) load(429,64,kernel.unet);
+			for (const auto& size : layers)
+				for (UINT i=2;i<=10;++i)
+					if (size[i].blob==data)
+					{
+						load(WORD(418+i),128,kernel.unet);
+						load(WORD(510+i),128,kernel.dedicated);
+						if (i<=3)
+						{
+							load(WORD(570+i),128,kernel.alternate);
+							load(WORD(622+i),128,kernel.poolPairs);
+							load(WORD(645+i),128,kernel.columnPool);
+							load(WORD(672+i),128,kernel.parityPool);
+							load(WORD(675+i),128,kernel.directPool);
+						}
+						if (i>=4 && i%2==0)
+						{
+							load(WORD(560+i/2),128,kernel.stripe);
+							load(WORD(641+(i-4)/2),128,kernel.columnLoad);
+						}
+						if (i==5 || i==7 || i==9)
+						{
+							load(WORD(566+(i-5)/2),128,kernel.stripe);
+							load(WORD(604+(i-5)/2),128,kernel.channel);
+							load(WORD(649+(i-5)/2),128,kernel.columnDecoder);
+							load(WORD(666+(i-5)/2),128,kernel.shiftDecoder);
+							load(WORD(669+(i-5)/2),128,kernel.paddedDecoder);
+							if (i==5)
+							{
+								load(620,128,kernel.splitUp);
+								load(621,128,kernel.splitConv);
+							}
+						}
+					}
+			// Match the same layout and size tables used to select the DXIL shaders.
+			constexpr ConvKind kinds[]{ConvKind::Stride2In112, ConvKind::In224, ConvKind::Stride2In32, ConvKind::In64};
+			constexpr WORD ids[]{505,504,506,507};
+			for (UINT i=0;i<std::size(kinds);++i)
+				if (std::ranges::any_of(std::array{0,1,2}, [&](int sizeClass) {
+					return ConvBlob(Path::AmdIntrinsics, kinds[i], sizeClass).data == data;
+				}))
+				{
+					load(WORD(416+i),128,kernel.conv);
+					load(ids[i],128,kernel.dedicated);
+					if (i>=2)
+					{
+						load(WORD(590+i),128,kernel.channel);
+						load(WORD(609+i),128,kernel.refineRow);
+						load(WORD(613+i),128,kernel.refineTile);
+					}
+					if (i==3)
+						for (WORD pack=0;pack<2;++pack)
+							for (WORD order=0;order<2;++order)
+								load(WORD(626+2*pack+order),128,kernel.doubleRows[pack][order]);
+					if (i==3)
+						for (UINT method=0;method<2;++method)
+							for (UINT row=0;row<2;++row)
+								load(WORD(654+2*method+row),128,kernel.refineInput[method][row]);
+					if (i==1)
+					{
+						load(652,128,kernel.coarseBands);
+						load(679,128,kernel.coarseScatter);
+						load(653,128,kernel.coarseRows);
+						load(636,128,kernel.coarseTwinsX);
+						load(637,128,kernel.coarseTwinsY);
+					}
+					if (i==1 || i==3) load(i==1?560:561,128,kernel.stripe);
+					if (i==1 || i==3) load(i==1?443:444,128,kernel.convWide);
+				}
+		}
+#endif
 		creatingKernel = false;
 		return SUCCEEDED(result);
 	}
@@ -495,9 +819,9 @@ namespace
 				if (job.generation == generation)
 				{
 					if (ok)
-						port.kernels[job.blob.data] = std::move(kernel);
+						defaultPort.kernels[job.blob.data] = std::move(kernel);
 					else
-						port.failed = true;
+						defaultPort.failed = true;
 				}
 			}
 
@@ -560,6 +884,7 @@ namespace
 	// The kernels are all created. The ones that aren't are queued, with lock held
 	bool Ready(ID3D12Device* device, const std::vector<Blob>& blobs)
 	{
+		auto& port = CurrentPort();
 		std::vector<Blob> missing;
 		for (const auto& blob : blobs)
 			if (!port.kernels.contains(blob.data))
@@ -568,6 +893,19 @@ namespace
 		if (missing.empty())
 			return true;
 
+#ifdef XEFG_NATIVE_ACO
+		if (NativeAco::Configuration().test != NativeAco::Mode::Individual)
+		{
+			for (const auto& blob : missing)
+			{
+				Kernel kernel;
+				if (!CreateKernel({generation, device, blob}, kernel))
+					return false;
+				port.kernels.emplace(blob.data,std::move(kernel));
+			}
+			return true;
+		}
+#endif
 		if (!Enqueue(device, missing))
 		{
 			Log::Error("Network port: starting its worker thread failed, XeFG's shaders run");
@@ -576,7 +914,7 @@ namespace
 		return false;
 	}
 
-	const Kernel& K(const uint8_t* blob) { return port.kernels.at(blob); }
+	const Kernel& K(const uint8_t* blob) { return CurrentPort().kernels.at(blob); }
 
 	// Size classes of the 3x3 convs by tensor width: 1/64 (coarse net) and 1/16 (refinement net) of about 1080p,
 	// 1440p, 4K
@@ -599,7 +937,7 @@ namespace
 	// The cooperative matrix kernels of the layout the self-test found
 	const PortCoopConv& CoopConv(ConvKind kind, int sizeClass)
 	{
-		switch (port.matrixLayout)
+		switch (CurrentPort().matrixLayout)
 		{
 		case MatrixLayout::Rdna3:
 			return PortCoopRdna3Convs[int(kind)][sizeClass];
@@ -614,7 +952,7 @@ namespace
 
 	Blob CoopRefineIn()
 	{
-		switch (port.matrixLayout)
+		switch (CurrentPort().matrixLayout)
 		{
 		case MatrixLayout::Rdna3:
 			return B(PortRefineInCoopRdna3);
@@ -629,6 +967,7 @@ namespace
 
 	const PortDotConv& DotConv(ConvKind kind, int sizeClass)
 	{
+		const auto& port = CurrentPort();
 		return (port.dxilDots ? PortDotDxilConvs : PortDotConvs)[port.dotTable][int(kind)][sizeClass];
 	}
 
@@ -790,7 +1129,7 @@ namespace
 		}
 		if (path == Path::CooperativeMatrix)
 		{
-			switch (port.matrixLayout)
+			switch (CurrentPort().matrixLayout)
 			{
 			case MatrixLayout::Rdna3:
 				return PortUNetCoopRdna3Layers;
@@ -832,12 +1171,16 @@ namespace
 	// Moves the port to a device. Its kernels come from the worker as they're needed (Ready)
 	bool Prepare(ID3D12Device* device)
 	{
+		auto& port = CurrentPort();
 		if (port.device == device)
 			return !port.failed;
 
-		port = Port{};
+		if (portDevice != device)
+		{
+			ResetPorts(device);
+			generation++;
+		}
 		port.device = device;
-		generation++;
 		port.increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		// The dot product kernels: SPIR-V on D3D12OnVk, DXIL on the others, of the device's subgroup or wave size
 		port.dxilDots = !D3D12OnVk::IsDevice(device);
@@ -852,17 +1195,16 @@ namespace
 	}
 
 	// XeFG's descriptor for register reg of type type in the captured dispatch
-	D3D12_GPU_DESCRIPTOR_HANDLE Descriptor(const Capture& c, D3D12_DESCRIPTOR_RANGE_TYPE type, UINT reg)
+	D3D12_GPU_DESCRIPTOR_HANDLE Descriptor(const auto& c, D3D12_DESCRIPTOR_RANGE_TYPE type, UINT reg)
 	{
 		for (UINT i = 0; i < c.shader->params.size(); i++)
 		{
 			const auto& p = c.shader->params[i];
-			auto arg = c.args.find(i);
-			if (p.type != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE || arg == c.args.end())
+			if (p.type != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE || i >= c.args.size() || c.args[i].type != p.type)
 				continue;
 			for (const auto& r : p.ranges)
 				if (r.type == type && r.space == 0 && reg >= r.base && reg - r.base < r.count)
-					return { arg->second.value + uint64_t(r.offset + reg - r.base) * port.increment };
+					return { c.args[i].value + uint64_t(r.offset + reg - r.base) * CurrentPort().increment };
 		}
 		return { 0 };
 	}
@@ -870,15 +1212,14 @@ namespace
 	constexpr auto Srv = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 	constexpr auto Uav = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 
-	// XeFG's root constants (b0) of the captured dispatch
-	const std::vector<uint32_t>* Constants(const Capture& c)
+	// XeFG's root constants (usually b0) of the captured dispatch
+	const std::vector<uint32_t>* Constants(const auto& c, UINT reg = 0)
 	{
 		for (UINT i = 0; i < c.shader->params.size(); i++)
 		{
 			const auto& p = c.shader->params[i];
-			auto arg = c.args.find(i);
-			if (p.type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS && p.reg == 0 && p.space == 0 && arg != c.args.end())
-				return &arg->second.constants;
+			if (p.type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS && p.reg == reg && p.space == 0 && i < c.args.size() && c.args[i].type == p.type)
+				return &c.args[i].constants;
 		}
 		return nullptr;
 	}
@@ -892,14 +1233,17 @@ namespace
 		return true;
 	}
 
-	void UavBarrier(ID3D12GraphicsCommandList* list)
+	void UavBarrier(ID3D12GraphicsCommandList* list, ID3D12Resource* resource = nullptr)
 	{
 		D3D12_RESOURCE_BARRIER b{ D3D12_RESOURCE_BARRIER_TYPE_UAV };
+		b.UAV.pResource = resource;
 		barrier(list, 1, &b);
 	}
 
+	struct MissingNativeKernel {};
 	void Use(ID3D12GraphicsCommandList* list, const Kernel& kernel)
 	{
+		if (recording && recording->strict) throw MissingNativeKernel{};
 		setRootSignature(list, kernel.rootSignature.Get());
 		setPipelineState(list, kernel.pso.Get());
 	}
@@ -908,6 +1252,7 @@ namespace
 	// it's recorded into list once its kernel is there, and read on a later recording, when the GPU has run it
 	bool MatricesTested(ID3D12GraphicsCommandList* list)
 	{
+		auto& port = CurrentPort();
 		std::scoped_lock guard(lock);
 		ComPtr<ID3D12Device> device;
 		if (FAILED(list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get()))
@@ -972,34 +1317,182 @@ namespace
 	}
 
 	// halo: rows of zeros around the image (the U-Net's pooling convs read 2 past it)
-	bool EnsureTensor(Tensor& t, uint32_t width, uint32_t height, uint32_t channels, uint32_t halo = 2)
+	bool EnsureTensor(Tensor& t, uint32_t width, uint32_t height, uint32_t channels, uint32_t halo = 2,
+		TensorOrder order = TensorOrder::Planar, UINT explicitPitch = 0)
 	{
-		if (t.buffer && t.width == width && t.height == height && t.channels == channels && t.rows == height + halo)
+		const UINT defaultPitch = order == TensorOrder::Planar ? (width + 15) / 16 * 16 + 18 : (width + 24 + 15) / 16 * 16;
+		const UINT pitch = explicitPitch ? explicitPitch : defaultPitch;
+		if (t.buffer && t.width == width && t.height == height && t.channels == channels && t.rows == height + halo && t.order == order && t.padded == pitch)
 			return true;
 		if (t.buffer)
-			port.retired.push_back(std::move(t.buffer));
-		t = { nullptr, width, height, channels, (width + 15) / 16 * 16 + 18, height + halo };
+			CurrentPort().retired.push_back(std::move(t.buffer));
+		t = { nullptr, width, height, channels, pitch, height + halo, order };
 		// The tail takes the reads of pixels past the image and the convs' stores of lanes outside it
 		t.buffer = CreateBuffer(uint64_t(channels / 16) * t.rows * t.padded * 16 + 65536);
 		return t.buffer != nullptr;
+	}
+
+#ifdef XEFG_NATIVE_ACO
+	struct NativeArgs
+	{
+		UINT words[48]{};
+
+		void Buffer(UINT slot, ID3D12Resource* resource, UINT offset = 0)
+		{
+			const auto va = resource->GetGPUVirtualAddress() + offset;
+			UINT* descriptor = words + 16 + 4 * slot;
+			descriptor[0] = UINT(va);
+			descriptor[1] = UINT(va >> 32) & 0xffffu;
+			descriptor[2] = UINT(std::min<UINT64>(resource->GetDesc().Width - offset, UINT_MAX));
+			descriptor[3] = 0x22014facu;
+		}
+
+		void Bind(ID3D12GraphicsCommandList* list, const NativeAco::Pipeline& pipeline, UINT usedSlots) const
+		{
+			setRootSignature(list, pipeline.root.Get());
+			setPipelineState(list, pipeline.pso.Get());
+			setConstants(list, 0, 16 + 4 * usedSlots, words, 0);
+		}
+	};
+#endif
+
+#if defined(XEFG_LAYER_PROBE) && defined(XEFG_NATIVE_ACO)
+	void AuditSdkWords(ID3D12GraphicsCommandList* list,const char* stage,D3D12_GPU_DESCRIPTOR_HANDLE source,
+		UINT rowWords,UINT strideWords,UINT rows)
+	{
+		auto& port = CurrentPort();
+		if (!TensorAudit::EdgesEnabled()) return;
+		if (!port.edgeAudit.pso)
+			port.edgeAudit=NativeAco::Import(port.device,414,545,64,1);
+		if (!port.edgeAudit.pso || !source.ptr || !rowWords || !rows || rowWords>strideWords)
+			throw std::runtime_error("invalid diagnostic SDK gather");
+		auto scratch=CreateBuffer(UINT64(rowWords)*rows*4);
+		if (!scratch) throw std::runtime_error("cannot allocate diagnostic SDK gather");
+		UavBarrier(list);
+		NativeArgs args{rowWords,strideWords,rows};
+		args.Buffer(0,scratch.Get());
+		args.Bind(list,port.edgeAudit,1);
+		setTable(list,4,source);
+		dispatch(list,(rowWords*rows+63)/64,1,1);
+		D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_READBACK};
+		auto desc=scratch->GetDesc();
+		desc.Flags=D3D12_RESOURCE_FLAG_NONE;
+		TensorAudit::SdkSample sample{stage,rowWords,rows,scratch};
+		TensorAudit::Check(port.device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,
+			D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&sample.readback)));
+		D3D12_RESOURCE_BARRIER b{D3D12_RESOURCE_BARRIER_TYPE_TRANSITION};
+		b.Transition={scratch.Get(),0,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE};
+		barrier(list,1,&b);
+		list->CopyResource(sample.readback.Get(),scratch.Get());
+		TensorAudit::sdk.push_back(std::move(sample));
+	}
+#define AUDIT_SDK(...) AuditSdkWords(__VA_ARGS__)
+#else
+#define AUDIT_SDK(...)
+#endif
+
+	struct BufferView { UINT slot; bool write; ID3D12Resource* resource; };
+	struct TableView { UINT stock, native; D3D12_GPU_DESCRIPTOR_HANDLE handle; };
+
+#ifdef XEFG_NATIVE_ACO
+	template<size_t N>
+	bool EdgePass(ID3D12GraphicsCommandList* list, const NativeAco::Pipeline& pipeline, const UINT (&constants)[N],
+		std::initializer_list<ID3D12Resource*> buffers, std::initializer_list<TableView> tables,
+		const char* stage, UINT layer, UINT query, UINT x, UINT y, UINT z)
+	{
+		if (!pipeline.Active()) return false;
+		NativeArgs args;
+		std::copy_n(constants, N, args.words);
+		UINT slot=0;
+		for (auto* buffer : buffers) args.Buffer(slot++,buffer);
+		args.Bind(list,pipeline,slot);
+		for (const auto& t : tables) setTable(list,t.native,t.handle);
+		PROBE_BEGIN(list,stage,layer);
+		PROBE_COUNT_BEGIN(list,query);
+		dispatch(list,x,y,z);
+		PROBE_COUNT_END(list);
+		PROBE_END(list);
+		return true;
+	}
+#endif
+
+	template<size_t N>
+	bool BindPass(ID3D12GraphicsCommandList* list, const Kernel& kernel, const UINT (&constants)[N],
+		std::initializer_list<BufferView> buffers, std::initializer_list<TableView> tables, UINT magicSlot = 0)
+	{
+#ifdef XEFG_NATIVE_ACO
+		if (kernel.misc.Active() && (!NativeAco::Fast() ||
+			(kernel.miscId == 433 && N == 16 && (constants[N-2] == 90 || constants[N-2] == 135))))
+		{
+			NativeArgs args;
+			std::copy_n(constants, N, args.words);
+			UINT slots = 0;
+			for (const auto& b : buffers)
+			{
+				args.Buffer(b.slot, b.resource);
+				slots = std::max(slots, b.slot + 1);
+			}
+			args.Bind(list, kernel.misc, slots);
+			for (const auto& t : tables) setTable(list, t.native, t.handle);
+			return true;
+		}
+#endif
+		Use(list, kernel);
+		setConstants(list, 0, UINT(N), constants, 0);
+		for (const auto& b : buffers)
+		{
+			const auto va = b.resource->GetGPUVirtualAddress();
+			if (b.write) setUav(list, b.slot, va);
+			else setSrv(list, b.slot, va);
+		}
+		for (const auto& t : tables) setTable(list, t.stock, t.handle);
+		if (magicSlot) setUav(list, magicSlot, CurrentPort().magic->GetGPUVirtualAddress());
+		return false;
 	}
 
 	// One repacking dispatch (PortCoarse.hlsl KIND 10..15): count threads, XeFG's buffers t0 / t1 -> out
 	void Repack(ID3D12GraphicsCommandList* list, const Kernel& kernel, ID3D12Resource* out, uint32_t count,
 		uint32_t cout, uint32_t chunks, uint32_t group, D3D12_GPU_DESCRIPTOR_HANDLE t0, D3D12_GPU_DESCRIPTOR_HANDLE t1 = {})
 	{
-		Use(list, kernel);
 		const uint32_t constants[4] = { count, cout, chunks, group };
-		setConstants(list, 0, 4, constants, 0);
-		setTable(list, 1, t0);
-		setTable(list, 2, t1.ptr ? t1 : t0);
-		setUav(list, 3, out->GetGPUVirtualAddress());
-		dispatch(list, (count + 63) / 64, 1, 1);
+		UINT groups=(count+63)/64, query=0;
+#ifdef XEFG_NATIVE_ACO
+		if (kernel.dedicated.Active())
+		{
+			constexpr UINT perLane[]{4,16,4,4,4,8,16,8};
+			const UINT n=count/perLane[kernel.miscId-435];
+			NativeArgs args{n,cout,chunks,group};
+			args.Buffer(0,out);
+			args.Bind(list,kernel.dedicated,1);
+			setTable(list,2,t0);
+			if (t1.ptr) setTable(list,3,t1);
+			groups=(n+63)/64;
+			query=kernel.miscId+95;
+		}
+		else
+#endif
+		{
+			const bool native=BindPass(list,kernel,constants,{{3,true,out}},{{1,1,t0},{2,2,t1.ptr?t1:t0}});
+#ifdef XEFG_NATIVE_ACO
+			if (native) query=kernel.miscId;
+#endif
+		}
+#if defined(XEFG_NATIVE_ACO) && defined(XEFG_LAYER_PROBE)
+		TensorAudit::BeginCount(list,query,true);
+#endif
+		dispatch(list,groups,1,1);
+#ifdef XEFG_LAYER_PROBE
+		#ifdef XEFG_NATIVE_ACO
+		TensorAudit::EndCount(list, true);
+#endif
+		TensorAudit::CopyInit(list, out);
+#endif
 	}
 
 	// A layer's buffers; the ones it had (another weight layout's) may still be in flight
 	bool CreateLayer(Part& part, uint32_t i, uint64_t weightBytes, uint64_t paramBytes)
 	{
+		auto& port = CurrentPort();
 		if (part.weights[i])
 			port.retired.push_back(std::move(part.weights[i]));
 		if (part.params[i])
@@ -1037,8 +1530,93 @@ namespace
 	// One of the port's 3x3 convs (PortConv.hlsl, PortConvDot.comp / .hlsl) from tensor src to dst, UAV barrier after it
 	void RecordConv(ID3D12GraphicsCommandList* list, Path path, const Kernel& kernel, const ConvConfig& cfg,
 		const Tensor& src, const Tensor& dst, ID3D12Resource* weights, ID3D12Resource* params, uint32_t posScale,
-		uint32_t shifts, uint32_t clamp)
+		uint32_t shifts, uint32_t clamp, const char* stage, unsigned layer)
 	{
+#ifdef XEFG_NATIVE_ACO
+		// A specialized build may omit the generic patch PSO. Use the actual
+		// selected pipeline for eligibility and workgroup geometry.
+		const bool specialized = NativeAco::ReducedSet() && (kernel.coarseRows.Active() ||
+			kernel.refineRow.Active() || kernel.refineInput[0][1].Active());
+		if (path==Path::AmdIntrinsics && (kernel.dedicated.Active() || specialized) &&
+			(!NativeAco::Fast() || (dst.width==40 && dst.height==23)))
+		{
+			NativeArgs args{dst.width, dst.height, dst.padded, dst.rows, posScale, shifts, clamp,
+				src.width, src.height, src.padded, src.rows};
+			args.Buffer(0, weights);
+			args.Buffer(1, params);
+			args.Buffer(2, dst.buffer.Get());
+			args.Buffer(3, src.buffer.Get());
+			if (kernel.coarseTwinsX.Active() || kernel.coarseTwinsY.Active())
+			{
+				const bool vertical=kernel.coarseTwinsY.Active();
+				const UINT columns=vertical ? 4 : 8, rows=vertical ? 8 : 4;
+				args.Bind(list,vertical ? kernel.coarseTwinsY : kernel.coarseTwinsX,4);
+				PROBE_BEGIN(list,stage,layer);
+				PROBE_COUNT_BEGIN(list,(vertical ? 960 : 950)+layer);
+				dispatch(list,(dst.width+columns-1)/columns,(dst.height+rows-1)/rows,4);
+				PROBE_COUNT_END(list);
+				PROBE_END(list);
+				PROBE_TENSOR(list,stage,dst);
+				UavBarrier(list);
+				return;
+			}
+			const bool keepPatch=dst.channels==224 && dst.width==40 &&
+				NativeAco::Dedicated(NativeAco::current);
+			const bool scatter=kernel.coarseScatter.Active();
+			const bool columnRow=kernel.coarseRows.Active(), columnPatch=scatter || kernel.coarseBands.Active();
+			const bool stripe=columnRow || (kernel.stripe.Active() && !keepPatch && !columnPatch);
+			const bool channel=kernel.channel.Active() || (NativeAco::ReducedSet() && kernel.refineRow.Active());
+			const UINT blocks=NativeAco::RefineBlocks(NativeAco::current,dst.width,dst.height);
+			const bool widePack=blocks==4;
+			const bool doubleRows=blocks!=0 && layer>=2 && layer<=6 && dst.channels==64;
+			const bool rowOrder=dst.order==TensorOrder::ChannelRow;
+			const bool refineGrid=(dst.width==160 && dst.height==90) || (dst.width==240 && dst.height==135);
+			const auto& direct=kernel.refineInput[0][rowOrder];
+			const auto& bytes=kernel.refineInput[1][rowOrder];
+			const bool refineInput=dst.channels==64 && refineGrid && layer>=2 && layer<=6 && (direct.Active() || bytes.Active());
+			const auto& selected = refineInput ? (direct.Active() ? direct : bytes) : columnRow ? kernel.coarseRows : scatter ? kernel.coarseScatter : columnPatch ? kernel.coarseBands :
+				doubleRows ? kernel.doubleRows[widePack][dst.order==TensorOrder::ChannelRow] :
+				dst.order == TensorOrder::ChannelRow ? kernel.refineRow :
+				dst.order == TensorOrder::ChannelTile ? kernel.refineTile :
+				channel ? kernel.channel : stripe ? kernel.stripe : kernel.dedicated;
+			if (!selected.Active() || dst.order != src.order) throw MissingNativeKernel{};
+			args.Bind(list,selected,4);
+			PROBE_BEGIN(list, stage, layer);
+			PROBE_COUNT_BEGIN(list, (refineInput ? (direct.Active()?1080:1100)+(rowOrder?10:0) : columnRow ? 1070 : scatter ? 1200 : columnPatch ? 1060 : doubleRows ? (widePack?900:880)+(dst.order==TensorOrder::ChannelRow?10:0) :
+				dst.order == TensorOrder::ChannelRow ? 820 : dst.order == TensorOrder::ChannelTile ? 830 :
+				dst.channels==64 ? (channel?750:stripe?620:580) : (stripe?610:500)) + layer);
+			if (doubleRows) dispatch(list,(dst.width+15)/16,(dst.height+7)/8,widePack?1:2);
+			else if (channel) dispatch(list,(dst.width+15)/16,(dst.height+3)/4,1);
+			else if (stripe) dispatch(list,(dst.width+15)/16,(dst.height+3)/4,(dst.channels+63)/64);
+			else dispatch(list, (dst.width + 3) / 4, (dst.height + 3) / 4, (dst.channels + 63) / 64);
+			PROBE_COUNT_END(list);
+			PROBE_END(list);
+			PROBE_TENSOR(list, stage, dst);
+			UavBarrier(list);
+			return;
+		}
+		if (path == Path::AmdIntrinsics && kernel.conv.Active() &&
+			(!NativeAco::Fast() || ((dst.width == 40 && dst.height == 23) || (dst.width == 60 && dst.height == 34 && layer == 1))))
+		{
+			const bool wide = layer >= 2 && (dst.channels == 64 || dst.width > 40) && kernel.convWide.Active();
+			const UINT pixelTiles = (dst.width + 15) / 16;
+			const UINT tiles = wide ? (pixelTiles + 1) / 2 : pixelTiles;
+			NativeArgs args{dst.width, dst.height, dst.padded, posScale, shifts, tiles, src.height, src.padded, clamp};
+			args.Buffer(1, src.buffer.Get());
+			args.Buffer(2, weights);
+			args.Buffer(3, params);
+			args.Buffer(4, dst.buffer.Get());
+			args.Bind(list, wide ? kernel.convWide : kernel.conv, 5);
+			PROBE_BEGIN(list, stage, layer);
+			PROBE_COUNT_BEGIN(list, (dst.channels == 224 ? 100 : 200) + layer);
+			dispatch(list, (tiles * dst.height + 3) / 4, dst.channels / 32, 1);
+			PROBE_COUNT_END(list);
+			PROBE_END(list);
+			PROBE_TENSOR(list, stage, dst);
+			UavBarrier(list);
+			return;
+		}
+#endif
 		Use(list, kernel);
 		const bool dot = path == Path::DotProduct;
 		const uint32_t unitsX = dot ? 0 : ((dst.width + 15) / 16 + cfg.MT - 1) / cfg.MT;
@@ -1050,7 +1628,8 @@ namespace
 		setSrv(list, 3, params->GetGPUVirtualAddress());
 		setUav(list, 4, dst.buffer->GetGPUVirtualAddress());
 		if (path == Path::AmdIntrinsics)
-			setUav(list, 5, port.magic->GetGPUVirtualAddress());
+			setUav(list, 5, CurrentPort().magic->GetGPUVirtualAddress());
+		PROBE_BEGIN(list, stage, layer);
 		if (dot)
 		{
 			// Pixels of the row-major image and OC output channels per group
@@ -1062,13 +1641,15 @@ namespace
 			const uint32_t perGroup = cfg.WAVES / cfg.KSPLIT;
 			dispatch(list, (unitsX * dst.height + perGroup - 1) / perGroup, dst.channels / 16 / cfg.NT, 1);
 		}
+		PROBE_END(list);
+		PROBE_TENSOR(list, stage, dst);
 		UavBarrier(list);
 	}
 
 	// XeFG's weights of the coarse net -> the port's layouts, on the GPU, once, in the game's list ahead of the chain
 	bool RepackCoarse(ID3D12GraphicsCommandList* list, const std::vector<Capture>& c, bool k32)
 	{
-		auto& part = port.coarse;
+		auto& part = CurrentPort().coarse;
 		for (uint32_t i = 0; i < Layers; i++)
 		{
 			const auto& l = c[i];
@@ -1109,6 +1690,7 @@ namespace
 	// The captured coarse net, the port's way. Failed: nothing recorded
 	Result RecordCoarse(Recording& r)
 	{
+		auto& port = CurrentPort();
 		// Before any descriptor offset: it sets the descriptor size
 		ComPtr<ID3D12Device> device;
 		if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get()))
@@ -1123,6 +1705,9 @@ namespace
 
 		const auto& k0 = *k[0];
 		const uint32_t w0 = k0[4], h0 = k0[5], w1 = (*k[1])[4], h1 = (*k[1])[5];
+#ifdef XEFG_NATIVE_ACO
+		const NativeAco::ScopedGridRoute gridRoute(NativeAco::Stage::Coarse,w1,h1);
+#endif
 		const int sizeClass = CoarseSizeClass(w1);
 		const Blob convDown = ConvBlob(r.path, ConvKind::Stride2In112, sizeClass);
 		const Blob conv = ConvBlob(r.path, ConvKind::In224, sizeClass);
@@ -1133,11 +1718,30 @@ namespace
 			return Result::NotReady;
 
 		auto& part = port.coarse;
-		auto& t = part.tensors;
-		if (!EnsureTensor(t[0], w0, h0, 128))
+		FlowTensors t{part.tensors};
+		UINT inputPitch=0, hiddenPitch=0;
+#ifdef XEFG_NATIVE_ACO
+		const bool measuredShape=(w1==40 && h1==23) || (w1==60 && h1==34);
+		t.reuse=(measuredShape && NativeAco::UsesSelectedKernels(NativeAco::current)) ||
+			NativeAco::current==NativeAco::Mode::ReuseCoarse || NativeAco::ReuseBothChains(NativeAco::current);
+		if (measuredShape && NativeAco::current>=NativeAco::Mode::PitchCopy && NativeAco::current<=NativeAco::Mode::PitchWide)
+		{
+			const UINT variant=UINT(NativeAco::current)-UINT(NativeAco::Mode::PitchCopy);
+			// Separate banks preserve live submissions and zero halos when test arms switch.
+			t.storage=port.coarsePitchTensors[variant];
+			if (variant!=0)
+			{
+				// Each pixel occupies 16 bytes. Both candidates cover the complete existing halo.
+				const UINT extra=variant==2 ? 48 : 32;
+				inputPitch=(w0+15)/16*16+extra;
+				hiddenPitch=(w1+15)/16*16+extra;
+			}
+		}
+#endif
+		if (!EnsureTensor(t[0], w0, h0, 128, 2, TensorOrder::Planar, inputPitch))
 			return Result::Failed;
-		for (uint32_t i = 1; i < 8; i++)
-			if (!EnsureTensor(t[i], w1, h1, 224))
+		for (uint32_t i = 1; i < (t.reuse ? 4u : 8u); i++)
+			if (!EnsureTensor(t[i], w1, h1, 224, 2, TensorOrder::Planar, hiddenPitch))
 				return Result::Failed;
 
 		auto list = r.list;
@@ -1154,43 +1758,56 @@ namespace
 		UavBarrier(list);
 
 		// 6468: features + t -> 128 channels
-		Use(list, K(PortCoarseIn));
 		const uint32_t c0[12] = { w0, h0, t[0].padded, k0[9], k0[10], k0[2], k0[3], k0[6], k0[7], k0[11],
 			c[0].shader->clamp, 0 };
-		setConstants(list, 0, 12, c0, 0);
-		setTable(list, 1, features);
-		setSrv(list, 2, part.weights[0]->GetGPUVirtualAddress());
-		setSrv(list, 3, part.params[0]->GetGPUVirtualAddress());
-		setUav(list, 4, t[0].buffer->GetGPUVirtualAddress());
-		dispatch(list, (w0 * h0 + 63) / 64, 128 / 16, 1);
+#ifdef XEFG_NATIVE_ACO
+		if (!EdgePass(list,K(PortCoarseIn).dedicated,c0,{part.weights[0].Get(),part.params[0].Get(),t[0].buffer.Get()},{{0,1,features}},
+			"coarse",0,541,(w0+3)/4,(h0+3)/4,2))
+#endif
+		{
+			const bool native0 = BindPass(list, K(PortCoarseIn), c0, {{2,false,part.weights[0].Get()},
+				{3,false,part.params[0].Get()},{4,true,t[0].buffer.Get()}}, {{1,1,features}});
+			if (native0) { PROBE_COUNT_BEGIN(list, 100); }
+			PROBE_BEGIN(list, "coarse", 0);
+			dispatch(list, (w0 * h0 + 63) / 64, 128 / 16, 1);
+			if (native0) { PROBE_COUNT_END(list); }
+			PROBE_END(list);
+		}
+		PROBE_TENSOR(list, "coarse", t[0]);
 		UavBarrier(list);
 
 		// 11764 and 12068 x6: 3x3 convs on wave matrices or dot products
 		for (uint32_t i = 1; i < 8; i++)
 			RecordConv(list, r.path, K(i == 1 ? convDown.data : conv.data),
 				Config(r.path, i == 1 ? ConvKind::Stride2In112 : ConvKind::In224, sizeClass), t[i - 1], t[i],
-				part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp);
+				part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp, "coarse", i);
 
 		// 6972: head on (last + first 224-channel tensor) -> XeFG's flow buffer
 		const auto& kh = *k[8];
-		Use(list, K(PortCoarseHead));
 		const uint32_t ch[12] = { t[7].width, t[7].height, kh[2], kh[7], kh[8], t[7].padded, t[1].padded,
 			c[8].shader->clamp, 0, 0, 0, 0 };
-		setConstants(list, 0, 12, ch, 0);
-		setUav(list, 1, t[7].buffer->GetGPUVirtualAddress());
-		setUav(list, 2, t[1].buffer->GetGPUVirtualAddress());
-		setSrv(list, 3, part.weights[8]->GetGPUVirtualAddress());
-		setSrv(list, 4, part.params[8]->GetGPUVirtualAddress());
-		setTable(list, 5, flow);
-		dispatch(list, kh[2] / 2 * t[7].height, 1, 1);
+#ifdef XEFG_NATIVE_ACO
+		if (!EdgePass(list,K(PortCoarseHead).dedicated,ch,{t[7].buffer.Get(),t[1].buffer.Get(),part.weights[8].Get(),part.params[8].Get()},{{0,4,flow}},
+			"coarse",8,542,((kh[2]/2)*t[7].height+7)/8,1,1))
+#endif
+		{
+			const bool native8 = BindPass(list, K(PortCoarseHead), ch, {{1,true,t[7].buffer.Get()},
+				{2,true,t[1].buffer.Get()},{3,false,part.weights[8].Get()},{4,false,part.params[8].Get()}}, {{5,4,flow}});
+			if (native8) { PROBE_COUNT_BEGIN(list, 108); }
+			PROBE_BEGIN(list, "coarse", 8);
+			dispatch(list, kh[2] / 2 * t[7].height, 1, 1);
+			if (native8) { PROBE_COUNT_END(list); }
+			PROBE_END(list);
+		}
 		UavBarrier(list);
+		AUDIT_SDK(list,"coarse-head",flow,kh[2]*2,kh[2]*2,2*t[7].height);
 		return Result::Done;
 	}
 
 	// XeFG's weights of the refinement net's layers 0..7 -> the port's layouts (5860 reads XeFG's own)
 	bool RepackRefine(ID3D12GraphicsCommandList* list, const std::vector<Capture>& c, bool k32)
 	{
-		auto& part = port.refine;
+		auto& part = CurrentPort().refine;
 		for (uint32_t i = 0; i < 8; i++)
 		{
 			const auto w = Descriptor(c[i], Srv, 1), bias = Descriptor(c[i], Srv, 2), neg = Descriptor(c[i], Srv, 3);
@@ -1217,6 +1834,7 @@ namespace
 	// The captured refinement net, the port's way. Failed: nothing recorded
 	Result RecordRefine(Recording& r)
 	{
+		auto& port = CurrentPort();
 		ComPtr<ID3D12Device> device;
 		if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get()))
 			return Result::Failed;
@@ -1236,6 +1854,9 @@ namespace
 			if ((*k[i])[4] != w1 || (*k[i])[5] != h1)
 				return Result::Failed;
 
+#ifdef XEFG_NATIVE_ACO
+		const NativeAco::ScopedGridRoute gridRoute(NativeAco::Stage::Refine,w1,h1);
+#endif
 		const int sizeClass = RefineSizeClass(w1);
 		const bool k32 = K32(r.path);
 		const Blob in = r.path == Path::LinAlg ? LinAlgRefineIn() : r.path == Path::CooperativeMatrix ? CoopRefineIn()
@@ -1247,11 +1868,49 @@ namespace
 			return Result::NotReady;
 
 		auto& part = port.refine;
-		auto& t = part.tensors;
-		if (!EnsureTensor(t[0], w0, h0, 32))
+		const auto& kh = *k[8];
+		const UINT gx=c[8].groups[0]*8, gy=c[8].groups[1]*8;
+		bool fuse=false, writeIntermediate=false;
+#ifdef XEFG_NATIVE_ACO
+		const auto& head=K(PortRefineHead);
+		// XeFG can request extra output columns. The separate dedicated head
+		// already implements that shape; only fuse exactly coincident grids.
+		const auto route=NativeAco::RefineVariant(NativeAco::current,w1,h1);
+		const NativeAco::Pipeline* fused=nullptr;
+		switch (route)
+		{
+		case NativeAco::Mode::FusedInt: fused=&head.stripe; break;
+		case NativeAco::Mode::FusedHalf: fused=&head.channel; break;
+		case NativeAco::Mode::RowInt: fused=&head.rowFusedInt; break;
+		case NativeAco::Mode::RowHalf: fused=&head.rowFusedHalf; break;
+		default: break;
+		}
+		fuse=fused && fused->Active() && gx==w1 && (std::min)(kh[5]/2,gy)==h1;
+#ifdef XEFG_LAYER_PROBE
+		writeIntermediate=TensorAudit::active;
+#endif
+#endif
+		FlowTensors t{part.tensors};
+		auto order = TensorOrder::Planar;
+#ifdef XEFG_NATIVE_ACO
+		const bool measuredShape=(w1==160 && h1==90) || (w1==240 && h1==135);
+		t.reuse=(measuredShape && NativeAco::UsesSelectedKernels(NativeAco::current)) ||
+			NativeAco::current==NativeAco::Mode::ReuseRefine || NativeAco::ReuseBothChains(NativeAco::current);
+		if (NativeAco::RowLayout(route))
+		{
+			order = TensorOrder::ChannelRow;
+			t.storage = port.refineRowTensors;
+		}
+		if (route == NativeAco::Mode::RefineTile)
+		{
+			order = TensorOrder::ChannelTile;
+			t.storage = port.refineTileTensors;
+		}
+#endif
+		if (!EnsureTensor(t[0], w0, h0, 32, 2, order))
 			return Result::Failed;
-		for (uint32_t i = 1; i < 8; i++)
-			if (!EnsureTensor(t[i], w1, h1, 64))
+		for (uint32_t i = 1; i < (t.reuse ? 4u : fuse && !writeIntermediate ? 7u : 8u); i++)
+			if (!EnsureTensor(t[i], w1, h1, 64, 2, order))
 				return Result::Failed;
 
 		auto list = r.list;
@@ -1269,46 +1928,89 @@ namespace
 
 		// 16432: warped features + 1/4 flow + t -> 32 channels, on wave matrices or (one thread per pixel and 16
 		// channels) dot products
-		Use(list, K(in.data));
 		uint32_t c0[16] = {};
 		std::copy_n(k0.begin(), 12, c0);
 		c0[12] = t[0].padded, c0[13] = (w0 + 15) / 16;
-		setConstants(list, 0, 16, c0, 0);
-		setTable(list, 1, flow);
-		setTable(list, 2, features);
-		setSrv(list, 3, part.weights[0]->GetGPUVirtualAddress());
-		setSrv(list, 4, part.params[0]->GetGPUVirtualAddress());
-		setUav(list, 5, t[0].buffer->GetGPUVirtualAddress());
-		if (r.path == Path::AmdIntrinsics)
-			setUav(list, 6, port.magic->GetGPUVirtualAddress());
-		if (r.path == Path::DotProduct)
-			dispatch(list, (w0 * h0 + 63) / 64, 32 / 16, 1);
-		else
-			dispatch(list, (c0[13] * h0 + 3) / 4, 1, 1);
+#ifdef XEFG_NATIVE_ACO
+		const auto& inputKernel = K(in.data);
+		const auto& inputPipe = order == TensorOrder::ChannelRow ? inputKernel.refineRow :
+			order == TensorOrder::ChannelTile ? inputKernel.refineTile : inputKernel.dedicated;
+		if (order != TensorOrder::Planar && !inputPipe.Active()) return Result::Failed;
+		if (!EdgePass(list,inputPipe,c0,{part.weights[0].Get(),part.params[0].Get(),t[0].buffer.Get()},{{0,1,flow},{0,2,features}},
+			"refine",0,order == TensorOrder::ChannelRow ? 820 : order == TensorOrder::ChannelTile ? 830 : 543,(w0+7)/8,(h0+3)/4,1))
+#endif
+		{
+			const bool native0 = BindPass(list, K(in.data), c0, {{3,false,part.weights[0].Get()},
+				{4,false,part.params[0].Get()},{5,true,t[0].buffer.Get()}}, {{1,1,flow},{2,2,features}},
+				r.path == Path::AmdIntrinsics ? 6 : 0);
+			if (native0) { PROBE_COUNT_BEGIN(list, 200); }
+			PROBE_BEGIN(list, "refine", 0);
+			if (r.path == Path::DotProduct)
+				dispatch(list, (w0 * h0 + 63) / 64, 32 / 16, 1);
+			else
+				dispatch(list, (c0[13] * h0 + 3) / 4, 1, 1);
+			if (native0) { PROBE_COUNT_END(list); }
+			PROBE_END(list);
+		}
+		PROBE_TENSOR(list, "refine", t[0]);
 		UavBarrier(list);
 
 		// 20336 and 20832 x6
-		for (uint32_t i = 1; i < 8; i++)
+		for (uint32_t i = 1; i < (fuse ? 7u : 8u); i++)
 			RecordConv(list, r.path, K(i == 1 ? convDown.data : conv.data),
 				Config(r.path, i == 1 ? ConvKind::Stride2In32 : ConvKind::In64, sizeClass), t[i - 1], t[i],
-				part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp);
+				part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp, "refine", i);
 
+#ifdef XEFG_NATIVE_ACO
+		if (fuse)
+		{
+			NativeArgs args{w1,h1,t[6].padded,t[6].rows,(*k[7])[9],(*k[7])[10],c[7].shader->clamp,
+				kh[2],kh[7],kh[8],t[1].padded,t[1].rows,UINT(writeIntermediate)};
+			args.Buffer(0,part.weights[7].Get());
+			args.Buffer(1,part.params[7].Get());
+			args.Buffer(2,writeIntermediate ? t[7].buffer.Get() : t[6].buffer.Get());
+			args.Buffer(3,t[6].buffer.Get());
+			args.Buffer(4,t[1].buffer.Get());
+			args.Bind(list,*fused,5);
+			setTable(list,1,headWeights);
+			setTable(list,2,headBias);
+			setTable(list,4,out);
+			PROBE_BEGIN(list,"refine",7);
+			PROBE_COUNT_BEGIN(list,fused->resource>=622 ? 860+fused->resource-622 : 840+fused->resource-618);
+			dispatch(list,(w1+15)/16,(h1+3)/4,1);
+			PROBE_COUNT_END(list);
+			PROBE_END(list);
+			PROBE_TENSOR_IF(writeIntermediate,list,"refine",t[7]);
+			UavBarrier(list);
+			AUDIT_SDK(list,"refine-head",out,(std::min)(2*w1,kh[2]),kh[2],2*h1);
+			return Result::Done;
+		}
+#endif
 		// 5860: head on (last + first 64-channel tensor) -> XeFG's flow buffer
-		const auto& kh = *k[8];
-		Use(list, K(PortRefineHead));
 		uint32_t ch[16] = {};
 		std::copy_n(kh.begin(), (std::min)(kh.size(), size_t(12)), ch);
 		// XeFG's threads: 8 x 8 per group of its dispatch
-		const uint32_t gx = c[8].groups[0] * 8, gy = c[8].groups[1] * 8;
 		ch[12] = t[7].padded, ch[13] = t[1].padded, ch[14] = h1, ch[15] = gx | gy << 16;
-		setConstants(list, 0, 16, ch, 0);
-		setUav(list, 1, t[7].buffer->GetGPUVirtualAddress());
-		setUav(list, 2, t[1].buffer->GetGPUVirtualAddress());
-		setTable(list, 3, headWeights);
-		setTable(list, 4, headBias);
-		setTable(list, 5, out);
-		dispatch(list, (gx * (std::min)(kh[5] / 2, gy) * 4 + 63) / 64, 1, 1);
+#ifdef XEFG_NATIVE_ACO
+		const bool matrix=head.alternate.Active();
+		const auto& pipeline=order == TensorOrder::ChannelRow ? head.refineRow :
+			order == TensorOrder::ChannelTile ? head.refineTile : matrix ? head.alternate : head.dedicated;
+		if (order != TensorOrder::Planar && !pipeline.Active()) return Result::Failed;
+		const UINT height=(std::min)(kh[5]/2,gy);
+		if (!EdgePass(list,pipeline,ch,{t[7].buffer.Get(),t[1].buffer.Get()},{{0,1,headWeights},{0,2,headBias},{0,4,out}},
+			"refine",8,order == TensorOrder::ChannelRow ? 828 : order == TensorOrder::ChannelTile ? 838 : matrix ? 790 : 544, matrix ? (gx+15)/16 : (gx*height+7)/8, matrix ? (height+3)/4 : 1,1))
+#endif
+		{
+			const bool native8 = BindPass(list, K(PortRefineHead), ch, {{1,true,t[7].buffer.Get()},
+				{2,true,t[1].buffer.Get()}}, {{3,1,headWeights},{4,2,headBias},{5,4,out}});
+			if (native8) { PROBE_COUNT_BEGIN(list, 208); }
+			PROBE_BEGIN(list, "refine", 8);
+			dispatch(list, (gx * (std::min)(kh[5] / 2, gy) * 4 + 63) / 64, 1, 1);
+			if (native8) { PROBE_COUNT_END(list); }
+			PROBE_END(list);
+		}
 		UavBarrier(list);
+		AUDIT_SDK(list,"refine-head",out,(std::min)(2*gx,kh[2]),kh[2],2*(std::min)(kh[5]/2,gy));
 		return Result::Done;
 	}
 
@@ -1332,7 +2034,7 @@ namespace
 	// XeFG's U-Net weights -> the port's tiles, its scales and biases -> one buffer per layer (scale, then bias)
 	bool RepackUNet(ID3D12GraphicsCommandList* list, const std::vector<Capture>& c, bool k32)
 	{
-		auto& part = port.unet;
+		auto& part = CurrentPort().unet;
 		for (uint32_t i = 0; i < UNetLayers; i++)
 		{
 			const auto w = Descriptor(c[i], Srv, 1), scale = Descriptor(c[i], Srv, 2), bias = Descriptor(c[i], Srv, 3);
@@ -1356,6 +2058,7 @@ namespace
 	// texture, the 11 textures between them (read by nothing else) stay unwritten. Failed: nothing recorded
 	Result RecordUNet(Recording& r)
 	{
+		auto& port = CurrentPort();
 		ComPtr<ID3D12Device> device;
 		if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get()))
 			return Result::Failed;
@@ -1372,6 +2075,9 @@ namespace
 		// Sizes from the input's: pooling halves (rounding up), up layers take their skip's; XeFG's constants hold each
 		// layer's input size for the pooling ones and the output size for the others
 		const uint32_t W = (*k[0])[0], H = (*k[0])[1];
+#ifdef XEFG_NATIVE_ACO
+		const NativeAco::ScopedGridRoute gridRoute(NativeAco::Stage::UNet,W,H);
+#endif
 		const int sizeClass = UNetSizeClass(W, H);
 		const bool dot = r.path == Path::DotProduct;
 		const auto& variants = UNetVariants(r.path)[sizeClass];
@@ -1381,7 +2087,15 @@ namespace
 			{ return dot ? Blob{ dots[i].blob, dots[i].size } : Blob{ variants[i].blob, variants[i].size }; };
 		const auto fused = [&](uint32_t i) { return dot ? dots[i].fused : variants[i].fused; };
 		auto& part = port.unet;
-		auto& t = part.tensors;
+		Tensor* layers[UNetLayers];
+		for (UINT i = 0; i < UNetLayers; ++i)
+			layers[i] = &part.tensors[i];
+#ifdef XEFG_NATIVE_ACO
+		// Once the skip has been consumed, its zero-bordered buffer can hold
+		// the next convolution on that grid. Layers 6 and 8 use half the channels.
+		Tensor decoderViews[3];
+		const bool reuseSkips = NativeAco::current == NativeAco::Mode::ReuseTailRows;
+#endif
 		uint32_t widths[UNetLayers], heights[UNetLayers];
 		uint32_t w = W, h = H;
 		for (uint32_t i = 0; i < UNetLayers; i++)
@@ -1413,9 +2127,27 @@ namespace
 		for (uint32_t i = 0; i < UNetLayers; i++)
 		{
 			const auto& d = UNetDefs[i];
-			if (d.kind == UNetKind::Up && !fused(i) && !EnsureTensor(part.ups[i], widths[i], heights[i], d.cin, 4))
+			bool needUp = !fused(i);
+#ifdef XEFG_NATIVE_ACO
+			if (i==5 && r.path==Path::AmdIntrinsics && K(variants[i].blob).splitUp.Active()) needUp=true;
+#endif
+#ifdef XEFG_LAYER_PROBE
+			needUp=needUp || TensorAudit::EdgesEnabled();
+#endif
+			if (d.kind == UNetKind::Up && needUp && !EnsureTensor(part.ups[i], widths[i], heights[i], d.cin, 4))
 				return Result::Failed;
-			if (i < UNetLayers - 1 && !EnsureTensor(t[i], widths[i], heights[i], d.cout, 4))
+#ifdef XEFG_NATIVE_ACO
+			if (reuseSkips && (i == 6 || i == 8 || i == 10))
+			{
+				const UINT slot = (i - 6) / 2;
+				auto& view = decoderViews[slot];
+				view = part.tensors[2 - slot];
+				view.channels = d.cout;
+				layers[i] = &view;
+				continue;
+			}
+#endif
+			if (i < UNetLayers - 1 && !EnsureTensor(part.tensors[i], widths[i], heights[i], d.cout, 4))
 				return Result::Failed;
 		}
 
@@ -1436,27 +2168,326 @@ namespace
 		{
 			const auto& d = UNetDefs[i];
 			const auto& v = variants[i];
-			const Tensor* in = i > 0 ? &t[i - 1] : nullptr;
-			const Tensor* skip = d.kind == UNetKind::Up && d.skip >= 0 ? &t[d.skip] : nullptr;
+			const Tensor* in = i > 0 ? layers[i - 1] : nullptr;
+			const Tensor* skip = d.kind == UNetKind::Up && d.skip >= 0 ? layers[d.skip] : nullptr;
 
+#ifdef XEFG_NATIVE_ACO
+			if (i<=3 && r.path==Path::AmdIntrinsics &&
+				(K(v.blob).alternate.Active() || (NativeAco::ReducedSet() && K(v.blob).columnPool.Active())))
+			{
+				const auto& dst=*layers[i];
+				const auto& kernel=K(v.blob);
+				const bool measuredShape=(W==1280 && H==720) || (W==1920 && H==1080);
+				const bool twoBlocks=(kernel.poolPairs.Active() || (NativeAco::ReducedSet() && i >= 2 && kernel.columnPool.Active())) &&
+					(!NativeAco::UsesSelectedKernels(NativeAco::current) || measuredShape);
+				const UINT blocksPerWave=twoBlocks ? 2 : 1;
+				const UINT channelWaves=(std::min)(4u,dst.channels/(16*blocksPerWave));
+				const UINT tileHeight=(4/channelWaves)*(kernel.imagePair.Active() ? 2 : 1);
+				const auto& columns=kernel.parityPool.Active() ? kernel.parityPool : kernel.directPool.Active() ? kernel.directPool : kernel.columnPool;
+				const bool columnPool=columns.Active() && (i<2 || twoBlocks);
+				const auto& pool=columnPool ? columns : kernel.imageRow.Active() ? kernel.imageRow : kernel.imagePair.Active() ? kernel.imagePair :
+					twoBlocks ? kernel.poolPairs : kernel.alternate;
+				NativeArgs args{dst.width,dst.height,dst.padded,dst.rows,in?in->width:W,in?in->height:H,
+					in?in->padded:0,in?in->rows:0};
+				args.Buffer(0,part.weights[i].Get());
+				args.Buffer(1,part.params[i].Get());
+				args.Buffer(2,dst.buffer.Get());
+				if (in) args.Buffer(3,in->buffer.Get());
+				args.Bind(list,pool,in?4:3);
+				if (!in) setTable(list,1,input);
+				PROBE_BEGIN(list,"unet",i);
+				PROBE_COUNT_BEGIN(list,columnPool ? (pool.resource>=676 ? 1180 : pool.resource>=672 ? 1170 : 1020)+i : pool.resource==632 ? 930 : pool.resource==633 ? 931 : (twoBlocks ? 870 : 720)+i);
+				dispatch(list,(dst.width+15)/16,(dst.height+tileHeight-1)/tileHeight,dst.channels/(channelWaves*blocksPerWave*16));
+				PROBE_COUNT_END(list);
+				PROBE_END(list);
+				PROBE_TENSOR(list,"unet",dst);
+				UavBarrier(list);
+				continue;
+			}
+			const bool nativeSize = (W == 1280 && H == 720) || (W == 1920 && H == 1080) ||
+				NativeAco::Strict();
+			if (i == 11 && r.path == Path::AmdIntrinsics && (NativeAco::playerDedicated || WaveMatrix::Layout() == WaveMatrix::AmdLayout::Rdna4) &&
+				nativeSize)
+			{
+				auto& kernel = port.kernels.at(v.blob);
+				const bool cells = kernel.dedicated.Active();
+				auto* pipeline=cells ? &kernel.dedicated : &kernel.tail;
+				UINT rows=cells ? 16 : 8, columns=cells ? 16 : 32, query=cells ? 511 : i;
+				for (size_t j=0;j<std::size(tailKernels);++j)
+				{
+					if (!kernel.tailVariants[j].Active()) continue;
+					pipeline=&kernel.tailVariants[j];
+					rows=tailKernels[j].rows;
+					columns=tailKernels[j].columns;
+					query=tailKernels[j].query;
+					break;
+				}
+				auto& tail=*pipeline;
+#ifdef XEFG_LAYER_PROBE
+				if (!tail.Active() && v.fused && !r.strict && TensorAudit::EdgesEnabled())
+				{
+					const Tensor& up=part.ups[i];
+					const auto& original=K(upTexKernel.data);
+					const UINT shape[]{up.width,up.height,up.padded,up.rows,in->padded,in->rows,0,0,0,0,0,0};
+					setRootSignature(list,original.rootSignature.Get());
+					setPipelineState(list,original.pso.Get());
+					setConstants(list,0,12,shape,0);
+					setUav(list,1,in->buffer->GetGPUVirtualAddress());
+					setUav(list,2,in->buffer->GetGPUVirtualAddress());
+					setUav(list,3,up.buffer->GetGPUVirtualAddress());
+					setTable(list,4,input);
+					dispatch(list,(up.width*up.height+63)/64,1,1);
+					PROBE_TENSOR(list,"up-final",up);
+					UavBarrier(list);
+				}
+#endif
+				if (tail.Active())
+				{
+					const auto& up = part.ups[i];
+					bool audit = false;
+#ifdef XEFG_LAYER_PROBE
+					audit = TensorAudit::active && (!v.fused || TensorAudit::EdgesEnabled());
+#endif
+					NativeArgs args{W, H, in->padded, audit ? up.padded : 0};
+					ID3D12Resource* buffers[]{in->buffer.Get(), part.weights[i].Get(), part.params[i].Get(),
+						audit ? up.buffer.Get() : in->buffer.Get()};
+					for (UINT j = 0; j < 4; ++j)
+						args.Buffer(j, buffers[j]);
+					auto* scope = DirectOutput::Scope::current;
+					r.diagTail = tail.resource;
+                    r.diagHeap = r.activeHeap != nullptr; r.diagMark = r.markedWidth;
+                    r.diagTailReason = !scope ? "no-direct-scope" : !scope->fuseTail ? "frame-gate" :
+                        !r.activeHeap ? "no-sdk-heap" : (r.markedWidth!=3840 && !r.plainFeatureForTail) ? "feature-did-not-mark-4K" :
+                        audit ? "tensor-audit" : tail.resource!=680 ? "different-tail" : "tail-grid";
+                    if (scope && scope->fuseTail && r.activeHeap && (r.markedWidth == 3840 || r.plainFeatureForTail) && !audit &&
+						tail.resource == 680 && W == 1920 && H == 1080 && columns == 32 && rows == 16)
+					{
+						auto& pending = r.tail;
+						r.diagTailReason = "pending-compose";
+						pending.pso = tail.pso.Get();
+						pending.root = tail.root.Get();
+						pending.heap = r.activeHeap;
+						pending.skip = input;
+						pending.output = output;
+						std::copy_n(args.words, pending.words.size(), pending.words.begin());
+						for (size_t j = 0; j < pending.addresses.size(); ++j)
+							pending.addresses[j] = buffers[j]->GetGPUVirtualAddress();
+						continue;
+					}
+					args.Bind(list, tail, 4);
+					setTable(list, 1, input);
+					setTable(list, 4, output);
+					PROBE_BEGIN(list, "unet", i);
+					PROBE_COUNT_BEGIN(list, query);
+					dispatch(list,(W+columns-1)/columns,(H+rows-1)/rows,1);
+					PROBE_COUNT_END(list);
+					PROBE_END(list);
+					PROBE_TENSOR_IF(audit, list, v.fused ? "up-final" : "up", up);
+					UavBarrier(list);
+					if (!std::exchange(tail.logged, true))
+						Log::Info("{} ACO dispatch U-Net {} {}x{}, fused upsample and convolution", NativeAco::TargetName(WaveMatrix::Layout()), i, W, H);
+					continue;
+				}
+			}
+#endif
+#ifdef XEFG_NATIVE_ACO
+			if (i==5 && r.path==Path::AmdIntrinsics && K(v.blob).splitUp.Active())
+			{
+				const auto& pipeline=K(v.blob);
+				const auto& up=part.ups[i];
+				const auto& dst=*layers[i];
+				NativeArgs resize{up.width,up.height,up.padded,up.rows,in->width,in->height,
+					in->padded,in->rows,skip->padded,skip->rows};
+				resize.Buffer(0,in->buffer.Get());
+				resize.Buffer(1,skip->buffer.Get());
+				resize.Buffer(2,up.buffer.Get());
+				resize.Bind(list,pipeline.splitUp,3);
+				PROBE_BEGIN(list,"up",i);
+				PROBE_COUNT_BEGIN(list,850);
+				dispatch(list,(up.width+16)/16,(up.height+8)/8,up.channels/16);
+				PROBE_COUNT_END(list);
+				PROBE_END(list);
+				PROBE_TENSOR(list,"up",up);
+				UavBarrier(list);
+				NativeArgs conv{dst.width,dst.height,dst.padded,dst.rows,up.width,up.height,up.padded,up.rows};
+				conv.Buffer(0,part.weights[i].Get());
+				conv.Buffer(1,part.params[i].Get());
+				conv.Buffer(2,dst.buffer.Get());
+				conv.Buffer(3,up.buffer.Get());
+				conv.Bind(list,pipeline.splitConv,4);
+				PROBE_BEGIN(list,"unet",i);
+				PROBE_COUNT_BEGIN(list,851);
+				dispatch(list,(dst.width+15)/16,(dst.height+3)/4,1);
+				PROBE_COUNT_END(list);
+				PROBE_END(list);
+				PROBE_TENSOR(list,"unet",dst);
+				UavBarrier(list);
+				continue;
+			}
+			if (i >= 2 && i <= 10 && r.path == Path::AmdIntrinsics &&
+				(K(v.blob).dedicated.Active() || (NativeAco::ReducedSet() &&
+					(K(v.blob).columnLoad.Active() || K(v.blob).paddedDecoder.Active()))))
+			{
+				const auto& dst = *layers[i];
+				const auto& intermediate = part.ups[i];
+				bool audit = false;
+#ifdef XEFG_LAYER_PROBE
+				audit = skip && TensorAudit::active;
+#endif
+				const UINT channels = (std::min)(4u,dst.channels/16), tileWidth = 16/channels;
+				NativeArgs a{dst.width,dst.height,dst.padded,dst.rows,in->width,in->height,in->padded,in->rows,
+					skip ? skip->padded : 0,skip ? skip->rows : 0,audit ? intermediate.padded : 0,audit ? intermediate.rows : 0};
+				a.Buffer(0,part.weights[i].Get());
+				a.Buffer(1,part.params[i].Get());
+				a.Buffer(2,dst.buffer.Get());
+				a.Buffer(3,in->buffer.Get());
+				if (skip)
+				{
+					a.Buffer(4,skip->buffer.Get());
+					a.Buffer(5,audit ? intermediate.buffer.Get() : in->buffer.Get());
+				}
+				const auto& kernel=K(v.blob);
+				const bool packed=kernel.channel.Active();
+				const auto& decoder=kernel.shiftDecoder.Active() ? kernel.shiftDecoder :
+					kernel.paddedDecoder.Active() ? kernel.paddedDecoder : kernel.columnDecoder;
+				const bool column=kernel.columnLoad.Active();
+				const bool stripe=kernel.stripe.Active();
+				a.Bind(list,decoder.Active() ? decoder : column ? kernel.columnLoad : packed ? kernel.channel : stripe ? kernel.stripe : kernel.dedicated,skip ? 6 : 4);
+				PROBE_BEGIN(list,"unet",i);
+				PROBE_COUNT_BEGIN(list,(decoder.Active() ? (decoder.resource>=669 ? 1160 : decoder.resource>=666 ? 1150 : 1040) : column ? 990 : packed ? 800 : stripe ? (skip?650:630) : 510)+i);
+				if (packed || stripe || (NativeAco::ReducedSet() && (column || decoder.Active()))) dispatch(list,(dst.width+15)/16,(dst.height+16/channels-1)/(16/channels),dst.channels/(16*channels));
+				else dispatch(list,(dst.width+tileWidth-1)/tileWidth,(dst.height+3)/4,dst.channels/(16*channels));
+				PROBE_COUNT_END(list);
+				PROBE_END(list);
+				PROBE_TENSOR_IF(audit,list,"up",intermediate);
+				PROBE_TENSOR(list,"unet",dst);
+				UavBarrier(list);
+				continue;
+			}
+#endif
 			if (d.kind == UNetKind::Up && !fused(i))
 			{
 				// skip + upsampled previous output -> the conv's input
 				const Tensor& up = part.ups[i];
-				Use(list, K((skip ? upKernel : upTexKernel).data));
+				const auto& upPipeline = K((skip ? upKernel : upTexKernel).data);
 				const uint32_t ku[12] = { up.width, up.height, up.padded, up.rows, in->padded, in->rows,
 					skip ? skip->padded : 0, skip ? skip->rows : 0, 0, 0, 0, 0 };
-				setConstants(list, 0, 12, ku, 0);
-				setUav(list, 1, in->buffer->GetGPUVirtualAddress());
-				setUav(list, 2, (skip ? skip : in)->buffer->GetGPUVirtualAddress());
-				setUav(list, 3, up.buffer->GetGPUVirtualAddress());
-				if (!skip)
-					setTable(list, 4, input);
+#ifdef XEFG_NATIVE_ACO
+				const bool nativeUp = skip && r.path == Path::AmdIntrinsics && upPipeline.unet.Active() &&
+					(!NativeAco::Fast());
+				if (nativeUp)
+				{
+					NativeArgs args;
+					std::copy_n(ku, 8, args.words);
+					args.Buffer(1, in->buffer.Get());
+					args.Buffer(2, skip->buffer.Get());
+					args.Buffer(3, up.buffer.Get());
+					args.Bind(list, upPipeline.unet, 4);
+					PROBE_COUNT_BEGIN(list, 300+i);
+				}
+				else
+#endif
+				{
+					Use(list, upPipeline);
+					setConstants(list, 0, 12, ku, 0);
+					setUav(list, 1, in->buffer->GetGPUVirtualAddress());
+					setUav(list, 2, (skip ? skip : in)->buffer->GetGPUVirtualAddress());
+					setUav(list, 3, up.buffer->GetGPUVirtualAddress());
+					if (!skip)
+						setTable(list, 4, input);
+				}
+				PROBE_BEGIN(list, "up", i);
 				dispatch(list, (up.width * up.height + 63) / 64, d.cin / 16, 1);
+#if defined(XEFG_NATIVE_ACO) && defined(XEFG_LAYER_PROBE)
+				if (nativeUp) PROBE_COUNT_END(list);
+#endif
+				PROBE_END(list);
+				PROBE_TENSOR(list, "up", up);
 				UavBarrier(list);
 				in = &up;
 			}
 
+#ifdef XEFG_NATIVE_ACO
+			if (i >= 2 && i <= 10 && r.path == Path::AmdIntrinsics && K(v.blob).unet.Active() &&
+				(!NativeAco::Fast() || (i <= 3 && nativeSize)))
+			{
+				const auto& dst = *layers[i];
+				const bool pooling = d.kind == UNetKind::Pool;
+				const UINT cw = pooling ? 2 * dst.width : dst.width, ch = pooling ? 2 * dst.height : dst.height;
+				const UINT tiles = (cw+15)/16, nx = pooling ? tiles : (tiles+1)/2;
+				NativeArgs args{cw, ch, dst.padded, nx, in->rows, in->padded, dst.width, dst.height,
+					dst.rows, dst.height};
+				args.Buffer(1, in->buffer.Get());
+				args.Buffer(2, part.weights[i].Get());
+				args.Buffer(3, part.params[i].Get());
+				args.Buffer(4, part.params[i].Get(), d.cout * 4);
+				args.Buffer(5, dst.buffer.Get());
+				args.Bind(list, K(v.blob).unet, 6);
+				PROBE_BEGIN(list, "unet", i);
+				PROBE_COUNT_BEGIN(list, i);
+				dispatch(list, (nx * dst.height + 3) / 4, (d.cout / 16 + 1) / 2, 1);
+				PROBE_COUNT_END(list);
+				PROBE_END(list);
+				PROBE_TENSOR(list, "unet", dst);
+				UavBarrier(list);
+				continue;
+			}
+			if (i <= 1 && r.path == Path::AmdIntrinsics && (NativeAco::playerDedicated || WaveMatrix::Layout() == WaveMatrix::AmdLayout::Rdna4) &&
+				nativeSize)
+			{
+				auto& k=port.kernels.at(v.blob);
+				if (k.dedicated.Active())
+				{
+					const auto& dst=*layers[i];
+					NativeArgs args{dst.width,dst.height,dst.padded,dst.rows,in ? in->padded : 0,dst.channels};
+					args.Buffer(0,part.weights[i].Get());
+					args.Buffer(1,part.params[i].Get());
+					args.Buffer(2,dst.buffer.Get());
+					if (in) args.Buffer(3,in->buffer.Get());
+					args.Bind(list,k.dedicated,in?4:3);
+					if (!in) setTable(list,1,input);
+					PROBE_BEGIN(list,"unet",i);
+					PROBE_COUNT_BEGIN(list,550+i);
+					dispatch(list,(dst.width+7)/8,(dst.height+7)/8,dst.channels/16);
+					PROBE_COUNT_END(list);
+					PROBE_END(list);
+					PROBE_TENSOR(list,"unet",dst);
+					UavBarrier(list);
+					continue;
+				}
+				auto& pool=k.pool;
+				if (pool.Active())
+				{
+					const auto& dst = *layers[i];
+					struct Args
+					{
+						uint64_t weights, params, output;
+						uint32_t width, height, pitch, inputPitch;
+						uint64_t previous;
+						uint32_t outputRows;
+					};
+					static_assert(offsetof(Args, outputRows) == 48);
+					const Args args{part.weights[i]->GetGPUVirtualAddress(), part.params[i]->GetGPUVirtualAddress(),
+						dst.buffer->GetGPUVirtualAddress(), dst.width, dst.height, dst.padded, i ? layers[0]->padded : 0,
+						i ? layers[0]->buffer->GetGPUVirtualAddress() : 0, dst.rows};
+					setRootSignature(list, pool.root.Get());
+					setPipelineState(list, pool.pso.Get());
+					setConstants(list, 0, i ? 13 : 9, &args, 0);
+					setTable(list, 1, input);
+					setUav(list, 2, args.output);
+					PROBE_BEGIN(list, "unet", i);
+					PROBE_COUNT_BEGIN(list, i);
+					dispatch(list, (dst.width + 15) / 16, (dst.height + 1) / 2, dst.channels / 16);
+					PROBE_COUNT_END(list);
+					PROBE_END(list);
+					PROBE_TENSOR(list, "unet", dst);
+					UavBarrier(list);
+					if (!std::exchange(pool.logged, true))
+						Log::Info("{} ACO dispatch U-Net {} {}x{}, 128 threads", NativeAco::TargetName(WaveMatrix::Layout()), i, W, H);
+					continue;
+				}
+			}
+#endif
 			// Conv positions in units of MT x 16 pixels of a row, or (pooling, fused up) 16 pixels x MT rows; the dot
 			// product kernels have no units
 			const bool pool = d.kind == UNetKind::Pool, vertical = pool || fused(i);
@@ -1465,7 +2496,7 @@ namespace
 			const uint32_t tilesX = (convW + 15) / 16;
 			const uint32_t unitsX = dot ? 0 : vertical ? tilesX : (tilesX + v.MT - 1) / v.MT;
 			const uint32_t unitsY = dot ? 0 : pool ? outH : vertical ? (convH + v.MT - 1) / v.MT : convH;
-			const Tensor* out = i < UNetLayers - 1 ? &t[i] : nullptr;
+			const Tensor* out = i < UNetLayers - 1 ? layers[i] : nullptr;
 			const uint32_t kc[12] = { convW, convH, out ? out->padded : 0, unitsX, in ? in->rows : 0, in ? in->padded : 0,
 				outW, outH, out ? out->rows : 0, unitsY, skip ? skip->padded : 0, skip ? skip->rows : 0 };
 			const auto params = part.params[i]->GetGPUVirtualAddress();
@@ -1485,22 +2516,26 @@ namespace
 				setTable(list, slot++, output);
 			if (r.path == Path::AmdIntrinsics)
 				setUav(list, slot++, port.magic->GetGPUVirtualAddress());
+			PROBE_BEGIN(list, "unet", i);
 			if (dot)
 				dispatch(list, UNetDotGroups(dots[i], outW, outH), d.cout / (dots[i].OC * dots[i].OSPLIT), 1);
 			else
 				dispatch(list, (unitsX * unitsY + v.WAVES - 1) / v.WAVES, d.cout / 16 / v.NT, 1);
+			PROBE_END(list);
+			PROBE_TENSOR_IF(out, list, "unet", *out);
 			UavBarrier(list);
 		}
 		return Result::Done;
 	}
 
 	void Apply(ID3D12GraphicsCommandList* list, ID3D12RootSignature* rootSignature, ID3D12PipelineState* pso,
-		const std::map<UINT, Arg>& args)
+		const RootArguments& args)
 	{
 		if (rootSignature)
 			setRootSignature(list, rootSignature);
-		for (const auto& [i, a] : args)
+		for (UINT i = 0; i < args.size(); ++i)
 		{
+			const auto& a = args[i];
 			switch (a.type)
 			{
 			case D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE: setTable(list, i, { a.value }); break;
@@ -1514,6 +2549,68 @@ namespace
 		}
 		if (pso)
 			setPipelineState(list, pso);
+	}
+
+	void FinishTail(Recording& r, const char* why)
+	{
+		auto& t = r.tail;
+		if (!t.pso) return;
+        r.diagReplay = why;
+		setRootSignature(r.list, t.root);
+		setPipelineState(r.list, t.pso);
+		setConstants(r.list, 0, UINT(t.words.size()), t.words.data(), 0);
+		setTable(r.list, 1, t.skip);
+		setTable(r.list, 4, t.output);
+		dispatch(r.list, 60, 68, 1);
+		UavBarrier(r.list);
+		if (t.transition.Transition.pResource)
+			barrier(r.list, 1, &t.transition);
+		t = {};
+		Apply(r.list, r.rootSignature, r.pso, r.args);
+	}
+
+    void STDMETHODCALLTYPE ObserveFullCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* dst, ID3D12Resource* src)
+    {
+        if (auto* r=On(list); r && r->strict) {
+            ++r->copies;
+            r->copiedFrame = src && dst && src == r->cutSource && dst == r->cutTarget;
+        }
+        Original<decltype(&ObserveFullCopy), CopyFull>{}(list,dst,src);
+    }
+    void STDMETHODCALLTYPE ObserveIndirect(ID3D12GraphicsCommandList* list,ID3D12CommandSignature* sig,UINT count,ID3D12Resource* args,UINT64 offset,ID3D12Resource* counts,UINT64 countOffset)
+    {
+        if (auto* r=On(list)) r->indirectWork=true;
+        Original<decltype(&ObserveIndirect), IndirectCall>{}(list,sig,count,args,offset,counts,countOffset);
+    }
+    void STDMETHODCALLTYPE ObserveBundle(ID3D12GraphicsCommandList* list,ID3D12GraphicsCommandList* bundle)
+    {
+        if (auto* r=On(list)) r->indirectWork=true;
+        Original<decltype(&ObserveBundle), BundleCall>{}(list,bundle);
+    }
+
+	void STDMETHODCALLTYPE HookResourceBarrier(ID3D12GraphicsCommandList* list, UINT count, const D3D12_RESOURCE_BARRIER* barriers)
+	{
+		if (auto* r = On(list); r && r->tail.pso)
+		{
+			if (!r->tail.transition.Transition.pResource && count == 1 &&
+				barriers->Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION && !barriers->Flags)
+			{
+				const auto& t = barriers->Transition;
+				if (t.pResource && t.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES &&
+					t.StateBefore == D3D12_RESOURCE_STATE_UNORDERED_ACCESS && t.StateAfter == D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+				{
+					const auto desc = t.pResource->GetDesc();
+					if (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.Width == 1920 &&
+						desc.Height >= 1080 && desc.Height <= 1088 && desc.DepthOrArraySize == 1 && desc.SampleDesc.Count == 1)
+					{
+						r->tail.transition = *barriers;
+						return;
+					}
+				}
+			}
+			FinishTail(*r, "barrier-before-compose");
+		}
+		barrier(list, count, barriers);
 	}
 
 	// XeFG's own dispatches as captured, when the port can't take them
@@ -1590,6 +2687,14 @@ namespace
 	// A part that didn't match: its captured dispatches run as XeFG recorded them, from now on its shaders are left alone
 	void Fail(Recording& r, uint32_t part)
 	{
+		if (r.strict)
+		{
+			Log::Error("Full ACO could not record {} ({} captured dispatches)", PartNames[part], r.captured.size());
+			r.failed = true;
+			r.captured.clear();
+			Apply(r.list, r.rootSignature, r.pso, r.args);
+			return;
+		}
 		Log::Error("Network port: XeFG's {} wasn't as expected ({} dispatches), XeFG's shaders run from now on",
 			PartNames[part], r.captured.size());
 		LogSeen(part, r.captured);
@@ -1612,6 +2717,7 @@ namespace
 	{
 		const void* key = nullptr;
 		uint32_t dispatches = 0; // of the flow nets in the first evaluation
+		bool strict = false; // both flow nets were recorded with native kernels
 	};
 	PairFlows pairFlows;
 	// XeFG didn't record the flow nets the same way in a later evaluation: every evaluation runs them from then on
@@ -1624,6 +2730,13 @@ namespace
 		Log::Error("Network port: XeFG recorded {} dispatches where the pair's first evaluation had {} for its flow nets, "
 			"every generated frame runs them from now on", r.skipped.size(), r.span);
 		shareOff = true;
+		if (r.strict)
+		{
+			r.failed = true;
+			r.skipped.clear();
+			r.reuse = r.between = false;
+			return;
+		}
 		for (const auto& c : r.skipped)
 		{
 			Apply(r.list, c.rootSignature, c.pso, c.args);
@@ -1705,8 +2818,9 @@ namespace
 				return;
 		}
 
-		for (auto& [index, arg] : r.args)
+		for (UINT index = 0; index < r.args.size(); ++index)
 		{
+			auto& arg = r.args[index];
 			if (arg.type != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS)
 				continue;
 
@@ -1745,6 +2859,7 @@ namespace
 	{
 		if (auto r = On(list))
 		{
+            ++r->diagPsoBinds;
 			r->pso = pso;
 			std::scoped_lock guard(lock);
 			auto it = shaders.find(pso);
@@ -1754,7 +2869,7 @@ namespace
 		{
 			std::scoped_lock guard(splatLock);
 			for (const auto& splat : splats)
-				if (splat.xefg.Get() == pso)
+				if (splat.xefg.Get() == pso && splat.padded)
 					pso = splat.padded.Get();
 		}
 		return pso;
@@ -1773,6 +2888,60 @@ namespace
 		r.args.clear();
 	}
 
+	using ClearUintFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, D3D12_GPU_DESCRIPTOR_HANDLE,
+		D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource*, const UINT*, UINT, const D3D12_RECT*);
+
+	void STDMETHODCALLTYPE HookClearUint(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE gpu,
+		D3D12_CPU_DESCRIPTOR_HANDLE cpu, ID3D12Resource* resource, const UINT* value, UINT rects, const D3D12_RECT* areas)
+	{
+#ifdef XEFG_NATIVE_ACO
+		auto* scope = DirectOutput::Scope::current;
+		auto* r = On(list);
+		if (r && r->tail.pso) FinishTail(*r, "clear-before-compose");
+		if (r && r->nativeImages && r->activeHeap && scope && resource && resource == scope->scatter &&
+			cpu.ptr == scope->scatterViews[1].ptr && value && !(value[0] | value[1] | value[2] | value[3]) && rects == 0)
+		{
+			const auto cpuBase = r->activeHeap->GetCPUDescriptorHandleForHeapStart().ptr;
+			const auto gpuBase = r->activeHeap->GetGPUDescriptorHandleForHeapStart().ptr;
+			const auto visible = scope->scatterViews[0].ptr;
+			if (visible >= cpuBase && gpu.ptr >= gpuBase && visible - cpuBase == gpu.ptr - gpuBase)
+			{
+				std::scoped_lock guard(lock);
+				auto& pipe = CurrentPort().scatterClear;
+				if (!pipe.pso)
+				{
+					ComPtr<ID3D12Device> device;
+					if (SUCCEEDED(list->GetDevice(IID_PPV_ARGS(&device))) && Prepare(device.Get()))
+						pipe = NativeAco::Import(device.Get(), 501, ID_ACO_CLEAR_SCATTER, 128, 1);
+				}
+				if (pipe.pso)
+				{
+					setRootSignature(list, pipe.root.Get());
+					setPipelineState(list, pipe.pso.Get());
+					setTable(list, 4, gpu);
+					dispatch(list, (2560 * 1440 * 2) / (128 * 4 * 4), 1, 1);
+					Apply(list, r->rootSignature, r->pso, r->args);
+					return;
+				}
+			}
+		}
+#endif
+		Original<ClearUintFn, ClearUint>{}(list, gpu, cpu, resource, value, rects, areas);
+	}
+
+	void STDMETHODCALLTYPE HookSetHeaps(ID3D12GraphicsCommandList* list, UINT count, ID3D12DescriptorHeap* const* heaps)
+	{
+		if (auto r = On(list); r && r->nativeImages && DirectOutput::Scope::current) {
+			if (r->tail.pso && (!count || std::find(heaps, heaps + count, r->tail.heap) == heaps + count))
+				FinishTail(*r, "heap-changed");
+			r->activeHeap = nullptr;
+			for (UINT i = 0; i < count; ++i)
+				if (heaps[i] && heaps[i]->GetDesc().Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+					r->activeHeap = heaps[i];
+		}
+		Original<void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*,UINT,ID3D12DescriptorHeap* const*),SetHeaps>{}(list,count,heaps);
+	}
+
 	void STDMETHODCALLTYPE HookSetRootSignature(ID3D12GraphicsCommandList* list, ID3D12RootSignature* rootSignature)
 	{
 		if (auto r = On(list))
@@ -1782,7 +2951,7 @@ namespace
 
 	__declspec(noinline) void ArgSeen(Recording& r, UINT i, D3D12_ROOT_PARAMETER_TYPE type, uint64_t value)
 	{
-		r.args[i] = { type, value };
+		r.args.Slot(i) = { type, value };
 	}
 
 	void STDMETHODCALLTYPE HookSetTable(ID3D12GraphicsCommandList* list, UINT i, D3D12_GPU_DESCRIPTOR_HANDLE handle)
@@ -1794,7 +2963,7 @@ namespace
 
 	__declspec(noinline) void ConstantsSeen(Recording& r, UINT i, UINT count, const void* values, UINT offset)
 	{
-		auto& a = r.args[i];
+		auto& a = r.args.Slot(i);
 		a.type = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		if (a.constants.size() < offset + count)
 			a.constants.resize(offset + count);
@@ -1803,7 +2972,7 @@ namespace
 
 	__declspec(noinline) void ConstantSeen(Recording& r, UINT i, UINT value, UINT offset)
 	{
-		auto& a = r.args[i];
+		auto& a = r.args.Slot(i);
 		a.type = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		if (a.constants.size() <= offset)
 			a.constants.resize(offset + 1);
@@ -1846,8 +3015,465 @@ namespace
 		return setUav(list, i, address);
 	}
 
+#ifdef XEFG_NATIVE_ACO
+	// D3D12 owns these private interfaces until the resource or heap is destroyed.
+	// A weak entry never keeps the output alive. Reuse only after its owner is gone,
+	// independent of the number of evaluations or command lists in flight.
+	template<typename T>
+	struct OutputData final : Microsoft::WRL::RuntimeClass<
+		Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IUnknown>
+	{
+		T value{};
+	};
+
+	template<typename T>
+	ComPtr<OutputData<T>> OutputPrivateData(ID3D12Object* owner, REFGUID key)
+	{
+		ComPtr<OutputData<T>> data;
+		UINT bytes = sizeof(IUnknown*);
+		const auto hr = owner->GetPrivateData(key, &bytes, data.GetAddressOf());
+		if (hr == DXGI_ERROR_NOT_FOUND)
+		{
+			data = Microsoft::WRL::Make<OutputData<T>>();
+			if (!data || FAILED(owner->SetPrivateDataInterface(key, data.Get())))
+				return {};
+		}
+		else if (FAILED(hr) || bytes != sizeof(IUnknown*))
+			return {};
+		return data;
+	}
+
+	D3D12_GPU_DESCRIPTOR_HANDLE OutputView(Recording& r, ID3D12Resource* target)
+	{
+		// Immutable descriptors in the reserved tail cannot change underneath an in-flight command list.
+		static constexpr GUID targetKey = {0xd08dc171,0xc699,0x4495,{0xaa,0x9d,0xf1,0x15,0xdd,0xc0,0x97,0xff}};
+		static constexpr GUID slotsKey = {0xca67b66e,0xb7ca,0x4acf,{0x94,0x62,0x60,0xa1,0x75,0xe7,0xa7,0x24}};
+		auto* heap = r.activeHeap;
+		UINT count = 0, bytes = sizeof(count);
+		if (!heap || FAILED(heap->GetPrivateData(DirectOutput::LogicalHeapSize, &bytes, &count))) return {};
+		auto& port = CurrentPort();
+		const auto start = heap->GetGPUDescriptorHandleForHeapStart();
+		const auto sdk = Descriptor(r, Uav, 0);
+		if (r.args.size() <= 2 || r.args[2].value != sdk.ptr || sdk.ptr < start.ptr ||
+			sdk.ptr - start.ptr >= UINT64(count) * port.increment) return {};
+		// NativeImagePass holds the port lock throughout lookup and descriptor creation.
+		using Slots = std::array<std::weak_ptr<char>, DirectOutput::Slots>;
+		auto heapData = OutputPrivateData<Slots>(heap, slotsKey);
+		auto resourceData = OutputPrivateData<std::shared_ptr<char>>(target, targetKey);
+		if (!heapData || !resourceData) return {};
+		auto& identity = resourceData->value;
+		if (!identity)
+		{
+			try { identity = std::make_shared<char>(); }
+			catch (const std::bad_alloc&) { return {}; }
+		}
+		auto& slots = heapData->value;
+		UINT available = DirectOutput::Slots;
+		for (UINT i = 0; i < slots.size(); ++i)
+		{
+			const auto held = slots[i].lock();
+			if (held == identity)
+				return {start.ptr + UINT64(count + i) * port.increment};
+			if (!held && available == DirectOutput::Slots) available = i;
+		}
+		if (available == DirectOutput::Slots) return {};
+		const UINT64 offset = UINT64(count + available) * port.increment;
+		auto cpu = heap->GetCPUDescriptorHandleForHeapStart();
+		cpu.ptr += static_cast<SIZE_T>(offset);
+		D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
+		view.Format = target->GetDesc().Format;
+		view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		port.device->CreateUnorderedAccessView(target, nullptr, &view, cpu);
+		slots[available] = identity;
+		return {start.ptr + offset};
+	}
+
+	bool CachedLuma(Recording& r, UINT x, UINT y, UINT z)
+	{
+		auto* scope = DirectOutput::Scope::current;
+		if (!scope || !scope->currentLuma || !scope->previousLuma || x != 120 || y != 68 || z != 1 ||
+			r.args.size() != 4 || r.args[3].type != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS)
+			return false;
+
+		// XeFG 1.3.1 consumes the previous and current private R10 textures at these full-frame bounds.
+		static constexpr std::array<UINT, 10> full = { 0, 0, 3840, 2160, 0, 0, 3840, 2160, 0, 0 };
+		if (!std::ranges::equal(r.args[3].constants, full))
+			return false;
+		for (UINT i = 0; i < 3; ++i)
+			if (r.args[i].type != D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE || !r.args[i].value)
+				return false;
+
+		ComPtr<ID3D12Device> device;
+		if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))) || !Prepare(device.Get()))
+			return false;
+		auto& port = CurrentPort();
+		const bool reuse = scope->previousLuma->ready;
+		auto& kernel = reuse ? port.lumaReuse : port.lumaSeed;
+		if (!kernel.pso)
+			kernel = NativeAco::Import(device.Get(), ID_ACO_LUMA_CACHE_ROOT,
+				reuse ? ID_ACO_LUMA_REUSE : ID_ACO_LUMA_SEED, 8, 8);
+		if (!kernel.pso)
+			return false;
+
+		// Fine luma is quantized by the SDK. Preserve the unrounded sum for the coarser level as well.
+		constexpr UINT64 bytes = 960ull * 544 * sizeof(float);
+		D3D12_RESOURCE_BARRIER barriers[2]{};
+		UINT64 addresses[2]{};
+		DirectOutput::LumaCache* slots[] = { scope->previousLuma, scope->currentLuma };
+		for (UINT i = 0; i < 2; ++i)
+		{
+			if (!slots[i]->sums)
+				slots[i]->sums = CreateBuffer(bytes);
+			if (!slots[i]->sums)
+				return false;
+			addresses[i] = slots[i]->sums->GetGPUVirtualAddress();
+			barriers[i].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+			barriers[i].UAV.pResource = slots[i]->sums.Get();
+		}
+		barrier(r.list, 2, barriers);
+		setRootSignature(r.list, kernel.root.Get());
+		setPipelineState(r.list, kernel.pso.Get());
+		setConstants(r.list, 0, UINT(full.size()), full.data(), 0);
+		setConstants(r.list, 0, 4, addresses, UINT(full.size()));
+		setTable(r.list, 1, { r.args[0].value });
+		setTable(r.list, 2, { r.args[1].value });
+		setTable(r.list, 3, { r.args[2].value });
+		setTable(r.list, 4, { r.args[2].value + port.increment });
+		dispatch(r.list, x, y, z);
+		scope->currentLuma->ready = true;
+		Apply(r.list, r.rootSignature, r.pso, r.args);
+		return true;
+	}
+
+	bool DispatchTailCompose(Recording& r, D3D12_GPU_DESCRIPTOR_HANDLE output)
+	{
+		auto& t = r.tail;
+		if (t.pso) r.diagTailReason = !t.transition.Transition.pResource ? "no-tail-transition" :
+            t.heap != r.activeHeap ? "different-heap" : r.args.size()<9 ? "compose-arguments" : "checking-scales";
+        if (!t.pso || !t.transition.Transition.pResource || t.heap != r.activeHeap || r.args.size() < 9)
+			return false;
+		const auto scales = Descriptor(r, Srv, 6);
+        r.diagTailReason = !scales.ptr ? "missing-scales" : "loading-ELF";
+		if (!scales.ptr) return false;
+
+		auto& pipe = CurrentPort().tailCompose;
+		if (!pipe.pso)
+		{
+			ComPtr<ID3D12Device> device;
+			if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device)))) return false;
+			pipe = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_COMPOSE, 128, 1);
+			if (!pipe.pso) return false;
+		}
+		setRootSignature(r.list, pipe.root.Get());
+		setPipelineState(r.list, pipe.pso.Get());
+		setTable(r.list, 0, {r.args[0].value});
+		setTable(r.list, 1, {r.args[1].value});
+		setTable(r.list, 2, output);
+		setTable(r.list, 3, t.skip);
+		setTable(r.list, 4, t.output);
+		setTable(r.list, 5, scales);
+		setTable(r.list, 6, {r.args[6].value});
+		setTable(r.list, 7, {r.args[7].value});
+		setConstants(r.list, 8, 6, t.addresses.data(), 0);
+		const UINT layout[] = {t.words[2], 0}; // Input pitch and disabled intermediate store.
+		setConstants(r.list, 8, 2, layout, 6);
+		r.diagTailReason = r.plainFeatureForTail ? "fused-758-plain" : "fused-758";
+        dispatch(r.list, 120, 135, 1);
+		r.fused = true;
+		barrier(r.list, 1, &t.transition);
+		t = {};
+		Apply(r.list, r.rootSignature, r.pso, r.args);
+		if (!std::exchange(pipe.logged, true))
+			Log::Info("{} ACO dispatch fused U-Net tail and full-frame composition", NativeAco::TargetName(WaveMatrix::Layout()));
+		return true;
+	}
+
+	void NativeImagePass(Recording& r, WORD id, UINT x, UINT y, UINT z)
+	{
+		std::scoped_lock guard(lock);
+		// The SDK rounds the motion-selection threshold the same way at every frame index.
+		switch (id)
+		{
+		case ID_ACO_FEATURE: id = ID_ACO_FEATURE_HUDLESS_SDK_ROUNDING; break;
+		case ID_ACO_FEATURE_FORWARD: id = ID_ACO_FEATURE_FORWARD_SDK_ROUNDING; break;
+		case ID_ACO_FEATURE_JITTER: id = ID_ACO_FEATURE_JITTER_SDK_ROUNDING; break;
+		}
+		if (id == ID_ACO_LUMA && CachedLuma(r, x, y, z))
+			return;
+		auto& port = CurrentPort();
+		const bool plain = id == ID_ACO_COMPOSE && r.plainFeatureForTail && r.tail.pso;
+		const bool compose = id == ID_ACO_COMPOSE_CAMERA || id == ID_ACO_COMPOSE || id == ID_ACO_COMPOSE_8BIT;
+		const auto* words = compose ? Constants(r) : nullptr;
+		// This SDK variant uses the same composition for modes 0 and 1. Other modes read HUD textures.
+		const bool full = (id == ID_ACO_COMPOSE_CAMERA || plain) && words && words->size() == 18 && x == 480 && y == 270 && z == 1 &&
+			(*words)[12] == 3840 && (*words)[13] == 2160 && (*words)[14] <= 1 && (*words)[15] == 0 &&
+			std::all_of(words->begin(), words->begin() + 10, [](UINT offset) { return offset == 0; });
+		if (!full && r.tail.pso) FinishTail(r, "different-compose");
+		// Each adjacent pair of native 16x8 groups covers a 16x16 tile.
+        const bool wide = r.nativeImages && id == ID_ACO_FEATURE_HUDLESS_SDK_ROUNDING && x == 240 && y == 68 && z == 1;
+        const auto* featureConstants = wide ? Constants(r, 6) : nullptr;
+        const bool fullFrame = featureConstants && featureConstants->size() == 51 && (*featureConstants)[8] == 3840 &&
+            (*featureConstants)[9] == 2160 && (*featureConstants)[28] == 1920 && (*featureConstants)[29] == 1080;
+        auto& pipeline = fullFrame ? port.fullFrameFeature : wide ? port.wideFeature : full && !plain ? port.fullCameraCompose : port.sdkImages[id - ID_ACO_LUMA];
+		const bool tallFeature = id == ID_ACO_FEATURE_8BIT || id == ID_ACO_FEATURE_FORWARD_SDK_ROUNDING ||
+			id == ID_ACO_FEATURE_JITTER_SDK_ROUNDING || id == ID_ACO_FEATURE_HUDLESS_SDK_ROUNDING;
+		if (!pipeline)
+		{
+			ComPtr<ID3D12Device> device;
+			// Prepare can reset both caches on first use. Do it before retaining the imported PSO.
+			if (SUCCEEDED(r.list->GetDevice(IID_PPV_ARGS(&device))) && Prepare(device.Get()))
+				pipeline = NativeAco::Import(device.Get(), 0, fullFrame ? ID_ACO_FEATURE_WIDE_FULLFRAME : wide ? ID_ACO_FEATURE_WIDE_4K : full && !plain ? ID_ACO_COMPOSE_FULL_CAMERA : id,
+					wide || id == ID_ACO_FEATURE_CAMERA ? 16 : 8, !wide && tallFeature ? 16 : 8).pso;
+			if (!pipeline)
+			{
+				r.failed = true;
+				Log::Error("Could not import SDK image kernel {}", id);
+				return;
+			}
+		}
+		auto scope = DirectOutput::Scope::current;
+		auto target = scope ? scope->target : nullptr;
+		// A full, unoffset final UAV can be redirected independently of tail fusion.
+		const auto output = target && compose ? target->GetDesc() : D3D12_RESOURCE_DESC{};
+		const bool finalPass = target && words && words->size() == 18 && !(*words)[8] && !(*words)[9] &&
+			(*words)[12] == output.Width && (*words)[13] == output.Height &&
+			((*words)[14] <= 1 || (*words)[14] == 4) && x == (output.Width + 7) / 8 &&
+			y == (output.Height + 7) / 8 && z == 1;
+		const auto view = finalPass ? OutputView(r, target) : D3D12_GPU_DESCRIPTOR_HANDLE{};
+		D3D12_RESOURCE_BARRIER order{D3D12_RESOURCE_BARRIER_TYPE_UAV};
+		order.UAV.pResource = target;
+		if (view.ptr)
+			barrier(r.list, 1, &order);
+		if (!full || !DispatchTailCompose(r, view.ptr ? view : D3D12_GPU_DESCRIPTOR_HANDLE{r.args[2].value}))
+		{
+			if (r.tail.pso) FinishTail(r, "combined-dispatch-declined");
+			if (view.ptr) setTable(r.list, 2, view);
+			setPipelineState(r.list, pipeline.Get());
+			dispatch(r.list, x, y, z);
+		}
+		r.recordedFeature |= tallFeature || id == ID_ACO_FEATURE_CAMERA;
+		r.recordedCompose |= compose;
+		if (view.ptr) {
+			setTable(r.list, 2, {r.args[2].value});
+			barrier(r.list, 1, &order);
+			scope->written = true;
+			static std::once_flag once;
+			std::call_once(once, []{ Log::Info("Direct final UAV active"); });
+		}
+		setPipelineState(r.list, r.pso);
+	}
+
+	// The producer marks four identical RGB samples in the spare alpha of u3.
+	// The matching ACO consumer also decodes a one-third mark when both camera samples match t3/t4.
+	void ImagePass(Recording& r, UINT x, UINT y, UINT z)
+	{
+		const bool sdkMotionFeature = r.shader->sdkElf == ID_ACO_FEATURE_FORWARD || r.shader->sdkElf == ID_ACO_FEATURE_JITTER;
+        const bool feature = r.shader->layer == Layer::FeaturePack || sdkMotionFeature;
+		if (feature)
+		{
+			r.markedWidth = 0;
+            r.plainFeatureForTail = false;
+			r.camera[0] = r.camera[1] = {};
+		}
+		if (!r.strict || !NativeAco::Dedicated(NativeAco::current))
+			return dispatch(r.list, x, y, z);
+
+		auto& port = CurrentPort();
+		const auto* words = Constants(r, feature ? 6u : 0u);
+        if (r.nativeImages)
+        {
+            static thread_local std::array<std::vector<std::vector<UINT>>, 2> seenInputs;
+            auto& seen = seenInputs[feature ? 0 : 1];
+            if (seen.size() < 12)
+            {
+                std::vector<UINT> key{ x, y, z, UINT(r.colorMark), UINT(words ? words->size() : 0) };
+                const UINT indexes[] = {0,1,4,5,10,11,12,13,16,17,22,23,28,29,30,31,34,35,36,37,38,39,46,48};
+                if (words && feature)
+                    for (UINT i : indexes) if (i < words->size()) key.push_back((*words)[i]);
+                if (words && !feature)
+                    key.insert(key.end(), words->begin(), words->end());
+                if (std::find(seen.begin(), seen.end(), key) == seen.end())
+                {
+                    seen.push_back(std::move(key));
+                    std::string raw, mismatches;
+                    if (words)
+                        for (UINT value : *words)
+                            raw += std::format("{}{:08X}", raw.empty() ? "" : ",", value);
+                    if (feature)
+                    {
+                        auto mismatch = [&](const char* field, UINT real, UINT expected)
+                        {
+                            if (real != expected) mismatches += std::format("{}{}={}/{}", mismatches.empty() ? "" : ",", field, real, expected);
+                        };
+                        mismatch("gridX", x, 240); mismatch("gridY", y, 68); mismatch("gridZ", z, 1);
+                        if (words && words->size() >= 49)
+                        {
+                            const auto& c = *words;
+                            for (const auto& [index, expected] : std::initializer_list<std::pair<UINT, UINT>>{
+                                {10,965249161}, {11,972208598}, {12,2560}, {13,1440}, {16,2560}, {17,1440},
+                                {22,0}, {23,0}, {28,1920}, {29,1080}, {34,0}, {35,0},
+                                {36,960}, {37,540}, {38,3840}, {39,2160} })
+                                mismatch(std::format("w{}", index).c_str(), c[index], expected);
+                            if (c[46] < 960) mismatches += " w46<960";
+                            if (c[30] < c[28] || c[31] < c[29]) mismatches += " maskExtents";
+                            if (c[0] != c[4] || c[1] != c[5]) mismatches += " cameraBases";
+                            if (c[48] == 1) mismatches += " pq";
+                            if (r.colorMark != NetworkPort::ColorMark::WithCamera) mismatches += " cameraMark";
+                        }
+                        else mismatches += " shortConstants";
+                    }
+                    Log::Info("YYSLS-GATE {} grid={}x{}x{} sdkElf={} words={} vs4k1440Camera={} rawHex={}",
+                        feature ? "feature" : "compose", x, y, z, UINT(r.shader->sdkElf), words ? words->size() : 0,
+                        !feature ? "n/a" : mismatches.empty() ? "match" : mismatches, raw);
+                }
+            }
+        }
+
+		UINT groupsX = x, groupsY = y, width = 0;
+		bool masked = false;
+		WORD id = ID_FEATURE_PACK;
+		if (feature && words && words->size()>48) r.diagPQ = int((*words)[48]);
+		if (feature && words && words->size() >= 40)
+		{
+			const auto& c = *words;
+			// The cached scatter tile uses these exact render extents, offsets and reciprocals.
+			const bool zeroJitter = c[22] == 0 && c[23] == 0;
+            const bool alignedBase = c[34] == 0 && c[35] == 0 && z == 1;
+            const bool aligned = alignedBase && zeroJitter;
+			const bool wide = aligned && x == 160 && y == 45 && c[38] == 2560 && c[39] == 1440 &&
+				c[10] == 969723085u && c[11] == 976620385u && c[12] == 1706 && c[13] == 960 &&
+				c[16] == 1706 && c[17] == 960;
+			const bool fullOutput = alignedBase && x == 240 && y == 68 && c[38] == 3840 && c[39] == 2160 &&
+				c[10] == 965249161u && c[11] == 972208598u && c[36] == 960 && c[37] == 540 &&
+				c[28] == 1920 && c[29] == 1080 && c.size() >= 47 && c[46] >= 960;
+			const bool fullGeometry = fullOutput && c[12] == 2560 && c[13] == 1440 && c[16] == 2560 && c[17] == 1440;
+			const bool tiled = fullGeometry && zeroJitter;
+			// PQ conversion belongs to the generic feature kernel. Its projected colors
+			// have zero alpha, so the fused tail reads all six inputs without SDR markers.
+			const bool pq = c.size() > 48 && c[48] == 1;
+			r.plainFeatureForTail = (!tiled || sdkMotionFeature || pq) && fullOutput && r.nativeImages &&
+				(r.shader->sdkElf == ID_ACO_FEATURE || sdkMotionFeature) && r.colorMark == NetworkPort::ColorMark::WithCamera &&
+				c.size() > 48 && c[48] <= 1 && c[30] >= c[28] && c[31] >= c[29] &&
+				c[0] == 0 && c[1] == 0 && c[4] == 0 && c[5] == 0;
+            if (!sdkMotionFeature && (wide || tiled))
+			{
+				width = c[38];
+				masked = r.colorMark != NetworkPort::ColorMark::None && c[28] == width/2 && c[29] == c[39]/2 &&
+					c[30] >= c[28] && c[31] >= c[29];
+				const bool camera = masked && r.colorMark == NetworkPort::ColorMark::WithCamera &&
+					c[0] == c[4] && c[1] == c[5];
+				if (wide)
+				{
+					groupsX = x / 4;
+					groupsY = y * 4;
+					id = masked ? ID_FEATURE_MASK_1440 : ID_FEATURE_1440;
+					if (camera)
+						id = c[36] == width/4 && c[37] == c[39]/4 ?
+							ID_FEATURE_CAMERA_NEIGHBORHOOD_1440 : ID_FEATURE_CAMERA_1440;
+				}
+				else
+				{
+					groupsX = x / 2;
+					groupsY = y * 2;
+					id = masked ? ID_FEATURE_MASK_2160 : ID_FEATURE_2160;
+					// Word 48 selects the SDK's PQ transfer function when it equals one.
+					if (masked && c.size() > 48 && c[48] == 0)
+						id = camera ? ID_FEATURE_CAMERA_SDR_2160 : ID_FEATURE_MASK_SDR_2160;
+				}
+			}
+		}
+		if (!feature)
+		{
+			if (!words || words->size() < 14 || z != 1)
+				return r.nativeImages ? NativeImagePass(r, r.shader->sdkElf, x, y, z) : dispatch(r.list, x, y, z);
+			width = (*words)[12];
+			const UINT height = (*words)[13];
+			if (!((width == 2560 && height == 1440) || (width == 3840 && height == 2160)) ||
+				x != width/8 || y != height/8)
+				return r.nativeImages ? NativeImagePass(r, r.shader->sdkElf, x, y, z) : dispatch(r.list, x, y, z);
+			masked = r.markedWidth == width;
+			if (width == 2560)
+				id = masked ? ID_COMPOSE_MASK_1440 : ID_COMPOSE_1440;
+			else
+				id = masked ? ID_COMPOSE_MASK_2160 : ID_COMPOSE_2160;
+			// A fractional alpha certifies six equal RGBs only for the producer's two camera views and texels.
+			if (masked && r.camera[0].ptr && r.camera[1].ptr &&
+				(*words)[6] == r.cameraX && (*words)[7] == r.cameraY &&
+				Descriptor(r, Srv, 11).ptr == r.camera[0].ptr && Descriptor(r, Srv, 12).ptr == r.camera[1].ptr)
+				id = ID_COMPOSE_CAMERA;
+		}
+
+        if (feature) r.diagFeature = id;
+        else r.diagCompose = id;
+        if (r.nativeImages)
+        {
+            if (id == ID_FEATURE_CAMERA_SDR_2160)
+			{
+				NativeImagePass(r, ID_ACO_FEATURE_CAMERA, groupsX, groupsY, z);
+				r.markedWidth = width;
+				r.camera[0] = Descriptor(r, Srv, 2);
+				r.camera[1] = Descriptor(r, Srv, 3);
+				r.cameraX = (*words)[0];
+				r.cameraY = (*words)[1];
+			}
+			else
+				NativeImagePass(r, id == ID_COMPOSE_CAMERA ? ID_ACO_COMPOSE_CAMERA : r.shader->sdkElf, x, y, z);
+			return;
+		}
+
+		std::scoped_lock guard(lock);
+		auto& pso = port.imagePasses[id - ID_FEATURE_PACK];
+		auto root = r.rootSignature;
+		if (!pso)
+		{
+			HMODULE module{};
+			if (!port.device || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+				GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&ImagePass), &module))
+				return dispatch(r.list, x, y, z);
+			D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+			desc.pRootSignature = root;
+			desc.CS = NativeAco::Resource(module, id);
+			if (!desc.CS.pShaderBytecode || FAILED(port.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pso))))
+				return dispatch(r.list, x, y, z);
+			if (!feature && masked)
+				Log::Info("SDK reprojection alpha marker active, width = {}", width);
+			if (id == ID_FEATURE_MASK_SDR_2160 || id == ID_FEATURE_CAMERA_SDR_2160)
+				Log::Info("SDK 4K feature preparation active without PQ conversion");
+			if (id == ID_FEATURE_CAMERA_NEIGHBORHOOD_1440)
+				Log::Info("SDK 1440 four-pixel flow neighborhood active");
+			if (id == ID_COMPOSE_CAMERA)
+				Log::Info("SDK camera color reuse active, width = {}", width);
+		}
+		setPipelineState(r.list, pso.Get());
+		dispatch(r.list, groupsX, groupsY, z);
+		setPipelineState(r.list, r.pso);
+		if (feature && masked)
+			r.markedWidth = width;
+		if (id == ID_FEATURE_CAMERA_1440 || id == ID_FEATURE_CAMERA_NEIGHBORHOOD_1440 || id == ID_FEATURE_CAMERA_SDR_2160)
+		{
+			r.camera[0] = Descriptor(r, Srv, 2);
+			r.camera[1] = Descriptor(r, Srv, 3);
+			r.cameraX = (*words)[0];
+			r.cameraY = (*words)[1];
+		}
+	}
+#endif
+
 	__declspec(noinline) void DispatchSeen(ID3D12GraphicsCommandList* list, Recording* r, UINT x, UINT y, UINT z)
 	{
+		auto& port = CurrentPort();
+		if (!r->diagCalls)
+		{
+			r->diagFirstX = x;
+			r->diagFirstY = y;
+		}
+		++r->diagCalls;
+		if (r->shader)
+			r->diagLayers |= 1u << unsigned(r->shader->layer);
+		else
+			++r->diagUnknown;
+		if (r->tail.pso && (!r->shader || r->shader->layer != Layer::Compose))
+			FinishTail(*r, "other-dispatch");
 		if (Shared(*r, x, y, z))
 			return;
 		Retime(*r);
@@ -1860,7 +3486,105 @@ namespace
 			(!r->shader || PartOf(r->shader->layer) != PartOf(r->captured.front().shader->layer)))
 			Fail(*r, PartOf(r->captured.front().shader->layer));
 
-		if (!r->shader || r->shader->layer == Layer::FlowUp || partOff[PartOf(r->shader->layer)] ||
+#ifdef XEFG_NATIVE_ACO
+		if (r->nativeImages)
+		{
+			if (!r->shader)
+			{
+				// XeFG's forward-depth scatter and our padded replacement share its original root signature.
+				WORD scatter = 0;
+				{
+					std::scoped_lock guard(splatLock);
+					for (const auto& splat : splats)
+						if (splat.xefg.Get() == r->pso) {
+							scatter = padSplat && splat.padded ? ID_ACO_FORWARD_PADDED : ID_ACO_FORWARD_SCATTER;
+							break;
+						}
+				}
+				if (scatter)
+					return NativeImagePass(*r, scatter, x, y, z);
+				r->failed = true;
+				Log::Error("Unidentified compute dispatch on the native image path");
+				return;
+			}
+			if (r->shader->sdkElf == ID_ACO_FEATURE_FORWARD || r->shader->sdkElf == ID_ACO_FEATURE_JITTER)
+                return ImagePass(*r, x, y, z);
+            if (r->shader->layer == Layer::SdkImage)
+                return NativeImagePass(*r, r->shader->sdkElf, x, y, z);
+		}
+		if (r->shader && r->shader->layer == Layer::SdkImage)
+			return dispatch(list, x, y, z);
+#endif
+		if (r->shader && (r->shader->layer == Layer::FeaturePack || r->shader->layer == Layer::Compose))
+		{
+#ifdef XEFG_NATIVE_ACO
+			return ImagePass(*r, x, y, z);
+#else
+			return dispatch(list, x, y, z);
+#endif
+		}
+		if (r->shader && r->shader->layer == Layer::FlowUp)
+		{
+#ifdef XEFG_NATIVE_ACO
+			if (r->path == Path::AmdIntrinsics && (NativeAco::Allows(NativeAco::current,434) || NativeAco::Allows(NativeAco::current,540)))
+			{
+				std::scoped_lock guard(lock);
+				ComPtr<ID3D12Device> device;
+				if (SUCCEEDED(list->GetDevice(IID_PPV_ARGS(&device))) && Prepare(device.Get()))
+				{
+					if (!std::exchange(port.triedFlow, true))
+					{
+						if (NativeAco::Needed(434)) port.flow=NativeAco::Import(device.Get(),501,434,8,8);
+						if (NativeAco::Needed(540)) port.flowCells=NativeAco::Import(device.Get(),501,540,128,1);
+					}
+					const auto* c = Constants(*r);
+					const auto residual = Descriptor(*r, Srv, 0), coarse = Descriptor(*r, Srv, 1),
+						out = Descriptor(*r, Uav, 0);
+					const bool cells = port.flowCells.Active() && port.flowCells.pso;
+					auto& pipeline = cells ? port.flowCells : port.flow;
+					if (pipeline.Active() && c && c->size() == 13 && residual.ptr && coarse.ptr && out.ptr)
+					{
+						setRootSignature(list, pipeline.root.Get());
+						setPipelineState(list, pipeline.pso.Get());
+						setConstants(list, 0, 13, c->data(), 0);
+						setTable(list, 1, residual);
+						setTable(list, 2, coarse);
+						setTable(list, 4, out);
+						PROBE_BEGIN(list, "flowup", 0);
+						PROBE_COUNT_BEGIN(list, cells ? 540 : 400);
+						if (cells) dispatch(list, ((*c)[6]+31)/32, ((*c)[7]+15)/16, 1);
+						else dispatch(list, x, y, z);
+						PROBE_COUNT_END(list);
+						PROBE_END(list);
+						AUDIT_SDK(list,"flow-up",out,2*(*c)[6],2*(*c)[4],(*c)[7]);
+						r->nativeParts |= 8;
+						Apply(list, r->rootSignature, r->pso, r->args);
+						return;
+					}
+				}
+			}
+#endif
+			if (r->strict)
+			{
+				r->failed = true;
+				Log::Error("Full ACO flow upsample missing pipeline or captured bindings");
+				return;
+			}
+			PROBE_BEGIN(list, "flowup", 0);
+			dispatch(list, x, y, z);
+			PROBE_END(list);
+#if defined(XEFG_LAYER_PROBE) && defined(XEFG_NATIVE_ACO)
+			if (TensorAudit::EdgesEnabled())
+			{
+				const auto* c=Constants(*r);
+				if (!c || c->size()!=13) throw std::runtime_error("missing flow audit dimensions");
+				AUDIT_SDK(list,"flow-up",Descriptor(*r,Uav,0),2*(*c)[6],2*(*c)[4],(*c)[7]);
+				Apply(list,r->rootSignature,r->pso,r->args);
+			}
+#endif
+			return;
+		}
+		if (!r->shader || (!r->strict && partOff[PartOf(r->shader->layer)]) ||
 			!Ports(r->path, PartOf(r->shader->layer)))
 			return dispatch(list, x, y, z);
 
@@ -1874,11 +3598,19 @@ namespace
 		auto result = Result::Failed;
 		{
 			std::scoped_lock guard(lock);
-			if (!port.failed)
-				result = layer == Layer::CoarseHead ? IsPart(r->captured, Layer::CoarseIn) ? RecordCoarse(*r) : Result::Failed :
+			try
+			{
+				if (!port.failed)
+					result = layer == Layer::CoarseHead ? IsPart(r->captured, Layer::CoarseIn) ? RecordCoarse(*r) : Result::Failed :
 					layer == Layer::RefineHead ? IsPart(r->captured, Layer::RefineIn) ? RecordRefine(*r) : Result::Failed :
 					IsUNet(r->captured) ? RecordUNet(*r) : Result::Failed;
+			}
+			catch (const MissingNativeKernel&)
+			{
+				result = Result::Failed;
+			}
 		}
+		if (r->strict && result == Result::NotReady) result = Result::Failed;
 
 		partPorted[PartOf(layer)] = result == Result::Done;
 		if (result == Result::NotReady)
@@ -1892,6 +3624,7 @@ namespace
 			return;
 		}
 
+		if (r->strict) r->nativeParts |= layer == Layer::CoarseHead ? 1 : layer == Layer::RefineHead ? 2 : 4;
 		r->captured.clear();
 		// XeFG's state as it left it
 		Apply(list, r->rootSignature, r->pso, r->args);
@@ -1927,7 +3660,9 @@ namespace
 			{ "SetComputeRootDescriptorTable", &HookSetTable }, { "SetComputeRoot32BitConstant", &HookSetConstant },
 			{ "SetComputeRoot32BitConstants", &HookSetConstants }, { "SetComputeRootConstantBufferView", &HookSetCbv },
 			{ "SetComputeRootShaderResourceView", &HookSetSrv }, { "SetComputeRootUnorderedAccessView", &HookSetUav },
-			{ "Dispatch", &HookDispatch }, { "ResourceBarrier", nullptr },
+			{ "Dispatch", &HookDispatch }, { "ResourceBarrier", &HookResourceBarrier }, { "SetDescriptorHeaps", &HookSetHeaps },
+			{ "ClearUnorderedAccessViewUint", &HookClearUint },
+            { "CopyResource", &ObserveFullCopy }, { "ExecuteIndirect", &ObserveIndirect }, { "ExecuteBundle", &ObserveBundle },
 		};
 		size_t slots[Methods];
 		ListClass& entry = listClasses[count];
@@ -1980,7 +3715,6 @@ void NetworkPort::OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t 
 
 		if (!created)
 			Log::Warn("Padded motion vector splat: the pipeline couldn't be created, XeFG's own is used");
-		else
 		{
 			std::scoped_lock guard(splatLock);
 			splats.push_back(std::move(splat));
@@ -2005,7 +3739,7 @@ void NetworkPort::OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t 
 	if (!known)
 		return;
 
-	Shader shader{ known->layer, known->clamp, {}, pso };
+	Shader shader{ known->layer, known->clamp, known->sdkElf, {}, pso };
 	ComPtr<ID3D12VersionedRootSignatureDeserializer> deserializer;
 	const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* desc = nullptr;
 	if (FAILED(D3D12CreateVersionedRootSignatureDeserializer(blob, size, IID_PPV_ARGS(&deserializer))) ||
@@ -2055,10 +3789,10 @@ void NetworkPort::Release(ID3D12Device* device)
 
 	{
 		std::scoped_lock guard(lock);
-		if (port.device != device)
+		if (portDevice != device)
 			return;
 
-		port = Port{};
+		ResetPorts(nullptr);
 		generation++;
 		shaders.clear();
 	}
@@ -2089,7 +3823,7 @@ uint32_t NetworkPort::SubgroupSize(const void* blob)
 bool NetworkPort::MatricesFailed()
 {
 	std::scoped_lock guard(lock);
-	return port.matrixTest == MatrixTest::Failed;
+	return defaultPort.matrixTest == MatrixTest::Failed;
 }
 
 uint32_t NetworkPort::PortedParts()
@@ -2123,7 +3857,74 @@ void NetworkPort::ReplacementFailed()
 	flowUnscaled = true;
 }
 
-void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, Pair pair, bool paddedSplat)
+NetworkPort::AcoDeviceInfo NetworkPort::AcoDevice(ID3D12Device* device)
+{
+#ifdef XEFG_NATIVE_ACO
+	return NativeAco::Driver(device, true);
+#else
+	(void)device;
+	return {};
+#endif
+}
+
+NetworkPort::AcoSupport NetworkPort::TestAcoDevice(ID3D12Device* device)
+{
+#ifdef XEFG_NATIVE_ACO
+	return NativeAco::TestDriver(device);
+#else
+	(void)device;
+	return AcoSupport::Unsupported;
+#endif
+}
+
+const char* NetworkPort::AcoBlockReason(AcoSupport support)
+{
+	switch (support)
+	{
+	case AcoSupport::ReplayOnly: return "P0 is restricted to the standalone replay.";
+	case AcoSupport::MatrixReadbackFailed: return "ACO matrix or workgroup coordinate readback failed.";
+#ifdef XEFG_ACO_NAVI31
+	case AcoSupport::Unsupported: return "Requires native DX12, Navi 31 PCI 1002:744C and a readable driver version.";
+	case AcoSupport::MatrixFailed: return "RDNA3 WMMA self-test failed or was skipped.";
+#elif defined(XEFG_ACO_P0)
+	case AcoSupport::Unsupported: return "Requires native DX12, PCI 1002:7550 and a readable driver version.";
+	case AcoSupport::MatrixFailed: return "RDNA4 WMMA self-test failed or was skipped.";
+#else
+	case AcoSupport::Unsupported: return "Requires native DX12, AMD PCI 744C or 7550 and a readable driver version.";
+	case AcoSupport::MatrixFailed: return "WMMA layout self-test failed, mismatched the GPU or was skipped.";
+#endif
+	case AcoSupport::ImportFailed: return "AMD PAL ELF support or ACO test pipeline import failed.";
+	case AcoSupport::DispatchFailed: return "ACO GPU self-test failed during dispatch or readback.";
+	case AcoSupport::CacheFailed: return "Could not save the ACO self-test result on this device.";
+	default: return nullptr;
+	}
+}
+
+NetworkPort::BackendOverride NetworkPort::EnvironmentBackend()
+{
+#ifdef XEFG_NATIVE_ACO
+	const auto& env = NativeAco::EnvironmentSelection();
+	if (NativeAco::EnvironmentOverridesMenu())
+		return !env.paired && env.test == NativeAco::Mode::Optimized ? BackendOverride::Dedicated : BackendOverride::Other;
+#endif
+	return BackendOverride::None;
+}
+
+bool NetworkPort::DisabledByEnvironment()
+{
+	static const bool disabled = []
+		{
+			char setting[8]{};
+			const bool zero = GetEnvironmentVariableA("DLSSG_TO_XEFG_PORT", setting, sizeof(setting)) && setting[0] == '0';
+			if (zero)
+				Log::Info("Network port: off (DLSSG_TO_XEFG_PORT=0)");
+			return zero;
+		}();
+	return disabled;
+}
+
+bool NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, bool dedicatedAco,
+	Pair pair, bool paddedSplat, ColorMark colorMark, bool nativeImages, ID3D12Resource* cutSource, ID3D12Resource* cutTarget)
 {
 	static const bool ownSplat = []
 		{
@@ -2155,15 +3956,6 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 			pairFlows = {};
 	}
 
-	static const bool disabled = []
-		{
-			char setting[8]{};
-			const bool zero = GetEnvironmentVariableA("DLSSG_TO_XEFG_PORT", setting, sizeof(setting)) && setting[0] == '0';
-			if (zero)
-				Log::Info("Network port: off (DLSSG_TO_XEFG_PORT=0)");
-			return zero;
-		}();
-
 	static const bool ownTime = []
 		{
 			char setting[8]{};
@@ -2173,34 +3965,68 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 			return zero;
 		}();
 
-	if (disabled)
+	if (DisabledByEnvironment())
 		path = Path::None;
 	if (ownTime)
 		time = 0.0f;
 
+#ifdef XEFG_NATIVE_ACO
+	NativeAco::SelectArm(dedicatedAco && path == Path::AmdIntrinsics);
+	// The player backend must respect the device and port gates even when forced at startup.
+	// Keep explicitly selected experimental and paired modes strict.
+	if (DisabledByEnvironment())
+		NativeAco::current = NativeAco::Mode::Individual;
+	const bool strict=NativeAco::Strict();
+#else
+	const bool strict = false;
+#endif
+	if (strict && path != Path::AmdIntrinsics)
+	{
+		Log::Error("Full ACO requires the native AMD Network port");
+		padSplat = false;
+		return false;
+	}
 	if (off || (path == Path::None && time <= 0.0f) || !list)
-		return;
+	{
+		if (strict) padSplat = false;
+		return !strict;
+	}
 
 	Hook(list);
 	if (off)
-		return;
+	{
+		if (strict) padSplat = false;
+		return !strict;
+	}
 
 	// Before XeFG sets anything on the list: the self-test leaves its own pipeline and root signature there
 	if (path == Path::CooperativeMatrix && !MatricesTested(list))
 		path = Path::None;
 	if (path == Path::None && time <= 0.0f)
-		return;
+	{
+		if (strict) padSplat = false;
+		return !strict;
+	}
 
 	static thread_local Recording r;
 	r = Recording{ list, path, time };
+	r.strict = strict;
+	r.colorMark = colorMark;
+    r.cutSource=cutSource; r.cutTarget=cutTarget;
+#ifdef XEFG_NATIVE_ACO
+	r.nativeImages = nativeImages && strict && NativeAco::Dedicated(NativeAco::current);
+#endif
 	recording = &r;
+#if defined(XEFG_LAYER_PROBE) && defined(XEFG_NATIVE_ACO)
+	if (LayerProbe::Physical()) { auditList = list; auditPipeline = nullptr; ++auditPhase; }
+#endif
 
 	std::scoped_lock guard(lock);
 	if (time > 0.0f && !shareOff)
 	{
 		r.pair = pair.key;
 		// The buffers hold flows of nets that ran at 0.5, which is what the flow upsample scales
-		if (!pair.first && pair.key && pairFlows.key == pair.key && pairFlows.dispatches)
+		if (!pair.first && pair.key && pairFlows.key == pair.key && pairFlows.dispatches && pairFlows.strict == strict)
 			r.reuse = true, r.retimed = 2, r.span = pairFlows.dispatches;
 	}
 	// Pipelines XeFG released (only the map holds them): XeFG's previous contexts'
@@ -2210,14 +4036,53 @@ void NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 		it = it->second.pso->Release() == 1 ? shaders.erase(it) : std::next(it);
 	}
 	// Tensors of other sizes are surely done after a while
+	auto& port = CurrentPort();
 	if (port.retired.size() > 64)
 		port.retired.erase(port.retired.begin(), port.retired.begin() + 32);
+	return true;
 }
 
-void NetworkPort::End()
+NetworkPort::AcoStatus NetworkPort::End(bool generated, UINT frameIndex, UINT frameCount, PhaseInfo& info)
 {
+	info = {};
+	if (recording && recording->tail.pso) FinishTail(*recording, "end-of-execute");
 	padSplat = false;
 
+    if (recording && recording->strict) {
+        auto& r = *recording;
+        const bool shared = r.reuse && r.left && !r.between && r.scaled;
+        auto summary = std::format("phase={}/{} SDKcalls={} psoBinds={} unclassified={} layers=0x{:X} firstGrid={}x{} mask={} expected={} nativeImages={} reuse={} left={} between={} scaled={} feature={} pqWord={} tail={} heap={} markedWidth={} compose={} path={} replay={} featureRecorded={} composeRecorded={} indirect={} directWritten={} fused={} flowReused={}",
+            frameIndex,frameCount,r.diagCalls,r.diagPsoBinds,r.diagUnknown,r.diagLayers,r.diagFirstX,r.diagFirstY,r.nativeParts,shared?12:15,r.nativeImages,
+            r.reuse,r.left,r.between,r.scaled,r.diagFeature,r.diagPQ,r.diagTail,r.diagHeap,r.diagMark,r.diagCompose,
+            r.diagTailReason,r.diagReplay?r.diagReplay:"none",r.recordedFeature,r.recordedCompose,r.indirectWork,
+			DirectOutput::Scope::current && DirectOutput::Scope::current->written,r.fused,shared);
+        static thread_local std::vector<std::string> seen;
+        if ((generated && r.nativeParts!=(shared?12u:15u)) ||
+            (seen.size()<64 && std::find(seen.begin(),seen.end(),summary)==seen.end())) {
+            if (seen.size()<64) seen.push_back(summary);
+            Log::Info("YYSLS-DIAG dispatch {}",summary);
+        }
+    }
+    if (recording && recording->strict && generated)
+    {
+		const bool shared = recording->reuse && recording->left && !recording->between && recording->scaled;
+		const bool copied = recording->copiedFrame && recording->copies==1 && !recording->diagPsoBinds && !recording->diagCalls && !recording->indirectWork && recording->captured.empty() && recording->nativeParts==0;
+        if (copied) Log::Info("YYSLS-TEST verified SDK current-frame copy");
+        if (!copied && recording->nativeParts != (shared ? 12u : 15u))
+		{
+			Log::Error("Full ACO phase missing native network stages (mask {})", recording->nativeParts);
+			recording->failed = true;
+		}
+#ifdef XEFG_LAYER_PROBE
+		if (TensorAudit::InitAudit())
+		{
+			std::printf("strict-phase,%u\n", recording->nativeParts);
+			std::fflush(stdout);
+		}
+#endif
+	}
+	if (recording && recording->strict && !recording->captured.empty())
+		Fail(*recording, PartOf(recording->captured.front().shader->layer));
 	if (recording && recording->pair)
 	{
 		auto& r = *recording;
@@ -2226,9 +4091,9 @@ void NetworkPort::End()
 			Unshare(r);
 
 		std::scoped_lock guard(lock);
-		if (!r.reuse && !r.between && r.span && r.retimed == 2 && r.scaled && !shareOff)
-			pairFlows = { r.pair, r.span };
-		else if (!r.left)
+		if (generated && !r.failed && !r.reuse && !r.between && r.span && r.retimed == 2 && r.scaled && !shareOff)
+			pairFlows = { r.pair, r.span, r.strict };
+		else if (!r.left || r.failed || !generated)
 			pairFlows = {};
 	}
 
@@ -2240,5 +4105,26 @@ void NetworkPort::End()
 		Replay(*recording);
 		Apply(recording->list, recording->rootSignature, recording->pso, recording->args);
 	}
-	recording = nullptr;
+	auto phase = std::exchange(recording, nullptr);
+#if defined(XEFG_LAYER_PROBE) && defined(XEFG_NATIVE_ACO)
+	auditList = nullptr;
+#endif
+	if (phase && phase->failed)
+		return AcoStatus::Failed;
+	if (!generated)
+		return AcoStatus::Waiting;
+#ifdef XEFG_NATIVE_ACO
+	if (phase && phase->strict)
+	{
+		info.fused = phase->fused;
+		info.reused = phase->reuse && phase->left && !phase->between && phase->scaled;
+		if (phase->copiedFrame && !phase->nativeParts)
+			return AcoStatus::Copied;
+		if (!NativeAco::Dedicated(NativeAco::current))
+			return AcoStatus::LegacyFull;
+		return phase->nativeImages && phase->recordedFeature && phase->recordedCompose && !phase->indirectWork
+			? AcoStatus::Dedicated : AcoStatus::NetworkOnly;
+	}
+#endif
+	return AcoStatus::Off;
 }

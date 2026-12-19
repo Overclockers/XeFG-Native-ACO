@@ -1,0 +1,10 @@
+#version 460
+// Diagnostic gather from an SDK-owned raw UAV. Remove row padding before CPU hashing.
+layout(local_size_x=64) in;
+layout(set=4,binding=0,std430) readonly buffer Source { uint inputWords[]; };
+layout(set=0,binding=0,std430) writeonly buffer Destination { uint probeWords[]; };
+layout(push_constant) uniform Shape { uint rowWords, strideWords, rows; };
+void main() {
+    uint n=gl_GlobalInvocationID.x;
+    if(n<rowWords*rows) probeWords[n]=inputWords[(n/rowWords)*strideWords+n%rowWords];
+}

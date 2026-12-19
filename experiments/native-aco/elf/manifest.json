@@ -1,0 +1,3746 @@
+{
+  "tail-rows": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %3731:s[0],  s1: %3732:s[1],  s1: %3733:s[2],  s1: %3734:s[3],  s1: %3735:s[4],  s1: %3736:s[5],  s1: %3737:s[6],  v1: %3738:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "a442cffd7e2e745403b8bf36b1c93ee70dc7f511d303586d4b37e99789aff6e0",
+    "spv": "863f434a67fd1b1ebb53440e7ea05fc76b138a15c445171511f19715a2b41e5f",
+    "body": "2d2e733387fe3f1e0f16dcfbf7180d7f49353852df28acc6d4e83ffa84848fe5",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_rows.comp",
+    "defines": []
+  },
+  "tail-chain": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 13312,
+    "vgprs": 192,
+    "sgprs": 108,
+    "entry": "\t s1: %3158:s[0],  s1: %3159:s[1],  s1: %3160:s[2],  s1: %3161:s[3],  s1: %3162:s[4],  s1: %3163:s[5],  s1: %3164:s[6],  v1: %3165:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "7fd8c3482150ba78c8f65c4b789fe4d54bee85eab0711ab958683cc8ea9b9501",
+    "spv": "4768e90de5f9e2817e3b06eecc2e3bcf36573a1651e6b7e89b5016fd291a361b",
+    "body": "18814dbde0041ee9f8ab2c9bf5d8d69141a4c9a9a24dc0e20bb99c8ec8a219c2",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_chain.comp",
+    "defines": []
+  },
+  "win-weights": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      64,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 72,
+    "sgprs": 108,
+    "entry": "\t s1: %242:s[0],  s1: %243:s[1],  s1: %244:s[2],  s1: %245:s[3],  v1: %246:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "173941c555c0a5f16a152719eb47d70dc9309a8841f6ef3a888f251d889ac7be",
+    "spv": "8b6d2370f37c38d30816a8541c92980c5b45c24aeada07286e21768d9b59fc62",
+    "body": "4dea6be03c8aeaffa43dde70aae1e85934dedd6d50154a4e0eedde7f2642f805",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/win_weights.comp",
+    "defines": []
+  },
+  "win-image": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 120,
+    "sgprs": 108,
+    "entry": "\t s1: %1279:s[0],  s1: %1280:s[1],  s1: %1281:s[2],  s1: %1282:s[3],  s1: %1283:s[4],  s1: %1284:s[5],  v1: %1285:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1
+    ],
+    "elf": "f8f431f391520707760cc31c41dd39255759e72e360e6c4d0ab2eeef90a5c530",
+    "spv": "0492a970f512b2246ab882e4efa4878ff1f04f84348e28da86fbfb89268c6b48",
+    "body": "8066c007ba98ddb85e74949778044a1421c1c90d13bb44ca2c2e2baa44be3b6a",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/win_pool.comp",
+    "defines": [
+      "-DIMAGE=1",
+      "-DCOUT=16"
+    ]
+  },
+  "win-buffer": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 4096,
+    "vgprs": 120,
+    "sgprs": 108,
+    "entry": "\t s1: %1142:s[0],  s1: %1143:s[1],  s1: %1144:s[2],  s1: %1145:s[3],  s1: %1146:s[4],  v1: %1147:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "f0b94f035e5edc4d7a86c416591c355072be14928ad7f447ffd020876b168bc6",
+    "spv": "b33ceb9c5dcb4b9519c434c7aac89a059b0966a345a76be5108ca3ddebfba1db",
+    "body": "c60a3fefe30610a4226e70b11822ab5b3366d592e9d2b41f6b48e6eefab9fe5a",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/win_pool.comp",
+    "defines": [
+      "-DCOUT=32"
+    ]
+  },
+  "head-int": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 48,
+    "sgprs": 108,
+    "entry": "\t s1: %454:s[0],  s1: %455:s[1],  s1: %456:s[2],  s1: %457:s[3],  s1: %458:s[4],  s1: %459:s[5],  s1: %460:s[6],  s1: %461:s[7],  v1: %462:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      2,
+      4
+    ],
+    "elf": "1c14a39102dcfe5434a4378da95d1ab90849975d82cdf23ab15c7b483b5db4c1",
+    "spv": "5cbd84bc6ca455f5acf064bfae30568cc1b1b41fa4b7997a56b79697f28176a7",
+    "body": "706636d3e1a0046b25b9cd108d4247da6326afc6f4a0b47ebb4bbca599934101",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/refine_output.comp",
+    "defines": []
+  },
+  "head-half": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %478:s[0],  s1: %479:s[1],  s1: %480:s[2],  s1: %481:s[3],  s1: %482:s[4],  s1: %483:s[5],  s1: %484:s[6],  s1: %485:s[7],  v1: %486:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      2,
+      4
+    ],
+    "elf": "8aa43e01c98953e34576f9a4d67a1644e925c1e1fed0473b48f50171e825a164",
+    "spv": "3886e44fda1a48b020c0c5850d9722625899965393df5f5caf3e6f8a2968cf57",
+    "body": "3092f1b3db2c091e44780c8faf33edac664d41321174c92569370535fd16aff7",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/refine_output.comp",
+    "defines": [
+      "-DHALF=1"
+    ]
+  },
+  "audit-sdk": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      64,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 24,
+    "sgprs": 108,
+    "entry": "\t s1: %51:s[0],  s1: %52:s[1],  s1: %53:s[2],  s1: %54:s[3],  s1: %55:s[4],  v1: %56:v[0] = p_startpgm",
+    "sets": [
+      0,
+      4
+    ],
+    "elf": "0bc0547a7e5fc4291db8708de5b0573b471119641024d8f35cca07987e7afc49",
+    "spv": "fe41d848ff6ef73012feb65090fbae6b0b8368c7704254fafdd5fe809bcc19a0",
+    "body": "056620a80342f2b7bc89f588247de02a0657f4c4b09dd01ef84bf55c0b72fa9b",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/audit_sdk.comp",
+    "defines": []
+  },
+  "coarse-window": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 1024,
+    "vgprs": 48,
+    "sgprs": 108,
+    "entry": "\t s1: %433:s[0],  s1: %434:s[1],  s1: %435:s[2],  s1: %436:s[3],  s1: %437:s[4],  s1: %438:s[5],  v1: %439:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1
+    ],
+    "elf": "713bc102867c55b2703b811d6dbaef94de4b5b53eeba90e41d7674d2e2c95c69",
+    "spv": "bb20b6db752725df087490c55357f3b1b1667b09e3c8fe503a6ac0d15ce9661a",
+    "body": "194a0299b6a3feb5aeb4b3187e67bf4ab9cb4db7eb14207d32cba5587993ee97",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/input_window.comp",
+    "defines": []
+  },
+  "refine-window": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 2048,
+    "vgprs": 48,
+    "sgprs": 108,
+    "entry": "\t s1: %701:s[0],  s1: %702:s[1],  s1: %703:s[2],  s1: %704:s[3],  s1: %705:s[4],  s1: %706:s[5],  s1: %707:s[6],  v1: %708:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      2
+    ],
+    "elf": "1ffe40d808b087c35281c03978f7a1d020e67673577ecb9d7e550199baabd584",
+    "spv": "6b511270924f5edb0e376d6982e2bd5f11ba6a7e5f54e84d67f3025e5e112026",
+    "body": "04fe8ef83b96f6c4e3b3e31e57197c4bfec035783480eaf4064c91c6771d62bb",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/input_window.comp",
+    "defines": [
+      "-DREFINE=1"
+    ]
+  },
+  "coarse-reduce": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %819:s[0],  s1: %820:s[1],  s1: %821:s[2],  s1: %822:s[3],  s1: %823:s[4],  v1: %824:v[0] = p_startpgm",
+    "sets": [
+      0,
+      4
+    ],
+    "elf": "7b8a0d83f86cda28b2200194b756563b39209d9a0b4c6553a4647bfffb8aabc0",
+    "spv": "a1fdafe17cc1a015dd181a94f3962742edaba74f48f27662e2d14dca323ab125",
+    "body": "1582056b587118130c82c35220efbeff7c253a5009b6aa8191728eeee84df539",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/head_reduce.comp",
+    "defines": []
+  },
+  "refine-reduce": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 48,
+    "sgprs": 108,
+    "entry": "\t s1: %310:s[0],  s1: %311:s[1],  s1: %312:s[2],  s1: %313:s[3],  s1: %314:s[4],  s1: %315:s[5],  s1: %316:s[6],  v1: %317:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      2,
+      4
+    ],
+    "elf": "fc5c614b7143f1a7d5a1122b08a46f05b0b8c1c6eca03858593501d2b5436de9",
+    "spv": "31023d70a98ca2ab216683e03d2f817efc5e45526182ece4aa17b9e5297d275b",
+    "body": "28b02d644f80325a64bdc131eea575f139663685590c2e611600f7937a565aeb",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/head_reduce.comp",
+    "defines": [
+      "-DREFINE=1"
+    ]
+  },
+  "flow-cells": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 1024,
+    "vgprs": 48,
+    "sgprs": 108,
+    "entry": "\t s1: %822:s[0],  s1: %823:s[1],  s1: %824:s[2],  s1: %825:s[3],  s1: %826:s[4],  s1: %827:s[5],  v1: %828:v[0] = p_startpgm",
+    "sets": [
+      1,
+      2,
+      4
+    ],
+    "elf": "0e44aafd13bf3fb53cbf1d9003bfd829c822664da7caa9eca79ecb98e173e2d5",
+    "spv": "9323300d4d8bf8dd3d51a2d4ce3265c877da6bb78c666fa544badabd25233e34",
+    "body": "6178735229e6191dad8ab83dd36fca3712186b5d02ec9fd710e4880c99b0f5ba",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/flow_cells.comp",
+    "defines": []
+  },
+  "pool-image": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1414:s[0],  s1: %1415:s[1],  s1: %1416:s[2],  s1: %1417:s[3],  s1: %1418:s[4],  s1: %1419:s[5],  v1: %1420:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1
+    ],
+    "elf": "333d323d60295e5747666c018cc988717dff88f4f3f711eb9497980e883e4261",
+    "spv": "85513df5eddc25c7e69cd56dc7fb62d40b566fc4c05da10831b49b2ac61a6bea",
+    "body": "575887e7e2c2992a25280bbff365f6eb296063ce0c6db68924ef74d9400ce739",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_quad.comp",
+    "defines": []
+  },
+  "pool-buffer": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1304:s[0],  s1: %1305:s[1],  s1: %1306:s[2],  s1: %1307:s[3],  s1: %1308:s[4],  v1: %1309:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "8b6cbfd30327fa3b9b5004353f553f8065caf0cef1a5ce19565ef691554f4940",
+    "spv": "4c6ce4a9ce416272063e7d4fa0f6b25b271bae975109e1be8040be414a0c1ec8",
+    "body": "50022ab56b7a22b2c277c4e0eb2bf6aef75cfb1eccf9c382022fe5323d9660b4",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_quad.comp",
+    "defines": [
+      "-DFROM_BUFFER=1"
+    ]
+  },
+  "tail-cells": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1714:s[0],  s1: %1715:s[1],  s1: %1716:s[2],  s1: %1717:s[3],  s1: %1718:s[4],  s1: %1719:s[5],  s1: %1720:s[6],  v1: %1721:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "391ae25da7b129c1ac1d2146c9dcc08af155da1781fd3c0c372dc742519d300e",
+    "spv": "1be0b50610e2095582b34bac171d0040d89c8377ab0225fd46e2bde87d590a0c",
+    "body": "462a0b0f75a777f2d316b4e06df819b3093a2582b4d609d4969cab2c143edf14",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_cells.comp",
+    "defines": []
+  },
+  "flow-patch": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 8192,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %796:s[0],  s1: %797:s[1],  s1: %798:s[2],  s1: %799:s[3],  s1: %800:s[4],  v1: %801:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "64970082a5c257e21489ebae2f4d1f9d9b72443ee76198ad64f66233ec2370c4",
+    "spv": "0b86c58b89e40ccf10fc916b602c8c19d2c84e3645af115ae3a903f31fe75ea0",
+    "body": "3d2f6082feca64ad94d9be8ba64b94f7d4671b204ffc7f8b095589495389a589",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/flow_patch.comp",
+    "defines": []
+  },
+  "coarse-down": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 9216,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %2025:s[0],  s1: %2026:s[1],  s1: %2027:s[2],  s1: %2028:s[3],  s1: %2029:s[4],  v1: %2030:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "81bfcc0b8f7d7d463fbac94bf08fd1fa8222df1cad4d55979489d29d1ae0b567",
+    "spv": "daf2111b439a8b9cb1b80bf6bd1222e8a1e26bdaa3458e2fe0c32f5a91b657f0",
+    "body": "cc2e5ed7e7c4cbd212201a96ef71eabf1eccca11385cddd9050524aa295c4e08",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/flow_patch.comp",
+    "defines": [
+      "-DINPUT_BLOCKS=7",
+      "-DSTRIDE=2"
+    ]
+  },
+  "refine-down": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 3072,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %803:s[0],  s1: %804:s[1],  s1: %805:s[2],  s1: %806:s[3],  s1: %807:s[4],  v1: %808:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "8d044b9a743408208b20b4eeb6895b3a721329fb2a48312ba942dd54a3c48813",
+    "spv": "bc02654408879c16fbd62812d950b717313bedeb7723cc12f2cc8237cd678ba4",
+    "body": "e4ac688385d74f2b5571f503184995f05b5b940017017c42074748915bedcd46",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/flow_patch.comp",
+    "defines": [
+      "-DINPUT_BLOCKS=2",
+      "-DOUTPUT_BLOCKS=4",
+      "-DSTRIDE=2"
+    ]
+  },
+  "refine-patch": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 3072,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1246:s[0],  s1: %1247:s[1],  s1: %1248:s[2],  s1: %1249:s[3],  s1: %1250:s[4],  v1: %1251:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "5ec63d0627bfcb9e6d43b085ccb89a3c1676c3d51f94a2c15a398fdbfb6e69a2",
+    "spv": "441c8b371345deaca12d2f539fc9cef0f424698540650712096ddd0bd971fb9e",
+    "body": "b83b12fea51f99abdc12a0c071eb8a9d0a4b869a539739f548f097f9789ad435",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/flow_patch.comp",
+    "defines": [
+      "-DINPUT_BLOCKS=4",
+      "-DOUTPUT_BLOCKS=4"
+    ]
+  },
+  "coarse-column-patch": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 16384,
+    "vgprs": 192,
+    "sgprs": 108,
+    "entry": "\t s1: %1704:s[0],  s1: %1705:s[1],  s1: %1706:s[2],  s1: %1707:s[3],  s1: %1708:s[4],  v1: %1709:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "649ff75f6851859565d551533fd5f3258476140999986e1a86fddf32fb2dc439",
+    "spv": "3cbdc5ad3d76b593d621a7fd7445c17ba12056cc55bc1d189b4f14f9d34ee1d2",
+    "body": "d951af44a5f7d2c2998941a020285db333b7506a6315bf0eee378dc68b7d21da",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/flow_patch.comp",
+    "defines": [
+      "-DCOLUMN_PATCH=1"
+    ]
+  },
+  "coarse-twins-x": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 14336,
+    "vgprs": 144,
+    "sgprs": 108,
+    "entry": "\t s1: %1330:s[0],  s1: %1331:s[1],  s1: %1332:s[2],  s1: %1333:s[3],  s1: %1334:s[4],  v1: %1335:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "76efc8e1f60e56c136da3ca2d277295649c5ee5742711232a0337ef9826d3efa",
+    "spv": "17f76ecba878188f241c3714fbb3de9e821e02da84b1fb185f4f73b69dfb5a2d",
+    "body": "b85344c7b179a348e58f7a32521b8bda2602f932e20369c820bc0e0bc70120ab",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/coarse_twins.comp",
+    "defines": []
+  },
+  "coarse-twins-y": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 14336,
+    "vgprs": 144,
+    "sgprs": 108,
+    "entry": "\t s1: %1327:s[0],  s1: %1328:s[1],  s1: %1329:s[2],  s1: %1330:s[3],  s1: %1331:s[4],  v1: %1332:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "bee31aa269165a390ca9397b5b8f61eb98615e790d58f34998d788a674870aa7",
+    "spv": "0198ff6acf83e6003d45ebfb2ebd6389c04e8462a2afc1d89585e241cd8e847a",
+    "body": "569ab05012345989fa23012cd04345f0510ea85a670241e996edc9e469de16cb",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/coarse_twins.comp",
+    "defines": [
+      "-DVERTICAL=1"
+    ]
+  },
+  "image-window-1": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1120:s[0],  s1: %1121:s[1],  s1: %1122:s[2],  s1: %1123:s[3],  s1: %1124:s[4],  s1: %1125:s[5],  v1: %1126:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1
+    ],
+    "elf": "97fa3158c739a11af8b067fb1a41a8ef14de880d8a4a38c9d9664aa95c5e5c6a",
+    "spv": "2cfc3697474ba8e6c8ec0aa40686993fa291354ff40eba77b7ff2454bf2bb5b8",
+    "body": "1b133938e8e7448f59a982a54ff4d5f6d7b2ee321d00973823e3dbd02b474de0",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/image_pool_window.comp",
+    "defines": [
+      "-DOUTPUT_ROWS=1"
+    ]
+  },
+  "image-window-2": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 144,
+    "sgprs": 108,
+    "entry": "\t s1: %1683:s[0],  s1: %1684:s[1],  s1: %1685:s[2],  s1: %1686:s[3],  s1: %1687:s[4],  s1: %1688:s[5],  v1: %1689:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1
+    ],
+    "elf": "8a7af229b380a6f529321cae13aa9287c853a2055554ec1b51562dcbe5f4473d",
+    "spv": "f888c186138372692dea90cc585263a7f74ccac0ef55ff377d3ec926e2455808",
+    "body": "2715d1064421bfd27bbd21c213895b714f3787d830fccfd463d4f4ea4008e9cc",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/image_pool_window.comp",
+    "defines": [
+      "-DOUTPUT_ROWS=2"
+    ]
+  },
+  "tail-direct": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 10240,
+    "vgprs": 192,
+    "sgprs": 108,
+    "entry": "\t s1: %1673:s[0],  s1: %1674:s[1],  s1: %1675:s[2],  s1: %1676:s[3],  s1: %1677:s[4],  s1: %1678:s[5],  s1: %1679:s[6],  v1: %1680:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "18d02f03ebbce91313632b8794ef7df25d2e5dd9a15c8926b4e0627f731bd940",
+    "spv": "53ea7b49efa3330c63a2b7ca6eee1ddfdba48a95a2accc92e33db42fb5017310",
+    "body": "778827eea5d57148d8568edc6ffde4ac7a68bac9b9b7dec94ab74d41d6289cdb",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_low_tile.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32",
+      "-DPIXEL_WINDOW=1"
+    ],
+    "includes": {
+      "kernels/tail_pixels.glsl": "a4a8135bdaa45a2ff668464dfb2318ba5c88d2f4208018e2f8f138603e7bfb03"
+    }
+  },
+  "tail-separable": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 21504,
+    "vgprs": 192,
+    "sgprs": 108,
+    "entry": "\t s1: %1657:s[0],  s1: %1658:s[1],  s1: %1659:s[2],  s1: %1660:s[3],  s1: %1661:s[4],  s1: %1662:s[5],  s1: %1663:s[6],  v1: %1664:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "814e9bab52fd34846178186a8a4021a8f40a954785fd04ef455a9b18ac56d9a1",
+    "spv": "e23d6075a0318c45a48f09ac63419dc5b22af2d91cddcad9cb782e74364ad59c",
+    "body": "4a3f052c4d8f69d89923e358c4cf1503973b084df23a62e639ecb2c7c811e1eb",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_low_tile.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32",
+      "-DPIXEL_WINDOW=1",
+      "-DHORIZONTAL_PASS=1"
+    ],
+    "includes": {
+      "kernels/tail_pixels.glsl": "a4a8135bdaa45a2ff668464dfb2318ba5c88d2f4208018e2f8f138603e7bfb03"
+    }
+  },
+  "tail-column": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 13312,
+    "vgprs": 192,
+    "sgprs": 108,
+    "entry": "\t s1: %1765:s[0],  s1: %1766:s[1],  s1: %1767:s[2],  s1: %1768:s[3],  s1: %1769:s[4],  s1: %1770:s[5],  s1: %1771:s[6],  v1: %1772:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "b5d18d1ea80d2574548c88c821d12147aa1fb68324b0944e19795e84c3ffaabf",
+    "spv": "5fc2a462512bacbaa5af4f6dc582e178c108def72e7fe535137929688983d8a1",
+    "body": "d4096e460398b41c3096e4e1d02eab5eeaf60ad014d5f79140febc8052d92e5e",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_low_tile.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32",
+      "-DCOLUMN_LOAD=1"
+    ]
+  },
+  "tail-pair-16": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 13312,
+    "vgprs": 192,
+    "sgprs": 108,
+    "entry": "\t s1: %1686:s[0],  s1: %1687:s[1],  s1: %1688:s[2],  s1: %1689:s[3],  s1: %1690:s[4],  s1: %1691:s[5],  s1: %1692:s[6],  v1: %1693:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "7531c50dd248158a0ae73b2ab513165d17f9ef8167f216dda37b3f228de5b534",
+    "spv": "b98972ef0c23e0b6486fbc47253b6a71128596437182eb300108cc2a16fdcf3f",
+    "body": "282dccbc60d353b603a43c7692e6f282d0f5e437d8256f93dd81d4e0643bd70e",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_low_tile.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32",
+      "-DCOLUMN_LOAD=1",
+      "-DPAIR_OUTPUT=1"
+    ]
+  },
+  "tail-pair-8": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 7168,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1374:s[0],  s1: %1375:s[1],  s1: %1376:s[2],  s1: %1377:s[3],  s1: %1378:s[4],  s1: %1379:s[5],  s1: %1380:s[6],  v1: %1381:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "ef490b5149399e4ac12c5813ea225b5838cf79fed2897791b63b13fe77619608",
+    "spv": "d6ea6e36f4ca27ad65ab99174580c9ec4c14146ac9d65ec7e41fd10e1fdb54f4",
+    "body": "b420f0f1597a40ef031b2ee03e69fc62077343f91b7a7dc625e649af7389ee93",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_low_tile.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32",
+      "-DCOLUMN_LOAD=1",
+      "-DPAIR_OUTPUT=1",
+      "-DTILE_HEIGHT=8"
+    ]
+  },
+  "tail-tile-8": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 7168,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1410:s[0],  s1: %1411:s[1],  s1: %1412:s[2],  s1: %1413:s[3],  s1: %1414:s[4],  s1: %1415:s[5],  s1: %1416:s[6],  v1: %1417:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "e72906dde7223ba8f3cba3ee8003e78d143dfcabaa3a334e992def4aeff619f1",
+    "spv": "acc169deeda5fef794585f81c453a656a7458f428eeff466afab1816f0b4fd7e",
+    "body": "875372beab383230d6063e72a42a1fdcc12a2ec3d1b35aff053675b875044dec",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_low_tile.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32",
+      "-DCOLUMN_LOAD=1",
+      "-DTILE_HEIGHT=8"
+    ]
+  },
+  "tail-strip-8": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 10240,
+    "vgprs": 168,
+    "sgprs": 108,
+    "entry": "\t s1: %1165:s[0],  s1: %1166:s[1],  s1: %1167:s[2],  s1: %1168:s[3],  s1: %1169:s[4],  s1: %1170:s[5],  s1: %1171:s[6],  v1: %1172:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "00451694c291633b3581572a1894252605fe75b6f5bf170c45ee3152d5b0d867",
+    "spv": "bdf66916b03e74ed5da431170ea904723a889d21c2934f75d1680cde992fcc81",
+    "body": "d27c29f21617ab8814aa0ea7c6aa973310d581921f578acb66179815ea53127a",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_strips.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32",
+      "-DCOLUMN_LOAD=1",
+      "-DPIXEL_WINDOW=1",
+      "-DSTRIP_ROWS=8"
+    ],
+    "includes": {
+      "kernels/tail_pixels.glsl": "a4a8135bdaa45a2ff668464dfb2318ba5c88d2f4208018e2f8f138603e7bfb03"
+    }
+  },
+  "tail-strip-4": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 10240,
+    "vgprs": 120,
+    "sgprs": 108,
+    "entry": "\t s1: %807:s[0],  s1: %808:s[1],  s1: %809:s[2],  s1: %810:s[3],  s1: %811:s[4],  s1: %812:s[5],  s1: %813:s[6],  v1: %814:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "340294434edbf56e5503df288ff16924359336e1b47527eab3cfffce71bfde51",
+    "spv": "2737a93a6a39a93dd8ce015c577f42a6688318da42dd1fa43d957664005b2d36",
+    "body": "877a20be3c8bc9b0ed1e2fe5e8294712cdf9ce6a5f279270bc5c7449fe3817e4",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_strips.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32",
+      "-DCOLUMN_LOAD=1",
+      "-DPIXEL_WINDOW=1",
+      "-DSTRIP_ROWS=4"
+    ],
+    "includes": {
+      "kernels/tail_pixels.glsl": "a4a8135bdaa45a2ff668464dfb2318ba5c88d2f4208018e2f8f138603e7bfb03"
+    }
+  },
+  "tail-strip-2": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 10240,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %629:s[0],  s1: %630:s[1],  s1: %631:s[2],  s1: %632:s[3],  s1: %633:s[4],  s1: %634:s[5],  s1: %635:s[6],  v1: %636:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "a55802ab52a5893e052b9cc81d33b6a7ab957ad2d5516003ecf186d1a5fcac73",
+    "spv": "d8b08504d6fd404e4a7d049cd23969c08a8c68c82768914b47eecc1d43a0c554",
+    "body": "493906f64509501f007fdb4482937a934bcc3d69c3d8bf45e49d2e4998e1525e",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_strips.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32",
+      "-DCOLUMN_LOAD=1",
+      "-DPIXEL_WINDOW=1",
+      "-DSTRIP_ROWS=2"
+    ],
+    "includes": {
+      "kernels/tail_pixels.glsl": "a4a8135bdaa45a2ff668464dfb2318ba5c88d2f4208018e2f8f138603e7bfb03"
+    }
+  },
+  "tail-matrix-16": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 7168,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1185:s[0],  s1: %1186:s[1],  s1: %1187:s[2],  s1: %1188:s[3],  s1: %1189:s[4],  s1: %1190:s[5],  s1: %1191:s[6],  v1: %1192:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "4ab9e29719980024d4d7c5983baf74d2623d07582dc1721b6c14e541db8121d2",
+    "spv": "d0f1136c11203a3c799d3c5d55f517f027e848751898a4fb38f0c71febd8e707",
+    "body": "050ff471e1800fd56b732c389a20b0859c69c8d822a6d01c288342d3b317da71",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_matrix_cells.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=16"
+    ]
+  },
+  "tail-low-16": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 7168,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1713:s[0],  s1: %1714:s[1],  s1: %1715:s[2],  s1: %1716:s[3],  s1: %1717:s[4],  s1: %1718:s[5],  s1: %1719:s[6],  v1: %1720:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "895a1849c6e377d8a2f401d1176477bcdeab098911d2048b566f81b3114c1e76",
+    "spv": "81826c082dbdcd811790848f86f17e86662cfaa77a9503e01e7e81f0eaf18d58",
+    "body": "c067d0a91a730d9bb979008bcc6a8035fda381621584cf54618de6fcfb8240c0",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_low_tile.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=16"
+    ]
+  },
+  "tail-matrix-32": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 13312,
+    "vgprs": 192,
+    "sgprs": 108,
+    "entry": "\t s1: %1741:s[0],  s1: %1742:s[1],  s1: %1743:s[2],  s1: %1744:s[3],  s1: %1745:s[4],  s1: %1746:s[5],  s1: %1747:s[6],  v1: %1748:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "73d6ca28141be3f9f2de493103a1ddc92165292df4a9f9b7353c3cf6046f776b",
+    "spv": "ec01ce68aaa4d5bd6d6764bf3b70aba7af9451c29a1c393279d94a1d937731e7",
+    "body": "769e45de5e70a9f8bccd2037e9df94eb430accc54ca87fda1f6203ffecab3306",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_matrix_cells.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32"
+    ]
+  },
+  "tail-low-32": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 13312,
+    "vgprs": 192,
+    "sgprs": 108,
+    "entry": "\t s1: %2286:s[0],  s1: %2287:s[1],  s1: %2288:s[2],  s1: %2289:s[3],  s1: %2290:s[4],  s1: %2291:s[5],  s1: %2292:s[6],  v1: %2293:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "c1401bbb8e56d47b2d93ac5b9cd8e4c20fbe6b0d5f9fa8b022bac87a3afd17e6",
+    "spv": "ee8b0856178adb82fc0e283ad73281900c49f16aab3fd2e5bb0fc41fab0a8abd",
+    "body": "19e2080d1276e0bf90f32ef2d3768c8e1051f3408be9903a695f19b8fa81d3f7",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_low_tile.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32"
+    ]
+  },
+  "unet-patch-2": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 4096,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1041:s[0],  s1: %1042:s[1],  s1: %1043:s[2],  s1: %1044:s[3],  s1: %1045:s[4],  v1: %1046:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "a3b8d6c74d6d862d4b66d8fb225813c9a93b2d8d391af11d5faae1ae2257b99d",
+    "spv": "6666cf5986643727fa9e6b4c4e2e40ab62533efdd21b356f14de5fe48615000d",
+    "body": "0180ac291f22b47ccaa04c56c6b826f104384e2fabba7e4909ac5526f9f9ae58",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/unet_patch.comp",
+    "defines": [
+      "-DCIN=32",
+      "-DCOUT=64",
+      "-DSTEP=2",
+      "-DLOWER=0"
+    ]
+  },
+  "unet-patch-3": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 7168,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %811:s[0],  s1: %812:s[1],  s1: %813:s[2],  s1: %814:s[3],  s1: %815:s[4],  v1: %816:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "1768e3470731f4ae7fab7ed421d8795ce8198b47e5d6de0ee92b1bbecbf882b0",
+    "spv": "88d56f91da1b9ec82c52b021ef3999e18950902dcbb32df50624631fb3b5e586",
+    "body": "45dbba6f6bbd68df137f460cd48eaede3dbc1dbf41def517486d8340d2cc2c2c",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/unet_patch.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=128",
+      "-DSTEP=2",
+      "-DLOWER=0"
+    ]
+  },
+  "unet-patch-4": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 5120,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %2096:s[0],  s1: %2097:s[1],  s1: %2098:s[2],  s1: %2099:s[3],  s1: %2100:s[4],  v1: %2101:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "d5334e8b89f53376aadadb4b082199a24d5f5d241d60c3ba05bba358af5ffa67",
+    "spv": "08054dd632092a7845b12df813024b7a4591fd7d1e2dc8d677cd17b3cc574f09",
+    "body": "54f08e9f9affca8e2a56189757d1290bcce9757d7889d33520a6e53bcb04d3ae",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/unet_patch.comp",
+    "defines": [
+      "-DCIN=128",
+      "-DCOUT=64",
+      "-DSTEP=1",
+      "-DLOWER=0"
+    ]
+  },
+  "unet-patch-5": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 3072,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1960:s[0],  s1: %1961:s[1],  s1: %1962:s[2],  s1: %1963:s[3],  s1: %1964:s[4],  v1: %1965:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "1f67fd22e62f445abdd9621535256c4db80d63b632950cace2c80500c20a80d8",
+    "spv": "e75d7b0aca16970d4a9503b722c7f6978d69fa4acacefa17f5c9b05cd0b7bcd6",
+    "body": "58cd079e80d62628d8a34db35097d0f8121d43dbfba361fb94d8bcc83ce49f39",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/unet_patch.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=64",
+      "-DSTEP=1",
+      "-DLOWER=0",
+      "-DUPSAMPLE=1"
+    ]
+  },
+  "unet-patch-6": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 4096,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1176:s[0],  s1: %1177:s[1],  s1: %1178:s[2],  s1: %1179:s[3],  s1: %1180:s[4],  v1: %1181:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "6d80b101116d91a42ce8fd6447cfee391025ecaab80c77a5c8d1b69c3eccdd12",
+    "spv": "4b249f8f76c90b9a44f8724b405a99e598a50830a8ab4000c2a15e5891a5160e",
+    "body": "2692078bb572a425e68761470e358c30c561b8083825ad43a35fa02e580b8d83",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/unet_patch.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=32",
+      "-DSTEP=1",
+      "-DLOWER=-128"
+    ]
+  },
+  "unet-patch-7": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 2048,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1215:s[0],  s1: %1216:s[1],  s1: %1217:s[2],  s1: %1218:s[3],  s1: %1219:s[4],  v1: %1220:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "b4a08c07e2935c0437e932be72967f4c5d096c8c3dc5fdeb5d9621dfae332503",
+    "spv": "1c8ee2424a081e75b06e0cf3b2a92921264c288fce15fd13e3b15b5ffe481a2d",
+    "body": "3acdc5cda5fa5d0fb02af930120128b3c4ad29aeb1f8905d6816683d7cfcb597",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/unet_patch.comp",
+    "defines": [
+      "-DCIN=32",
+      "-DCOUT=32",
+      "-DSTEP=1",
+      "-DLOWER=0",
+      "-DUPSAMPLE=1"
+    ]
+  },
+  "unet-patch-8": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 4096,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %726:s[0],  s1: %727:s[1],  s1: %728:s[2],  s1: %729:s[3],  s1: %730:s[4],  v1: %731:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "d3113399775e83fecbadc79eba37b6d6ca55b0854798d2988e4ed5ab6cac5c4a",
+    "spv": "ef3cb60c64c2dc2709114f6cbaa300330b90de5c774ace32269cde84dac83341",
+    "body": "51dfb394343b21240878be603e1b4347a364b9ab9439ce47772d346feca6b18d",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/unet_patch.comp",
+    "defines": [
+      "-DCIN=32",
+      "-DCOUT=16",
+      "-DSTEP=1",
+      "-DLOWER=-128"
+    ]
+  },
+  "unet-patch-9": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 2048,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %986:s[0],  s1: %987:s[1],  s1: %988:s[2],  s1: %989:s[3],  s1: %990:s[4],  v1: %991:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "d68f303b6608ece28d01a46e436e560ad34515c9a489ef212d701dde40104b92",
+    "spv": "3b93ca677aaa45998fd66edfe4dfbdc8acb543d5dfe31e7c63107eea4835e713",
+    "body": "7da217e290feea169390898384c157557e7eb2612e5222311876e2d23a6816b5",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/unet_patch.comp",
+    "defines": [
+      "-DCIN=16",
+      "-DCOUT=16",
+      "-DSTEP=1",
+      "-DLOWER=0",
+      "-DUPSAMPLE=1"
+    ]
+  },
+  "unet-patch-10": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 2048,
+    "vgprs": 72,
+    "sgprs": 108,
+    "entry": "\t s1: %464:s[0],  s1: %465:s[1],  s1: %466:s[2],  s1: %467:s[3],  s1: %468:s[4],  v1: %469:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "bca549edcfb1e400f2f04765342b7aaf204925670e1e28dddb350a22f8781c2f",
+    "spv": "7e053f01b6342df58f66f8693435bc156ae81ef44c04560bef4ac7f2d2d69f22",
+    "body": "110f888555ff644ecaa026266dfd7c9cd3a61721807919513ef52e445a0f8495",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/unet_patch.comp",
+    "defines": [
+      "-DCIN=16",
+      "-DCOUT=16",
+      "-DSTEP=1",
+      "-DLOWER=-128"
+    ]
+  },
+  "stripe-coarse": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1273:s[0],  s1: %1274:s[1],  s1: %1275:s[2],  s1: %1276:s[3],  s1: %1277:s[4],  v1: %1278:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "9b76f76c0f6afad8f606e1858b64cb609ccbe9e688d55f1af24bdd758792654f",
+    "spv": "81dc05bcb3fc3cf6c065cd75bfb90269bbd93860b127eddd3a53399ffc0eaa28",
+    "body": "999adc80e6bb6844b7b2796fb844c973ee366dbd85cb626a0167c91128f30a19",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=224",
+      "-DCOUT=224",
+      "-DLOWER=-128",
+      "-DROWS=4",
+      "-DFLOW=1"
+    ]
+  },
+  "column-coarse": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1005:s[0],  s1: %1006:s[1],  s1: %1007:s[2],  s1: %1008:s[3],  s1: %1009:s[4],  v1: %1010:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "f9b2fb1771d57bf76a271764af73538a5898a86524a57e5ec0c62d65e6ccd1ba",
+    "spv": "ea814e5409ea84a0dd3d9c633ddb2fe216c3e4fe32e9079bbd018d640b05380e",
+    "body": "a11a3f109023a7302fc59a7d4a6fe272731933394130923f8ad0ae71b5d1e629",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=224",
+      "-DCOUT=224",
+      "-DLOWER=-128",
+      "-DROWS=4",
+      "-DFLOW=1",
+      "-DCOLUMN_LOAD=1"
+    ]
+  },
+  "stripe-refine": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %2606:s[0],  s1: %2607:s[1],  s1: %2608:s[2],  s1: %2609:s[3],  s1: %2610:s[4],  v1: %2611:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "7be4149ff96980b18e9a0912194d7accbeb056cc9410341269618c9858215fe8",
+    "spv": "411d9fee1bd18a058506508966bd912352becd1f562202956e8c7cc88d86f762",
+    "body": "802f8030154c7e3af1e7a84c138db9c5f67d4654696a96ec8b46e4d7d6d96f1a",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=64",
+      "-DLOWER=-128",
+      "-DROWS=4",
+      "-DFLOW=1"
+    ]
+  },
+  "stripe-unet-4": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1010:s[0],  s1: %1011:s[1],  s1: %1012:s[2],  s1: %1013:s[3],  s1: %1014:s[4],  v1: %1015:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "60d1b98d13ee5207ea47435c17baa3e42b7eefed4cd7e09448ab966bbf90a4c9",
+    "spv": "0b1e2c7eb0e5104fc35cca1a865ab5a239f204db0558ed2f3fd0ae32bdbd7da0",
+    "body": "903e1648cf0dfcd8d04e55a52d0cca6a6fd301548af3ad09e3ecc47bb11c9ee4",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=128",
+      "-DCOUT=64",
+      "-DLOWER=0",
+      "-DROWS=4"
+    ]
+  },
+  "column-unet-4": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %2230:s[0],  s1: %2231:s[1],  s1: %2232:s[2],  s1: %2233:s[3],  s1: %2234:s[4],  v1: %2235:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "7131bcd18494fb602fb483a8bbd4ae686ea31b1c6bb4922ec136edaabef9ddf4",
+    "spv": "096813e9cfd4ea9ab26bde4198ab1175f9d065d6000e1f39cb6313af2782c65e",
+    "body": "b9b3eb4fb4f0e6e7fe2a36bd84a1119982e1ec69654228bdb2594f35292b51e2",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=128",
+      "-DCOUT=64",
+      "-DLOWER=0",
+      "-DROWS=4",
+      "-DCOLUMN_LOAD=1"
+    ]
+  },
+  "stripe-unet-6": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %2350:s[0],  s1: %2351:s[1],  s1: %2352:s[2],  s1: %2353:s[3],  s1: %2354:s[4],  v1: %2355:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "2412210f9412bc3d39574ac274e026ef9ea1dbe7c4e155410405eaf845b6bf4e",
+    "spv": "776c4d7433efee4199d48672bb4cff10ea7afdd33bc6cf6ee8149249c0bfcf06",
+    "body": "b04e20fdef26eb17978f8a14d34bf3b99a6508ded5e8d104f228f9ec70de2ee3",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=32",
+      "-DLOWER=-128",
+      "-DROWS=4"
+    ]
+  },
+  "column-unet-6": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1307:s[0],  s1: %1308:s[1],  s1: %1309:s[2],  s1: %1310:s[3],  s1: %1311:s[4],  v1: %1312:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "fcf13c605d01f9cb9de73fb4f0830f455d69b40694f797da15812dcd2cf0b17c",
+    "spv": "a4bbcdd07937a0f123ea8ef2df5afa706076dd0b12b7e48f15618340bd6053eb",
+    "body": "f7ef1609d904c146727b86486b5dbbd135057a098854452b196c18d1d1999d81",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=32",
+      "-DLOWER=-128",
+      "-DROWS=4",
+      "-DCOLUMN_LOAD=1"
+    ]
+  },
+  "stripe-unet-8": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1347:s[0],  s1: %1348:s[1],  s1: %1349:s[2],  s1: %1350:s[3],  s1: %1351:s[4],  v1: %1352:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "62b32df05ac38ee6ddde09cff22a18a3c124333e4b295f78cda3f6a18536813b",
+    "spv": "6e5f276df4cd75437a2e05e2c1eed455202b146090bb5213a76d1cd9f81c102f",
+    "body": "fb7decc2fbcc8c069e4723b9cfd729346e3791ba02203470b1ac37693a6956fd",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=32",
+      "-DCOUT=16",
+      "-DLOWER=-128",
+      "-DROWS=4"
+    ]
+  },
+  "column-unet-8": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %820:s[0],  s1: %821:s[1],  s1: %822:s[2],  s1: %823:s[3],  s1: %824:s[4],  v1: %825:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "faeaabb2c3589babbe938aa453407a96a26a33095f555770a6e990ce4f73340a",
+    "spv": "45c2e76a8ee480c5edea11d58eedf938d6605ede6ea48b04b6017e843742b59b",
+    "body": "c89a1ccbb4e1017fb6ec889ccf376db6726a8ec53c59943705641a9408e57792",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=32",
+      "-DCOUT=16",
+      "-DLOWER=-128",
+      "-DROWS=4",
+      "-DCOLUMN_LOAD=1"
+    ]
+  },
+  "stripe-unet-10": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %858:s[0],  s1: %859:s[1],  s1: %860:s[2],  s1: %861:s[3],  s1: %862:s[4],  v1: %863:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "30680a50aa762e0cacada07123ecf58f38ebbe42368223f449805e4a0e45694f",
+    "spv": "ac8cecc372852c6007eb025146db16507ea34a4cb77fbc8968cee676de3f812d",
+    "body": "b5eba75c598476d11334c9e60afb32774b58a0254d29f1e230913256a5fc2d7f",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=16",
+      "-DCOUT=16",
+      "-DLOWER=-128",
+      "-DROWS=4"
+    ]
+  },
+  "column-unet-10": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %589:s[0],  s1: %590:s[1],  s1: %591:s[2],  s1: %592:s[3],  s1: %593:s[4],  v1: %594:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "b70a787a14125ee5881bcb09ee6cbf1e815a63757894633daeedabd2ebb5e3d5",
+    "spv": "4fff803989f1d56e9e36278009de8bb259eb2777a4fdc17aff6d318276db8f9b",
+    "body": "ec530aa926618452691ce55c39a3c58212a43a705f81cbf23de7e8db7625c539",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=16",
+      "-DCOUT=16",
+      "-DLOWER=-128",
+      "-DROWS=4",
+      "-DCOLUMN_LOAD=1"
+    ]
+  },
+  "decode5-up": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 24,
+    "sgprs": 108,
+    "entry": "\t s1: %376:s[0],  s1: %377:s[1],  s1: %378:s[2],  s1: %379:s[3],  v1: %380:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "99d2984775c79044e1d4a193671d6881417d257029f00235243419703adfffd4",
+    "spv": "6e1542367303024258f2883dbc567bd532cf89e1a838c809dcc32e60bc3916c8",
+    "body": "860f22064e0b44378941f93381c914186d8fd7194e149ae57e8642ba9018adf3",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decode5_up.comp",
+    "defines": []
+  },
+  "decode5-conv": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %2343:s[0],  s1: %2344:s[1],  s1: %2345:s[2],  s1: %2346:s[3],  s1: %2347:s[4],  v1: %2348:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "8472377b3ee5bfc471ffdc635ebfa9a2c2f6dbe91c6678d72809637255fc3818",
+    "spv": "1f007df4d09b353e7c3486166532bba569d7144b049f9d400964579143f9f991",
+    "body": "bab10f3add4d7f24ac6b991b1708e41441e765bc67f18f36192d1f544eb6f889",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=64",
+      "-DLOWER=0",
+      "-DROWS=4"
+    ]
+  },
+  "decoder-packed-5": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 7168,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1252:s[0],  s1: %1253:s[1],  s1: %1254:s[2],  s1: %1255:s[3],  s1: %1256:s[4],  v1: %1257:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "64b5467990df497c617084f14292dffeb7a3d4597c3350191042b0715bee678c",
+    "spv": "dbec123547855d54d81946310b9e15a7571ce3586777c6e9e4c798a72e8e4fa5",
+    "body": "3ef0a1a9cc9aeb279adf6a42829a9846c964599dc7bfea53dadce6abb8376e88",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=64",
+      "-DPACKED_INPUT=1"
+    ]
+  },
+  "decoder-cells-5": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 7168,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %2741:s[0],  s1: %2742:s[1],  s1: %2743:s[2],  s1: %2744:s[3],  s1: %2745:s[4],  v1: %2746:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "2119f576b80f653b89d0efea8060aef49bf22b862ecade404e78d7d0ced9d1f9",
+    "spv": "604a2bdd61a3199a953bc865fbca7f86452652036a3bdb52c781443d6f050463",
+    "body": "ad79c9d25867e55bcea2c5aea3edc455b436f89e183a37bf298ab51e1d80bfb7",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=64"
+    ]
+  },
+  "decoder-packed-7": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 120,
+    "sgprs": 108,
+    "entry": "\t s1: %1691:s[0],  s1: %1692:s[1],  s1: %1693:s[2],  s1: %1694:s[3],  s1: %1695:s[4],  v1: %1696:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "0c6119efc18a7a45f3de591c4b23ae07664dc31aedee255158f67219d935c3f4",
+    "spv": "33628fb12e141fdf57281ad9a456733a3822fe93c9bb2dd17c50f728a81358b7",
+    "body": "041ced9d5eeb4ec03884c64132bced54cbe1a9259ecb72e25eed5d7e9ee4b55a",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=32",
+      "-DPACKED_INPUT=1"
+    ]
+  },
+  "decoder-cells-7": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 120,
+    "sgprs": 108,
+    "entry": "\t s1: %3106:s[0],  s1: %3107:s[1],  s1: %3108:s[2],  s1: %3109:s[3],  s1: %3110:s[4],  v1: %3111:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "71ae4e7c13fad368403e9854b22f47d6d053d7afe6a2a8a43e04872a97b27cac",
+    "spv": "351cf8026dbf64769fc3b10a325de91fe8137c0cf46ebaadaeb6652a7432d06c",
+    "body": "2510f72206988270595738d6595d2fe3e60aca6a167610177e9b56c294749eba",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=32"
+    ]
+  },
+  "decoder-packed-9": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1264:s[0],  s1: %1265:s[1],  s1: %1266:s[2],  s1: %1267:s[3],  s1: %1268:s[4],  v1: %1269:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "cc07810533ed5edbba4b7f6d8a81b4b1b80a38b8ea79169181e41737cf9b6c19",
+    "spv": "323b9818f39c875e01822a1fe46d73311ac732bfa11cbc7620bed5100e0b9738",
+    "body": "6622463c26e1d116bb995c4dbf108eec774d29b98e423b9c59686df61fc73037",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=16",
+      "-DPACKED_INPUT=1"
+    ]
+  },
+  "decoder-cells-9": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %2684:s[0],  s1: %2685:s[1],  s1: %2686:s[2],  s1: %2687:s[3],  s1: %2688:s[4],  v1: %2689:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "7fa5138a181448339ba8f18f26abc658279bca141db106b7efbd325ec54168fe",
+    "spv": "dfbcc108b23ae6c54a013daf60f68f213112582c147ce2538fcdfb934ef8dcb9",
+    "body": "62d719d46d8447fecc4fdf6853ea960b5a2d0da29f3e776acda7afec82baa0da",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=16"
+    ]
+  },
+  "split-coarse-down": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 8192,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %896:s[0],  s1: %897:s[1],  s1: %898:s[2],  s1: %899:s[3],  s1: %900:s[4],  v1: %901:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "a2b538352f28e8541856b3675d7c8ddb46d864a107e7a8f0f023473d56367b7f",
+    "spv": "cd8fe0f9ab7f06ac3525f019ada824014d6eb69967e430cfb3448dd4f551b5a4",
+    "body": "ca3334a258356e4847a907730d3e8bc18701cd3543b980c8e15e33f0bef468a7",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=112",
+      "-DCOUT=224",
+      "-DROWS=2",
+      "-DFLOW=1",
+      "-DSTEP=2",
+      "-DSPLIT=2"
+    ]
+  },
+  "split-coarse": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 8192,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %871:s[0],  s1: %872:s[1],  s1: %873:s[2],  s1: %874:s[3],  s1: %875:s[4],  v1: %876:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "1d8e589d932807e6f74571af31f999ac67d097936b9eed7fe115cf8269eea731",
+    "spv": "7a0289e92085ccaee4da2a9aec672b6d0d36fdb086d6865646abfca3c4f300c6",
+    "body": "65d42b1199045b92aee49551713303e40b81eaa86a6e0e14e66f145a8c7b8099",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=224",
+      "-DCOUT=224",
+      "-DROWS=2",
+      "-DFLOW=1",
+      "-DSTEP=1",
+      "-DSPLIT=4"
+    ]
+  },
+  "split-refine-down": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 8192,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1242:s[0],  s1: %1243:s[1],  s1: %1244:s[2],  s1: %1245:s[3],  s1: %1246:s[4],  v1: %1247:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "b488bc11a8c186d0fd64b83f53195696cd3cf3e0c29b6eb827177456873a6cdf",
+    "spv": "a65c461665ade65d21ed901c9575b140675cc45bdc6db1bf44f9721b4e19d44c",
+    "body": "e8f0a4879b2876d5bafaa45585b22181a9441f16fc2840b5cf6e19b59438d1b2",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=32",
+      "-DCOUT=64",
+      "-DROWS=2",
+      "-DFLOW=1",
+      "-DSTEP=2",
+      "-DSPLIT=2"
+    ]
+  },
+  "split-refine": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 8192,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %819:s[0],  s1: %820:s[1],  s1: %821:s[2],  s1: %822:s[3],  s1: %823:s[4],  v1: %824:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "88f8d300811d0e071c01bb8d937d5dae2b178132a4c87551c500e36a22b2ae9c",
+    "spv": "6dd8f62dd164d0fd70c4108bf2caa65bfaf6daca74ff6a3c52e8ebb776a88783",
+    "body": "d1515f4cb91effb6b96a1daa30a03a740b2a9eb01c1e06273076fbb0c3d92f80",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/stripe_conv.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=64",
+      "-DROWS=2",
+      "-DFLOW=1",
+      "-DSTEP=1",
+      "-DSPLIT=2"
+    ]
+  },
+  "pool-stripe-0": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %801:s[0],  s1: %802:s[1],  s1: %803:s[2],  s1: %804:s[3],  s1: %805:s[4],  s1: %806:s[5],  v1: %807:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1
+    ],
+    "elf": "7a60ff2368ca897a2adf21d95aa59fcd12e1f618fb4938f784cd46f186178022",
+    "spv": "289b31ef4a73869a0f1e4e276da8c1b805dd64ef01848afc48df02f738673eda",
+    "body": "46bccf8ad538b801aecb6a3f3d6c77162568c0b25c33c589ab6f90e7eb36f102",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_stripe.comp",
+    "defines": [
+      "-DCIN=16",
+      "-DCOUT=16",
+      "-DIMAGE=1"
+    ]
+  },
+  "pool-stripe-1": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 4096,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %669:s[0],  s1: %670:s[1],  s1: %671:s[2],  s1: %672:s[3],  s1: %673:s[4],  v1: %674:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "deefcf267e18f43152c7f107112e47d5f26ad82f469efe906342f52417191551",
+    "spv": "d83788d4016e215de2895fe3ca337116dfd5745437b66f5ddeb4e46c3e85ff5d",
+    "body": "c7673bed50486b02ff5bd1007d7b92795571d41c83a9a9418408282b855b2976",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_stripe.comp",
+    "defines": [
+      "-DCIN=16",
+      "-DCOUT=32"
+    ]
+  },
+  "pool-stripe-2": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 5120,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1056:s[0],  s1: %1057:s[1],  s1: %1058:s[2],  s1: %1059:s[3],  s1: %1060:s[4],  v1: %1061:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "a111d4c95991cece0608ecbb7fd3f21dba981279bf6f6b227a0101bd83eee1c9",
+    "spv": "679145b34263b4b7f066821b76bcd13f35fdae1b2e449441328a3c83a53a4d2e",
+    "body": "7b954ccf511ac613f6722241b7382cd517aec2dc80e06fa7e802005b08829cda",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_stripe.comp",
+    "defines": [
+      "-DCIN=32",
+      "-DCOUT=64"
+    ]
+  },
+  "pool-stripe-3": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 9216,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1866:s[0],  s1: %1867:s[1],  s1: %1868:s[2],  s1: %1869:s[3],  s1: %1870:s[4],  v1: %1871:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "03392a8681de337baa2571a76f907b67f69d4d3d1e7f24f8d674671b35ef65e6",
+    "spv": "6e104a2607231015a23ca3c9e3313edb4941e5cd14aaff1d6da4c1dcbb40c48e",
+    "body": "825c7e2e3aa2f4ae540fcc9b284ae224e5145411b890bbd706f039544d2c301b",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_stripe.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=128"
+    ]
+  },
+  "pool-pairs-2": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 7168,
+    "vgprs": 144,
+    "sgprs": 108,
+    "entry": "\t s1: %1404:s[0],  s1: %1405:s[1],  s1: %1406:s[2],  s1: %1407:s[3],  s1: %1408:s[4],  v1: %1409:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "61bfb6f6caae5d9596a51f05479b2019e4c501c352b611699ed4792070a224c8",
+    "spv": "9c239d67a2d806a56f7bbd1eecb81b953955177a37c96403034f553c7d315f26",
+    "body": "3216c65d4425f7e06cdbf29e4f2fd36fe39764b8b80535a7f572fe7625707fbd",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_pairs.comp",
+    "defines": [
+      "-DCIN=32",
+      "-DCOUT=64"
+    ]
+  },
+  "pool-pairs-3": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 9216,
+    "vgprs": 144,
+    "sgprs": 108,
+    "entry": "\t s1: %2366:s[0],  s1: %2367:s[1],  s1: %2368:s[2],  s1: %2369:s[3],  s1: %2370:s[4],  v1: %2371:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "3abfb169c01a08ceebcc5641c61d3e86189067676df5ab4794bd08b6e20d9916",
+    "spv": "ba238934fe6871d8906d13404446093a91b9beaa829af041050d9c17ec5a264e",
+    "body": "51ff28673c2815e3ad37f1ab3cfb6a190089c701a1b09dbfaab0f2c052f29c35",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_pairs.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=128"
+    ]
+  },
+  "channel-coarse-down": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 72,
+    "sgprs": 108,
+    "entry": "\t s1: %812:s[0],  s1: %813:s[1],  s1: %814:s[2],  s1: %815:s[3],  s1: %816:s[4],  v1: %817:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "66b276e666631f6c6a088c213845420619f4802897630c8a3701f8cf3ad17514",
+    "spv": "73b4331e4c0a8136be8206b1d15d5f3da85162684ae220901c0ee6a2a075bf65",
+    "body": "3e2940432258258efe05b6740513082972f18f6a3f7cdfc48e24e097600cdd8d",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/channel_conv.comp",
+    "defines": [
+      "-DCIN=112",
+      "-DCOUT=224",
+      "-DSTEP=2",
+      "-DPACK=2",
+      "-DROWS=1"
+    ]
+  },
+  "channel-coarse": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 72,
+    "sgprs": 108,
+    "entry": "\t s1: %829:s[0],  s1: %830:s[1],  s1: %831:s[2],  s1: %832:s[3],  s1: %833:s[4],  v1: %834:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "253193ab39da9e2299ab79ef4e8e632a5362221a2b554a127b288f8d676e2197",
+    "spv": "85d71ba46a0230e0dd5535a9aef75f970f0da7173a3f977f83603fa5e2e072b6",
+    "body": "9715672f85ddc1ce12d559b70a0279e78eee9a358399f7a1875c8fe25f605338",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/channel_conv.comp",
+    "defines": [
+      "-DCIN=224",
+      "-DCOUT=224",
+      "-DSTEP=1",
+      "-DPACK=2",
+      "-DROWS=1"
+    ]
+  },
+  "channel-refine-down": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1702:s[0],  s1: %1703:s[1],  s1: %1704:s[2],  s1: %1705:s[3],  s1: %1706:s[4],  v1: %1707:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "93c191b45358d885d1c000698b5da2b2d06fd9ea94fa91a89fa0acf70a97bbc0",
+    "spv": "773848c38b7c828ed748ab96076ea8b524fe1d17d27a64f7ccea2cba82b0a8d5",
+    "body": "d8e21d2f0136dbf66ec8232fc7b66a2cbcc09c6e9888cf488a7bf0bc43bd5ae1",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/channel_conv.comp",
+    "defines": [
+      "-DCIN=32",
+      "-DCOUT=64",
+      "-DSTEP=2",
+      "-DPACK=4",
+      "-DROWS=1"
+    ]
+  },
+  "channel-refine": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1338:s[0],  s1: %1339:s[1],  s1: %1340:s[2],  s1: %1341:s[3],  s1: %1342:s[4],  v1: %1343:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "443d6f08289af9a59248bd1abcad55e0a9eb866023a7a06f165bc1e9dcf1ae92",
+    "spv": "7f97167c519e68f79feb97fd35eedcf277176137001dc02c7cf6f1e281bcbd2b",
+    "body": "c453644eba731bfe2553e0403ef9cb25a7dac5df2e2ce76187397c93b275ec86",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/channel_conv.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=64",
+      "-DSTEP=1",
+      "-DPACK=4",
+      "-DROWS=1"
+    ]
+  },
+  "row-refine-window": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 2048,
+    "vgprs": 48,
+    "sgprs": 108,
+    "entry": "\t s1: %701:s[0],  s1: %702:s[1],  s1: %703:s[2],  s1: %704:s[3],  s1: %705:s[4],  s1: %706:s[5],  s1: %707:s[6],  v1: %708:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      2
+    ],
+    "elf": "1a6b5a2ebe6c9309a1f739b268db2e38e5bf782a3efc5fbbb20e30fe188300b3",
+    "spv": "040b2982dddcd6766cbd9401900b449a4ee9e66544a6c09373f41e4f1d84f5cc",
+    "body": "976673b40049d1549447d402d73150e700c43946ed632e43ab6971628552b60b",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/input_window.comp",
+    "defines": [
+      "-DREFINE=1",
+      "-DREFINE_LAYOUT=1"
+    ],
+    "includes": {
+      "kernels/refine_layout.glsl": "cc12902ca25bccb6059557e146bc520ae4bd441d5fb78296f850f2d8ea1f92a8"
+    }
+  },
+  "row-channel-refine-down": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1724:s[0],  s1: %1725:s[1],  s1: %1726:s[2],  s1: %1727:s[3],  s1: %1728:s[4],  v1: %1729:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "af3e77536040e27a7109b4acbebd68580d590c597f9cfb268329753fa9785e5e",
+    "spv": "51fa949fa36bc46a892f1b8335a8ecf75fefd399f0d198eef7b1e266931ea2d3",
+    "body": "d3d0e64dbd1b7c8540f146f7b1dd1481cca720684568af8437a083fe7a733a1c",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/channel_conv.comp",
+    "defines": [
+      "-DCIN=32",
+      "-DCOUT=64",
+      "-DSTEP=2",
+      "-DPACK=4",
+      "-DROWS=1",
+      "-DREFINE_LAYOUT=1"
+    ],
+    "includes": {
+      "kernels/refine_layout.glsl": "cc12902ca25bccb6059557e146bc520ae4bd441d5fb78296f850f2d8ea1f92a8"
+    }
+  },
+  "row-channel-refine": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1352:s[0],  s1: %1353:s[1],  s1: %1354:s[2],  s1: %1355:s[3],  s1: %1356:s[4],  v1: %1357:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "f2b3e3701a5762e047c71a15631a0545e59f3f4fcb7017f2fb2dfeb9ee14d252",
+    "spv": "ed61aac646e3152f43c6d17f1821e0e9f9f0f17ed2a834a9eae84976b8c14513",
+    "body": "fd01be9c781a34379155054b4e42f10943bf525487546905dd3f94785c537ad0",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/channel_conv.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=64",
+      "-DSTEP=1",
+      "-DPACK=4",
+      "-DROWS=1",
+      "-DREFINE_LAYOUT=1"
+    ],
+    "includes": {
+      "kernels/refine_layout.glsl": "cc12902ca25bccb6059557e146bc520ae4bd441d5fb78296f850f2d8ea1f92a8"
+    }
+  },
+  "row-head-int": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 48,
+    "sgprs": 108,
+    "entry": "\t s1: %452:s[0],  s1: %453:s[1],  s1: %454:s[2],  s1: %455:s[3],  s1: %456:s[4],  s1: %457:s[5],  s1: %458:s[6],  s1: %459:s[7],  v1: %460:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      2,
+      4
+    ],
+    "elf": "4fd83f356dfcaf2b6836d09573388963c370ba127905350efb192156d4003264",
+    "spv": "9dde5346257262dc2a44ca8bfa4e1e11fe0ddbb65ec19b0f8693e4a1843d1d88",
+    "body": "46e0f1ca73e41cbf3974cbecd7741ebaef1b15a6b65cd10c0a641d555299b470",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/refine_output.comp",
+    "defines": [
+      "-DREFINE_LAYOUT=1"
+    ],
+    "includes": {
+      "kernels/refine_layout.glsl": "cc12902ca25bccb6059557e146bc520ae4bd441d5fb78296f850f2d8ea1f92a8"
+    }
+  },
+  "tile-refine-window": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 2048,
+    "vgprs": 48,
+    "sgprs": 108,
+    "entry": "\t s1: %705:s[0],  s1: %706:s[1],  s1: %707:s[2],  s1: %708:s[3],  s1: %709:s[4],  s1: %710:s[5],  s1: %711:s[6],  v1: %712:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      2
+    ],
+    "elf": "324d02508f58c7f67129aa0badd094d0104867e874cbb5f241bd0b9bb6649f75",
+    "spv": "531843d893b23ee628232918d4ffd590be0b6b797564cbf062c6e940a819fee6",
+    "body": "9ec9811bb400748fdb7a27a010d46ca52233d5973143a648722a3bc75a22075f",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/input_window.comp",
+    "defines": [
+      "-DREFINE=1",
+      "-DREFINE_LAYOUT=2"
+    ],
+    "includes": {
+      "kernels/refine_layout.glsl": "cc12902ca25bccb6059557e146bc520ae4bd441d5fb78296f850f2d8ea1f92a8"
+    }
+  },
+  "tile-channel-refine-down": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1730:s[0],  s1: %1731:s[1],  s1: %1732:s[2],  s1: %1733:s[3],  s1: %1734:s[4],  v1: %1735:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "307a88b7ed4f5183bf79fd90be37f7488d250268acdb480741df04f44a860539",
+    "spv": "364cbf7e42595d45b1c061af72f7a9c1e3eb06e12be7810ed816a7d66bce65b3",
+    "body": "3cceb0b7df3cf16c7ba51c9918def993b366c3e3a4363e87f7bbb4658c8ccbf2",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/channel_conv.comp",
+    "defines": [
+      "-DCIN=32",
+      "-DCOUT=64",
+      "-DSTEP=2",
+      "-DPACK=4",
+      "-DROWS=1",
+      "-DREFINE_LAYOUT=2"
+    ],
+    "includes": {
+      "kernels/refine_layout.glsl": "cc12902ca25bccb6059557e146bc520ae4bd441d5fb78296f850f2d8ea1f92a8"
+    }
+  },
+  "tile-channel-refine": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1383:s[0],  s1: %1384:s[1],  s1: %1385:s[2],  s1: %1386:s[3],  s1: %1387:s[4],  v1: %1388:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "dbd5a46ed658f232b31023c967e9e53798d7d6032bd377cecb2cf91428ff5ee9",
+    "spv": "4557b0705a6906cde7ada1b3037dcf6ef2c84495d268a3bf7bf38c01e75b8cb9",
+    "body": "a3671c0ba7c9998b4e96002e81fa05a218c702cff8939ac048abf085db8dbd91",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/channel_conv.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=64",
+      "-DSTEP=1",
+      "-DPACK=4",
+      "-DROWS=1",
+      "-DREFINE_LAYOUT=2"
+    ],
+    "includes": {
+      "kernels/refine_layout.glsl": "cc12902ca25bccb6059557e146bc520ae4bd441d5fb78296f850f2d8ea1f92a8"
+    }
+  },
+  "tile-head-int": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 48,
+    "sgprs": 108,
+    "entry": "\t s1: %426:s[0],  s1: %427:s[1],  s1: %428:s[2],  s1: %429:s[3],  s1: %430:s[4],  s1: %431:s[5],  s1: %432:s[6],  s1: %433:s[7],  v1: %434:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      2,
+      4
+    ],
+    "elf": "fd0934a5bd60fe4262790c2e88835739ffc87f5869e6caa5a0b23d6897fe5c58",
+    "spv": "11ce6b853e6fd6eac49b891db929bb817d58507945f898695c86d71fef67dbcb",
+    "body": "d6cfeae523a79411432dfd03a317d4f9007c52268b39d33a38379797222ff2fe",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/refine_output.comp",
+    "defines": [
+      "-DREFINE_LAYOUT=2"
+    ],
+    "includes": {
+      "kernels/refine_layout.glsl": "cc12902ca25bccb6059557e146bc520ae4bd441d5fb78296f850f2d8ea1f92a8"
+    }
+  },
+  "refine-fused-int": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1736:s[0],  s1: %1737:s[1],  s1: %1738:s[2],  s1: %1739:s[3],  s1: %1740:s[4],  s1: %1741:s[5],  s1: %1742:s[6],  s1: %1743:s[7],  v1: %1744:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      2,
+      4
+    ],
+    "elf": "32fdc2e568a4f7064faf7d15ad8c9c095d340f9816a8ee2cd47c76a20e789021",
+    "spv": "cf3f39bafa33037f28f0f0cf6e909f16342eddd592b2a991f88451515a14b400",
+    "body": "5fd373c08ce9479a69c7b87fe6aa1646018cada978963fe3b8699e36209b8e11",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/channel_conv.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=64",
+      "-DSTEP=1",
+      "-DPACK=4",
+      "-DROWS=1",
+      "-DFUSE_HEAD=1"
+    ]
+  },
+  "row-refine-fused-int": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1746:s[0],  s1: %1747:s[1],  s1: %1748:s[2],  s1: %1749:s[3],  s1: %1750:s[4],  s1: %1751:s[5],  s1: %1752:s[6],  s1: %1753:s[7],  v1: %1754:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      2,
+      4
+    ],
+    "elf": "de662d88c3248a7be52ce2aa778550237cadaf1da3b95620d2397bc7dfb92d7b",
+    "spv": "e494f5fd9db7eb3fca4dc50b6f18b89af20edc72831eb1246770e6454cf785f3",
+    "body": "866ef3fbfe74ee49b7ea8817fd53ba3bfdf6f11282e83752e0ab4ec52b32766d",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/channel_conv.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=64",
+      "-DSTEP=1",
+      "-DPACK=4",
+      "-DROWS=1",
+      "-DFUSE_HEAD=1",
+      "-DREFINE_LAYOUT=1"
+    ],
+    "includes": {
+      "kernels/refine_layout.glsl": "cc12902ca25bccb6059557e146bc520ae4bd441d5fb78296f850f2d8ea1f92a8"
+    }
+  },
+  "refine-fused-half": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1772:s[0],  s1: %1773:s[1],  s1: %1774:s[2],  s1: %1775:s[3],  s1: %1776:s[4],  s1: %1777:s[5],  s1: %1778:s[6],  s1: %1779:s[7],  v1: %1780:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      2,
+      4
+    ],
+    "elf": "702ba6d1c67ff6faecf129b9236634ffce9b314ad2d71ea6e728ea302be13855",
+    "spv": "c0124b0652d6c1e1169f9fcf741215bdf5540264200be40c9d907ebcf06ec8f3",
+    "body": "c81aff5a9159972a24e51511c907f11d75e2e13ade3c9b36fe0c9a0708e7c638",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/channel_conv.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=64",
+      "-DSTEP=1",
+      "-DPACK=4",
+      "-DROWS=1",
+      "-DFUSE_HEAD=1",
+      "-DHALF_HEAD=1"
+    ]
+  },
+  "row-refine-fused-half": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1782:s[0],  s1: %1783:s[1],  s1: %1784:s[2],  s1: %1785:s[3],  s1: %1786:s[4],  s1: %1787:s[5],  s1: %1788:s[6],  s1: %1789:s[7],  v1: %1790:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      2,
+      4
+    ],
+    "elf": "143c2d70e3b475beecb7a6b14abe705871b668012ce8813a7d48c99a411ef14e",
+    "spv": "3fd1d418d27fdc44b4069b95dbc141d3ac3492fbf146fb3c3760e3711a7d94c0",
+    "body": "94d42caa3f94195c7c3172255b8b0f4666d9a7822d894205b0e4ccf20e36dcaa",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/channel_conv.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=64",
+      "-DSTEP=1",
+      "-DPACK=4",
+      "-DROWS=1",
+      "-DFUSE_HEAD=1",
+      "-DHALF_HEAD=1",
+      "-DREFINE_LAYOUT=1"
+    ],
+    "includes": {
+      "kernels/refine_layout.glsl": "cc12902ca25bccb6059557e146bc520ae4bd441d5fb78296f850f2d8ea1f92a8"
+    }
+  },
+  "double-refine-2-planar": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1271:s[0],  s1: %1272:s[1],  s1: %1273:s[2],  s1: %1274:s[3],  s1: %1275:s[4],  v1: %1276:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "7abe0f2b9234b1880fd9b4b25e5b9c8c052b787de2a56c76752da553fb3d5675",
+    "spv": "28aeb31827a11d1592ae3375a90366550899a6d56e1377c0f9d503cdfafb921a",
+    "body": "9273c39a730f15fd5cbabd7624c061602e1ff6634d35ef83a771b46cfabcf553",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/double_refine.comp",
+    "defines": [
+      "-DPACK=2"
+    ]
+  },
+  "double-refine-2-row": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1295:s[0],  s1: %1296:s[1],  s1: %1297:s[2],  s1: %1298:s[3],  s1: %1299:s[4],  v1: %1300:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "d193c7765cbbc7c5f3ad476c0171c6fcf4df740ed3a6f34a93f8f63459b07168",
+    "spv": "e618d4cad5c5aed991e082e7cca636b34dfbfe00736fb4f3e7c1d83e4788fc2f",
+    "body": "1ebef2744a635025c538a392532d1c7c8a8879681d601e7a480579235904f634",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/double_refine.comp",
+    "defines": [
+      "-DPACK=2",
+      "-DREFINE_LAYOUT=1"
+    ],
+    "includes": {
+      "kernels/refine_layout.glsl": "cc12902ca25bccb6059557e146bc520ae4bd441d5fb78296f850f2d8ea1f92a8"
+    }
+  },
+  "double-refine-4-planar": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 120,
+    "sgprs": 108,
+    "entry": "\t s1: %2135:s[0],  s1: %2136:s[1],  s1: %2137:s[2],  s1: %2138:s[3],  s1: %2139:s[4],  v1: %2140:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "734e62e9ac4a52a5b2d3b3d02f155df5bb0d4ac41850c0a184e4a5709f090582",
+    "spv": "ef6531d82f87bcd089a5f28e4da8354f0e1cd5a35056b73134672a1759a2ec80",
+    "body": "494de5ef0881360eacadba854c39a51eb88ec1e33c5a229151c06cbe71c2e8b6",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/double_refine.comp",
+    "defines": [
+      "-DPACK=4"
+    ]
+  },
+  "double-refine-4-row": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 120,
+    "sgprs": 108,
+    "entry": "\t s1: %2163:s[0],  s1: %2164:s[1],  s1: %2165:s[2],  s1: %2166:s[3],  s1: %2167:s[4],  v1: %2168:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "878e65745ad174a1a6b21d39393b00259aebb2f6994173122fb08ae8a737c04b",
+    "spv": "086189a226e97c47bea9e4c114e7e6c5ca108b3a1188aaab8e3a2baf57b532d6",
+    "body": "9446ff3db5c5ece1e5b99d26d17ecbfcb842125499c09fe54527311a5d34f1d5",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/double_refine.comp",
+    "defines": [
+      "-DPACK=4",
+      "-DREFINE_LAYOUT=1"
+    ],
+    "includes": {
+      "kernels/refine_layout.glsl": "cc12902ca25bccb6059557e146bc520ae4bd441d5fb78296f850f2d8ea1f92a8"
+    }
+  },
+  "weights-10": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      64,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 24,
+    "sgprs": 108,
+    "entry": "\t s1: %42:s[0],  s1: %43:s[1],  s1: %44:s[2],  s1: %45:s[3],  s1: %46:s[4],  v1: %47:v[0] = p_startpgm",
+    "sets": [
+      0,
+      2
+    ],
+    "elf": "0f7b577795c72955fdf737abc109bd86521578b5a175c4084b36819cf5b387a9",
+    "spv": "1514ea1b221fe386e810f94755a18a525933494a1747e84e8c7761c76acf93ac",
+    "body": "4f74582002bffa69416c0bb762e845774371d02babc5007f561686fd7beaadba",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/weight_tiles.comp",
+    "defines": [
+      "-DKIND=10"
+    ]
+  },
+  "weights-11": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      64,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 48,
+    "sgprs": 108,
+    "entry": "\t s1: %133:s[0],  s1: %134:s[1],  s1: %135:s[2],  s1: %136:s[3],  s1: %137:s[4],  v1: %138:v[0] = p_startpgm",
+    "sets": [
+      0,
+      2
+    ],
+    "elf": "4a49beed0752ff129c45811bd285766b9852a6b320257d966eb47f0b5cf369fe",
+    "spv": "49217be7faa2155abb420f864d882c98bbd70fbe1e93beb3a22a5bfb376688aa",
+    "body": "17ad4bed8b29f01e12232d0cdc8b7d0a4ab0aa24c57f528b5a408aa9a6682549",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/weight_tiles.comp",
+    "defines": [
+      "-DKIND=11"
+    ]
+  },
+  "weights-12": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      64,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 24,
+    "sgprs": 108,
+    "entry": "\t s1: %31:s[0],  s1: %32:s[1],  s1: %33:s[2],  s1: %34:s[3],  s1: %35:s[4],  s1: %36:s[5],  v1: %37:v[0] = p_startpgm",
+    "sets": [
+      0,
+      2,
+      3
+    ],
+    "elf": "6c08a0e51fd90798f4727d278b878a7dc493d63ea1a90782cf6650d51e3dbfd5",
+    "spv": "4cd32e4d06c9f9b2245a109bc74dc5e6b04b89c282ddc72a940fe869eb6fdd92",
+    "body": "7a80df76fee8eaf3674fc7dcb6d213204146ab292af8a3747386fd1349b993d0",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/weight_tiles.comp",
+    "defines": [
+      "-DKIND=12"
+    ]
+  },
+  "weights-13": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      64,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 24,
+    "sgprs": 108,
+    "entry": "\t s1: %47:s[0],  s1: %48:s[1],  s1: %49:s[2],  s1: %50:s[3],  s1: %51:s[4],  v1: %52:v[0] = p_startpgm",
+    "sets": [
+      0,
+      2
+    ],
+    "elf": "d32e58e58912d11420a4ef1a17a254568d276fdda0921c3a2341eb09e153139b",
+    "spv": "b8680cb5ca4af9337db9803876f5eebf711351b70d57f7c8ef35044a7c753c3e",
+    "body": "8c53ece3cb013cf87af2656881236ce3f9a574e23a897216ab93135c819608a3",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/weight_tiles.comp",
+    "defines": [
+      "-DKIND=13"
+    ]
+  },
+  "weights-14": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      64,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 24,
+    "sgprs": 108,
+    "entry": "\t s1: %21:s[0],  s1: %22:s[1],  s1: %23:s[2],  s1: %24:s[3],  s1: %25:s[4],  v1: %26:v[0] = p_startpgm",
+    "sets": [
+      0,
+      2
+    ],
+    "elf": "656b3cd36b77312299d008177c14fa87edf36ef489c00bca47d76437ee1be69b",
+    "spv": "acec475c70690f72fe5618f462bc8779f9efb7ce1ff4949a35a9d6183542f1fe",
+    "body": "e366d085932e1b2ac0aba4c395ca4c7a7633e67ece4bede09a0d2b4630a7f476",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/weight_tiles.comp",
+    "defines": [
+      "-DKIND=14"
+    ]
+  },
+  "weights-15": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      64,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 24,
+    "sgprs": 108,
+    "entry": "\t s1: %68:s[0],  s1: %69:s[1],  s1: %70:s[2],  s1: %71:s[3],  s1: %72:s[4],  v1: %73:v[0] = p_startpgm",
+    "sets": [
+      0,
+      2
+    ],
+    "elf": "5e69f26098090555dc418d4dd4e6bf4b5eb524663072a763d307b81da53aead9",
+    "spv": "8b328613786e68e486e715c3124190f66340b6eb9aa3903beb532d77b014ca4e",
+    "body": "ee468130422aa6cde40ac879d50330bb5db40b6ef27b5cf35bcc34b1886e5a93",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/weight_tiles.comp",
+    "defines": [
+      "-DKIND=15"
+    ]
+  },
+  "weights-16": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      64,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 48,
+    "sgprs": 108,
+    "entry": "\t s1: %108:s[0],  s1: %109:s[1],  s1: %110:s[2],  s1: %111:s[3],  s1: %112:s[4],  v1: %113:v[0] = p_startpgm",
+    "sets": [
+      0,
+      2
+    ],
+    "elf": "6e70df2ef30e11a2fafcbb766acef7efab28941e10e13662643233911bf07f1a",
+    "spv": "aed9ea3f859c5bbf07510f23b4b595dd34ebbde17c444b5f38253f0758bdd265",
+    "body": "2bf8bd550bd48aed57da06dcee7252e33736accd6cf0ad949068942bf0629e36",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/weight_tiles.comp",
+    "defines": [
+      "-DKIND=16"
+    ]
+  },
+  "weights-17": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      64,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 24,
+    "sgprs": 108,
+    "entry": "\t s1: %29:s[0],  s1: %30:s[1],  s1: %31:s[2],  s1: %32:s[3],  s1: %33:s[4],  s1: %34:s[5],  v1: %35:v[0] = p_startpgm",
+    "sets": [
+      0,
+      2,
+      3
+    ],
+    "elf": "347b5cc3c4c6ffda865dba0a1fb9330c956fd44e27d9e397433473a796bc7376",
+    "spv": "69e69b98ce6a50f0edd6ed8f9d9c620457ae77dafcdb3a63be5448db41fbd992",
+    "body": "9afb0feca6fed09d9b9e5b1b3a5cbd39f2debec36a77ea4d65bb007c473f1599",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/weight_tiles.comp",
+    "defines": [
+      "-DKIND=17"
+    ]
+  },
+  "refine-columns-planar": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %2084:s[0],  s1: %2085:s[1],  s1: %2086:s[2],  s1: %2087:s[3],  s1: %2088:s[4],  v1: %2089:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "20037749e2ea7dcb4b02cca268b652623c395c1db76e61776be5d8fbe703ce16",
+    "spv": "362fd0b3411bd0adc1ae0da97d7d851fbf9e503f39c6f86152cacd043eb49099",
+    "body": "1ea68f19d38b8eaf5ca686e935b81c89a7c1c47e04a2ad615247048e0b5f933c",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/channel_conv.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=64",
+      "-DSTEP=1",
+      "-DPACK=4",
+      "-DROWS=1",
+      "-DCOLUMN_LOAD=1"
+    ]
+  },
+  "refine-columns-row": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1666:s[0],  s1: %1667:s[1],  s1: %1668:s[2],  s1: %1669:s[3],  s1: %1670:s[4],  v1: %1671:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "b894306810edd863a06cdea5fcb991618742224a3abb4467bd46429bc2a7e0a1",
+    "spv": "f56a7de1e51f3c85afe5649ac68f5a3d6f6c7d8d8cef6a2882e7552bfe177954",
+    "body": "28c4b0472d6d82c92c43865b204956db0dbecbaf4bfd3880c67502796200ca91",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/double_refine.comp",
+    "defines": [
+      "-DPACK=2",
+      "-DREFINE_LAYOUT=1",
+      "-DCOLUMN_LOAD=1"
+    ],
+    "includes": {
+      "kernels/refine_layout.glsl": "cc12902ca25bccb6059557e146bc520ae4bd441d5fb78296f850f2d8ea1f92a8"
+    }
+  },
+  "refine-bytes-planar": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 72,
+    "sgprs": 108,
+    "entry": "\t s1: %1219:s[0],  s1: %1220:s[1],  s1: %1221:s[2],  s1: %1222:s[3],  s1: %1223:s[4],  v1: %1224:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "d06269daf2a722202f6a5c15a4537638b53e7588f53646b017b34ed0a5e60730",
+    "spv": "aae29e7d9d681fae4d5738c5005a432da434844025419b36887bf72ba0603b64",
+    "body": "0c77df50a1175c655a812775cb172537b0bcc650c1f0f0b1e3bbce0f1d513a54",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/channel_conv.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=64",
+      "-DSTEP=1",
+      "-DPACK=4",
+      "-DROWS=1",
+      "-DUNPACK_BYTES=1"
+    ]
+  },
+  "refine-bytes-row": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1137:s[0],  s1: %1138:s[1],  s1: %1139:s[2],  s1: %1140:s[3],  s1: %1141:s[4],  v1: %1142:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "f0e665054ee21cb93d2041fec62b2a0e7be3e31fba28b19e0c7c20ce050734b6",
+    "spv": "a4ce9970d55aea0d095f0b04be18d3a1e10a2e25386f981bda7ad4fefa7a6a82",
+    "body": "87a46b0566262e0a4f760b140af829affc932a898e43b68694e0046e34776e47",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/double_refine.comp",
+    "defines": [
+      "-DPACK=2",
+      "-DREFINE_LAYOUT=1",
+      "-DUNPACK_BYTES=1"
+    ],
+    "includes": {
+      "kernels/refine_layout.glsl": "cc12902ca25bccb6059557e146bc520ae4bd441d5fb78296f850f2d8ea1f92a8"
+    }
+  },
+  "column-window-0": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %817:s[0],  s1: %818:s[1],  s1: %819:s[2],  s1: %820:s[3],  s1: %821:s[4],  s1: %822:s[5],  v1: %823:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1
+    ],
+    "elf": "d3d61798d90a08734096193640ab791bf23f323d80ded1887a9a778de2cd9d14",
+    "spv": "ce240c0f66e504ef129611968e9421c3e7d9531017df0a9eccd31ddb1883fd94",
+    "body": "b0535690a7c2d93e3b4ccb02d1d56bb9120beaab87ce7371a18d4440684d355d",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_stripe.comp",
+    "defines": [
+      "-DCIN=16",
+      "-DCOUT=16",
+      "-DIMAGE=1",
+      "-DCOLUMN_LOAD=1"
+    ]
+  },
+  "column-window-1": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 4096,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %397:s[0],  s1: %398:s[1],  s1: %399:s[2],  s1: %400:s[3],  s1: %401:s[4],  v1: %402:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "3e9ee3071f9afbbeeae60449ac53a01f6925d41dd206edd83097c4bb30ba72d0",
+    "spv": "b460593dec765859cba8295f8f376253602b1ff0928f222a83265055ea2a069d",
+    "body": "4b3946f39df2ffbf441b585d8ce4b2b6d45f044483260c033e340cee3c557aab",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_stripe.comp",
+    "defines": [
+      "-DCIN=16",
+      "-DCOUT=32",
+      "-DCOLUMN_LOAD=1"
+    ]
+  },
+  "column-window-2": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 7168,
+    "vgprs": 144,
+    "sgprs": 108,
+    "entry": "\t s1: %866:s[0],  s1: %867:s[1],  s1: %868:s[2],  s1: %869:s[3],  s1: %870:s[4],  v1: %871:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "6ff65689a870d5a0b7008fb7acdf4b41fb6e3731b8e41b34f51a1380bad817c0",
+    "spv": "2a52c06a137304f2602c0af7fe389c499730ce9de290ec49bed9826f80cd286d",
+    "body": "93ed8f723fd098a49c26c7c8252d4849d6d2ec173b713e40cce30eea3024fb84",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_pairs.comp",
+    "defines": [
+      "-DCIN=32",
+      "-DCOUT=64",
+      "-DCOLUMN_LOAD=1"
+    ]
+  },
+  "column-window-3": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 9216,
+    "vgprs": 144,
+    "sgprs": 108,
+    "entry": "\t s1: %1297:s[0],  s1: %1298:s[1],  s1: %1299:s[2],  s1: %1300:s[3],  s1: %1301:s[4],  v1: %1302:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "85803a727bde0a95489f1d3b36eeccbb36556ef7c2b3f13145f23a17b09c3773",
+    "spv": "224aeca4e0e787e97d8c5bd867e4e9af637387daf40920f89787fe6821e575ec",
+    "body": "c3ea730f725602a7c06b3b22dc1354b06b516d874640d866862f7ac89c12f783",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_pairs.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=128",
+      "-DCOLUMN_LOAD=1"
+    ]
+  },
+  "column-window-5": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 7168,
+    "vgprs": 144,
+    "sgprs": 108,
+    "entry": "\t s1: %2729:s[0],  s1: %2730:s[1],  s1: %2731:s[2],  s1: %2732:s[3],  s1: %2733:s[4],  v1: %2734:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "253d1c19b0f285065e3838cca6fe2cdd6146db7af3837b61901d349e6fb8586f",
+    "spv": "467d6ad43ddf204ac2ae90937797b44a9316cdac780ef69267140d9c3a1642b5",
+    "body": "54cbdf17b05c666c607a22011cf99b1cef6c21b4b01db71867c8a87b87ce710c",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=64",
+      "-DCOLUMN_LOAD=1"
+    ]
+  },
+  "column-window-7": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 120,
+    "sgprs": 108,
+    "entry": "\t s1: %2510:s[0],  s1: %2511:s[1],  s1: %2512:s[2],  s1: %2513:s[3],  s1: %2514:s[4],  v1: %2515:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "7bd7125ceb7ff2469e29c235c884a4d228dd4c86fd3704b5988627636e5439d1",
+    "spv": "9fb3747edc4ada9df8f1e1e86fbe4185231d1ebabf6dde2c0c1571e546345e59",
+    "body": "e709e911794a8b9c80062709b3f34920615a8cf020c44c0fdc9a83f19038932d",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=32",
+      "-DCOLUMN_LOAD=1"
+    ]
+  },
+  "column-window-9": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %2375:s[0],  s1: %2376:s[1],  s1: %2377:s[2],  s1: %2378:s[3],  s1: %2379:s[4],  v1: %2380:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "ade8f97af082f859a7b57d4ed28324d4d360d2b4c14b29bd2d1eec4864c0912c",
+    "spv": "a3069b8c76f1b1f9538e63cc0206ee805f76c68d31f621aa00e0a26775b0fad4",
+    "body": "245e3d390d20b644be9f34a8eca9dcec8c333ab6a1ba80913c03ec5a55ab7f4d",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=16",
+      "-DCOLUMN_LOAD=1"
+    ]
+  },
+  "pool-parity-0": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %845:s[0],  s1: %846:s[1],  s1: %847:s[2],  s1: %848:s[3],  s1: %849:s[4],  s1: %850:s[5],  v1: %851:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1
+    ],
+    "elf": "5165633090b06bb5ad89f32029215379917ae12272a6a644aa09f0d857eac686",
+    "spv": "86af09b7cf0cb1cb1e6e27db7d562faddb8b677ce767f65fea4923d65fed14d7",
+    "body": "5b87faf9bf2148a9d99fa96592569eb6a69276e2fa955417887f669035189c2d",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_stripe.comp",
+    "defines": [
+      "-DCIN=16",
+      "-DCOUT=16",
+      "-DIMAGE=1",
+      "-DCOLUMN_LOAD=1",
+      "-DPARITY_LDS=1"
+    ]
+  },
+  "pool-parity-1": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 4096,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %418:s[0],  s1: %419:s[1],  s1: %420:s[2],  s1: %421:s[3],  s1: %422:s[4],  v1: %423:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "e6d50342af8a64ae3d59c6a03f8d465a56e4adfc61bb2403a2e44e441bd3e609",
+    "spv": "fe1ddf2d235fe06f68ee162136a93ccfaca1205a97ba581ce340639fcd1ba6a8",
+    "body": "175060a16ce30863334d9eab36c204270b4893f9ce9d1589ab86e6e1497edbdd",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_stripe.comp",
+    "defines": [
+      "-DCIN=16",
+      "-DCOUT=32",
+      "-DCOLUMN_LOAD=1",
+      "-DPARITY_LDS=1"
+    ]
+  },
+  "pool-direct-1": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %386:s[0],  s1: %387:s[1],  s1: %388:s[2],  s1: %389:s[3],  s1: %390:s[4],  v1: %391:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "8a2a66fe1c133cb42e45177d6d95f3763edc6fe0bd13418f6a2aec0e55151571",
+    "spv": "fcdefdfce22411378ed164b2398d96152f455bcb92baf28569dd477c718e5f35",
+    "body": "a1dd26e2dbf108a0bc11825de007ddbb128e20fea6131e82994b09d8fee8463c",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_stripe.comp",
+    "defines": [
+      "-DCIN=16",
+      "-DCOUT=32",
+      "-DCOLUMN_LOAD=1",
+      "-DDIRECT_BUFFER=1"
+    ]
+  },
+  "pool-parity-2": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 7168,
+    "vgprs": 144,
+    "sgprs": 108,
+    "entry": "\t s1: %901:s[0],  s1: %902:s[1],  s1: %903:s[2],  s1: %904:s[3],  s1: %905:s[4],  v1: %906:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "a099ace78358416b6c6de994053e39b4e0fd9a680c0d341826864ba3f8fa14c1",
+    "spv": "933ed322f6092bfea7e3dad9fb9f3939e33f56237efc2a5a676283a72780f66c",
+    "body": "715bfbd34f593f428f25a05f2b91edab33bda0acb1ff04dd22bfd70b5c7ab736",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_pairs.comp",
+    "defines": [
+      "-DCIN=32",
+      "-DCOUT=64",
+      "-DCOLUMN_LOAD=1",
+      "-DPARITY_LDS=1"
+    ]
+  },
+  "pool-direct-2": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 120,
+    "sgprs": 108,
+    "entry": "\t s1: %896:s[0],  s1: %897:s[1],  s1: %898:s[2],  s1: %899:s[3],  s1: %900:s[4],  v1: %901:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "a3f5c0b1955bd598e11cd0ed7b7af51cb77a2dba3ad4261dfb099c02a645af34",
+    "spv": "2cdc20ae1d3591fdfbbcbc494167bf00201d5afb16d9d55e6fb4330063a81c1a",
+    "body": "7c7bb0d34e1d5974fe8c40c941407457a7de492b3e9e676505bb1530a4139ad1",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_pairs.comp",
+    "defines": [
+      "-DCIN=32",
+      "-DCOUT=64",
+      "-DCOLUMN_LOAD=1",
+      "-DDIRECT_BUFFER=1"
+    ]
+  },
+  "pool-parity-3": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 9216,
+    "vgprs": 144,
+    "sgprs": 108,
+    "entry": "\t s1: %1339:s[0],  s1: %1340:s[1],  s1: %1341:s[2],  s1: %1342:s[3],  s1: %1343:s[4],  v1: %1344:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "a2ca4f347306c8c53c8d5fe9db5fc5418e8750810f01e46928e4038753abff7b",
+    "spv": "14ac37ee87771794258919c69e06cc0a5464e373b860aa485941d8513de142db",
+    "body": "68f633a450eb83bb039b1f6b9e52a4c428f3551cdf60fa64198f2491a708d86e",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_pairs.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=128",
+      "-DCOLUMN_LOAD=1",
+      "-DPARITY_LDS=1"
+    ]
+  },
+  "pool-direct-3": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 120,
+    "sgprs": 108,
+    "entry": "\t s1: %1513:s[0],  s1: %1514:s[1],  s1: %1515:s[2],  s1: %1516:s[3],  s1: %1517:s[4],  v1: %1518:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "4e02255a46b6d828c63554e326c39c43feeceff0bd9b63c74fc91c45752a9bee",
+    "spv": "c134320147b71b9d42cdacecd6de597dc21c96bf3dadfd6db10db4a77eae65c3",
+    "body": "4631a11618f11e9f15368f3e11d9cec9fb0a1eeb8659f66a546cd89a722adab2",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/pool_pairs.comp",
+    "defines": [
+      "-DCIN=64",
+      "-DCOUT=128",
+      "-DCOLUMN_LOAD=1",
+      "-DDIRECT_BUFFER=1"
+    ]
+  },
+  "decoder-shift-5": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 7168,
+    "vgprs": 144,
+    "sgprs": 108,
+    "entry": "\t s1: %2409:s[0],  s1: %2410:s[1],  s1: %2411:s[2],  s1: %2412:s[3],  s1: %2413:s[4],  v1: %2414:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "3aff9eb4283e26c30b2291e3e9e4a65a1ade5fde68e38dc5b4f96e3d7666ded7",
+    "spv": "e3dec488a6edf55411711d94cfac3411d329f51d7c2838be1756a49fcc45ed9b",
+    "body": "9fad311bff8b4d6ae0d4c680a2d62dbcaa7c7f136c2cdcc3a05d7166fa2d43de",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=64",
+      "-DCOLUMN_LOAD=1",
+      "-DBLEND_SHIFT=1"
+    ]
+  },
+  "decoder-shift-7": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 120,
+    "sgprs": 108,
+    "entry": "\t s1: %2384:s[0],  s1: %2385:s[1],  s1: %2386:s[2],  s1: %2387:s[3],  s1: %2388:s[4],  v1: %2389:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "a9ae3c93109c42d8d390ed0cf63c26587b5a21d838c3a9d7dca8fb669833f737",
+    "spv": "1e68ffeea0a85e8559cab4f95b753ff4e09da4ee9efb7430f276a6317b7de54c",
+    "body": "61aca262ff30bf57bf5bce396faa452aa6b58032addc270b96d2097038f3fd28",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=32",
+      "-DCOLUMN_LOAD=1",
+      "-DBLEND_SHIFT=1"
+    ]
+  },
+  "decoder-shift-9": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %2249:s[0],  s1: %2250:s[1],  s1: %2251:s[2],  s1: %2252:s[3],  s1: %2253:s[4],  v1: %2254:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "404745ef50fd9ebd711185fa51ba311372cd5a249e0abcbb6c02bf4687e55297",
+    "spv": "5cf3643d90387d4ce9dcb3979d1e222ec7cfa466af850db56fcaa7c234f4f262",
+    "body": "7a1815f9ea4dbd7d352ac24629bcd7c7e3ab6b023840d07874b480c58ef315a6",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=16",
+      "-DCOLUMN_LOAD=1",
+      "-DBLEND_SHIFT=1"
+    ]
+  },
+  "tail-shift": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 13312,
+    "vgprs": 192,
+    "sgprs": 108,
+    "entry": "\t s1: %1703:s[0],  s1: %1704:s[1],  s1: %1705:s[2],  s1: %1706:s[3],  s1: %1707:s[4],  s1: %1708:s[5],  s1: %1709:s[6],  v1: %1710:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "e20ca6a9118a901de66f7ec172e2190dbe93fbcb64f27dabb11512952817233e",
+    "spv": "03b1355b28d7f225f471cf51fed148432d70aa42709e78b0bb1d58f627c46e54",
+    "body": "755c096657e53ab9bf33f14f01035d2f252bafd8a02c995bc586f791fd8b82bd",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_low_tile.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32",
+      "-DCOLUMN_LOAD=1",
+      "-DBLEND_SHIFT=1"
+    ]
+  },
+  "decoder-padded-5": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 7168,
+    "vgprs": 144,
+    "sgprs": 108,
+    "entry": "\t s1: %2131:s[0],  s1: %2132:s[1],  s1: %2133:s[2],  s1: %2134:s[3],  s1: %2135:s[4],  v1: %2136:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "dfc7fb03b046444f0b308d97211809424a3de63a4e96f3f20504eb4c3c5b2498",
+    "spv": "fdedae0d7a18b08514a11bbbf59e6acab106e145aa5fa90987ab9f426b98631d",
+    "body": "fcd9e9bd35e4fa5cce86d57f41bdb5121d669cfd2f26ea180ee6250233e56c49",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=64",
+      "-DCOLUMN_LOAD=1",
+      "-DBLEND_SHIFT=1",
+      "-DPADDED_READS=1"
+    ]
+  },
+  "decoder-padded-7": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 120,
+    "sgprs": 108,
+    "entry": "\t s1: %2106:s[0],  s1: %2107:s[1],  s1: %2108:s[2],  s1: %2109:s[3],  s1: %2110:s[4],  v1: %2111:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "bc3a58033d3bfb2714c9306df67b92cd151dcab7b274b8d7e593316c71c4338e",
+    "spv": "a744f9a35aa355dcc59ea80781255896c61e1c8a716623874bced5b225282bb6",
+    "body": "f5bb7705d26258643ced3301d90c85c0aa0fbd1df14f394917fa990bff765674",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=32",
+      "-DCOLUMN_LOAD=1",
+      "-DBLEND_SHIFT=1",
+      "-DPADDED_READS=1"
+    ]
+  },
+  "decoder-padded-9": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 6144,
+    "vgprs": 96,
+    "sgprs": 108,
+    "entry": "\t s1: %1971:s[0],  s1: %1972:s[1],  s1: %1973:s[2],  s1: %1974:s[3],  s1: %1975:s[4],  v1: %1976:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "4eefbebe4355c62454bc18c1d9f625be932c12e718ac2e1b2ba07d51312fba1a",
+    "spv": "43056fd6a8129455248f99b1ecbb82f416a7d0e72f0da0c8cf9b6dbf8c57b976",
+    "body": "f82747509c591588f1902aee6569ee560668dbff9c3c6462696d96fad625366e",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/decoder_cells.comp",
+    "defines": [
+      "-DCHANNELS=16",
+      "-DCOLUMN_LOAD=1",
+      "-DBLEND_SHIFT=1",
+      "-DPADDED_READS=1"
+    ]
+  },
+  "tail-padded": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 13312,
+    "vgprs": 192,
+    "sgprs": 108,
+    "entry": "\t s1: %1637:s[0],  s1: %1638:s[1],  s1: %1639:s[2],  s1: %1640:s[3],  s1: %1641:s[4],  s1: %1642:s[5],  s1: %1643:s[6],  v1: %1644:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "41a3e35155b308102dd4b6c953040c7b675461bbf4a57326782cef98eeb6c0c2",
+    "spv": "b59f4552ce2b021e5b0b22c5965655093724becd3aef30f10d56d85f64eadff7",
+    "body": "04082c6408ffc51031f3dcee078d486cf82761806d76c621b88f78a52768324a",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_low_tile.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32",
+      "-DCOLUMN_LOAD=1",
+      "-DBLEND_SHIFT=1",
+      "-DPADDED_READS=1"
+    ]
+  },
+  "coarse-scatter": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 16384,
+    "vgprs": 192,
+    "sgprs": 108,
+    "entry": "\t s1: %1672:s[0],  s1: %1673:s[1],  s1: %1674:s[2],  s1: %1675:s[3],  s1: %1676:s[4],  v1: %1677:v[0] = p_startpgm",
+    "sets": [
+      0
+    ],
+    "elf": "f1bde94dbbd827afe9cf148005c5abf4855d5915bb0d5d60958c45fbd438b8a4",
+    "spv": "2ebedf80cbc385c2cd46ec3d13d5a8b447d54540e42179d473941e1fe2987420",
+    "body": "4f968caca2b9194eb828d543cb583c3fa02492c2e33d38c43ea3d4be6515601f",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/flow_patch.comp",
+    "defines": [
+      "-DCOLUMN_PATCH=1",
+      "-DSCATTER_INPUT=1"
+    ]
+  },
+  "tail-interior": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 13312,
+    "vgprs": 192,
+    "sgprs": 108,
+    "entry": "\t s1: %2206:s[0],  s1: %2207:s[1],  s1: %2208:s[2],  s1: %2209:s[3],  s1: %2210:s[4],  s1: %2211:s[5],  s1: %2212:s[6],  v1: %2213:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "1dc4522400b1c6e2d1390cf8495da9fa9ec6de56a8b11918b274fab355bdec73",
+    "spv": "f34354dbe1c3cd0cfed9aee5ecc31584d5e62ef5b6614420a563eccc94bf4519",
+    "body": "aaa68cd822a5f30cbf192f1747ee928ba35211d32f12d2bd8b4b721085838ed9",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_low_tile.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32",
+      "-DCOLUMN_LOAD=1",
+      "-DBLEND_SHIFT=1",
+      "-DPADDED_READS=1",
+      "-DINTERIOR_TILES=1"
+    ]
+  },
+  "tail-reuse-rows": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 13312,
+    "vgprs": 192,
+    "sgprs": 108,
+    "entry": "\t s1: %1630:s[0],  s1: %1631:s[1],  s1: %1632:s[2],  s1: %1633:s[3],  s1: %1634:s[4],  s1: %1635:s[5],  s1: %1636:s[6],  v1: %1637:v[0] = p_startpgm",
+    "sets": [
+      0,
+      1,
+      4
+    ],
+    "elf": "ac4707e87116ddac5f97ddc4997d948172a7feadcbb6c79240d2ac9a900ecc57",
+    "spv": "59633ab7357ce9b40ff19fb911c0d83a0b13464db85fe8a01de58812976eea85",
+    "body": "1cdc5dc812677d04c0a4bb6ae041e21e13725c2aaa6305a1e0d78216c3dbe87f",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/tail_low_tile.comp",
+    "defines": [
+      "-DCACHE_COLUMNS=32",
+      "-DCOLUMN_LOAD=1",
+      "-DBLEND_SHIFT=1",
+      "-DPADDED_READS=1",
+      "-DREUSE_INPUT_ROWS=1"
+    ]
+  },
+  "clear-splat-view": {
+    "target": "gfx1201",
+    "mesa": "26.3.1",
+    "wave": 32,
+    "threads": [
+      128,
+      1,
+      1
+    ],
+    "lds": 0,
+    "vgprs": 24,
+    "sgprs": 108,
+    "entry": "\t s1: %24:s[0],  s1: %25:s[1],  s1: %26:s[2],  v1: %27:v[0] = p_startpgm",
+    "sets": [
+      4
+    ],
+    "elf": "bcc584510473168ec4f14a8405bd148bcba3ecb71e76deab4d275ba9bae50bbc",
+    "spv": "fade1dd2790831a122ef9bfcf03cc12ee0f838e73258d1048163bb98c8fec034",
+    "body": "00f670f7f7ec7b3fec045f63f2ccaa2e83d51b275b8da6d97e22f4a1996c6480",
+    "compiler": "6b5ea9959b5202f83a250839da4d565de2e194fd43f7033c2d1e86a8ac60bb35",
+    "source": "kernels/clear_splat_view.comp",
+    "defines": []
+  }
+}

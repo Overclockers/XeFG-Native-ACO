@@ -9,7 +9,7 @@
 // Runs the two hottest layers of XeFG's default network on int8 wave matrices on native D3D12: XeFG's shaders for
 // them are replaced by the dll's own when libxess_fg creates them, same output bits. Two ways to reach the matrix units:
 // - AMD's driver extension (shader intrinsics), where it reports int8 16x16x16 wave matrices and a one-time
-//   multiply-accumulate on the game's device gives the register layout the kernels assume (RDNA4). DLSSG_TO_XEFG_WMMA_SELFTEST=0
+//   multiply-accumulate on the game's device gives the register layout the kernels assume (RDNA3 or RDNA4). DLSSG_TO_XEFG_WMMA_SELFTEST=0
 //   skips that test and trusts the reported properties
 // - Shader Model 6.10 LinAlg, where the D3D12 runtime (Agility SDK 1.621+) and driver have int8 wave32 matrices in a
 //   shape the kernels are written for (LinAlgShape), any vendor. XeFG's own shaders are only replaced with 16x16x16
@@ -18,6 +18,7 @@
 // (Shader Model 6.6), see Support::dots
 namespace WaveMatrix
 {
+	bool DisabledByEnvironment();
 	enum class Path : int32_t
 	{
 		None, // XeFG's own shaders
@@ -78,7 +79,10 @@ namespace WaveMatrix
 
 	// What device can, checked once per process. The first time it can do either, enables AMD's shader intrinsics on
 	// it where those work and hooks its root signature and compute pipeline creation
-	Support Prepare(ID3D12Device* device);
+	Support Prepare(ID3D12Device* device, bool verifiedRdna4);
+	// A manual layout selection doesn't certify a new driver.
+	bool TestedAcoLayout(ID3D12Device* device, AmdLayout expected);
+	void EnableAcoHooks(ID3D12Device* device);
 
 	// The register layout the AMD intrinsics were found to have (None: not usable), after Prepare
 	AmdLayout Layout();

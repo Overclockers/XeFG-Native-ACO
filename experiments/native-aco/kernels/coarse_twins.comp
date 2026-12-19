@@ -1,0 +1,85 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_control_flow_attributes : require
+
+// A wave covers two adjacent 4x4 patches in one output channel block.
+// Both accumulators use the same coeffs fragment. Four waves share the
+// entire input footprint, including the common border between patches.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Shape {
+    uint width, height, pitch, rows, positiveScale, shifts, limit;
+};
+layout(set=0,binding=0,std430) readonly buffer Weights { uint weights[]; };
+layout(set=0,binding=1,std430) readonly buffer Parameters { ivec2 affine[]; };
+layout(set=0,binding=2,std430) writeonly buffer Output { uvec2 result[]; };
+layout(set=0,binding=3,std430) readonly buffer Source { uvec4 pixels[]; };
+
+#define Filter coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define InputTile coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define Sum coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+
+#ifdef VERTICAL
+const uvec2 tile=uvec2(4,8), second=uvec2(0,4);
+#else
+const uvec2 tile=uvec2(8,4), second=uvec2(4,0);
+#endif
+const uvec2 extent=tile+2u;
+const uint footprint=extent.x*extent.y, blocks=14;
+shared uvec2 samples[2][blocks*footprint];
+
+int scaled(int value,int factor,uint shift) {
+    return int(uint(value)*uint(factor)+(1u<<((shift-1u)&31u)))>>shift;
+}
+
+void main() {
+    uvec2 origin=gl_WorkGroupID.xy*tile;
+    for(uint i=gl_LocalInvocationIndex;i<blocks*footprint;i+=128) {
+        uint block=i/footprint, local=i%footprint;
+        uvec2 xy=origin+uvec2(local%extent.x,local/extent.x);
+        uvec4 pixel=uvec4(0);
+        if(xy.x<=width+1 && xy.y<=height+1)
+            pixel=pixels[(block*rows+xy.y)*pitch+xy.x];
+        samples[0][i]=pixel.xy;
+        samples[1][i]=pixel.zw;
+    }
+    barrier();
+    uint outputBlock=4*gl_WorkGroupID.z+gl_SubgroupID;
+    if(outputBlock>=blocks) return;
+    uint lane=gl_SubgroupInvocationID, upper=lane/16;
+    uvec2 cell=uvec2(lane%4,(lane%16)/4);
+    Sum totals[2];
+    totals[0]=Sum(0);
+    totals[1]=Sum(0);
+    for(uint tap=0;tap<9;tap++) {
+        uint at=(cell.y+tap/3)*extent.x+cell.x+tap%3;
+        [[unroll]] for(uint b=0;b<blocks;b++) {
+            Filter coeffs;
+            coopMatLoad(coeffs,weights,((outputBlock*9+tap)*blocks+b)*64,4,gl_CooperativeMatrixLayoutRowMajor);
+            [[unroll]] for(uint part=0;part<2;part++) {
+                uvec2 bytes=samples[upper][b*footprint+at+part*(second.x+second.y*extent.x)];
+                InputTile v;
+                [[unroll]] for(uint k=0;k<8;k++) v[k]=int8_t(bytes[k/4]>>(8*(k%4)));
+                totals[part]=coopMatMulAdd(coeffs,v,totals[part]);
+            }
+        }
+    }
+    uvec2 packed[2];
+    packed[0]=uvec2(0);
+    packed[1]=uvec2(0);
+    [[unroll]] for(uint k=0;k<8;k++) {
+        ivec2 param=affine[outputBlock*16+8*upper+k];
+        [[unroll]] for(uint part=0;part<2;part++) {
+            int v=clamp(totals[part][k]+param.x,-int(limit),int(limit)-1);
+            int q=scaled(max(v,0),int(positiveScale),shifts&31)+scaled(min(v,0),param.y,(shifts>>8)&31);
+            packed[part][k/4]|=(uint(clamp(q,-128,127))&255)<<(8*(k%4));
+        }
+    }
+    [[unroll]] for(uint part=0;part<2;part++) {
+        uvec2 xy=origin+cell+part*second;
+        if(xy.x<width && xy.y<height)
+            result[2*((outputBlock*rows+xy.y+1)*pitch+xy.x+1)+upper]=packed[part];
+    }
+}

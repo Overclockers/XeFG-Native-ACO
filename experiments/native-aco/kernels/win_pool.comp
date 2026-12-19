@@ -1,0 +1,90 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+
+// F(2x2,3x3) computes all four pre-pool convolution outputs. Each K=16
+// matrix product is an exact binary32 integer (16*512*1152 < 2^24).
+// Restore both axes in int32 before the division by four and max-pooling.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Shape { uint width,height,pitch,rows,srcWidth,srcHeight,srcPitch,srcRows; };
+layout(set=0,binding=0,std430) readonly buffer Weights { uint filters[]; };
+layout(set=0,binding=1,std430) readonly buffer Params { float affine[]; };
+layout(set=0,binding=2,std430) writeonly buffer Result { uvec2 outputData[]; };
+#ifdef IMAGE
+layout(set=1,binding=0) uniform utexture2D source;
+#else
+layout(set=0,binding=3,std430) readonly buffer Source { uvec4 inputData[]; };
+#endif
+#define A coopmat<float16_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define B coopmat<float16_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define C coopmat<float32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+const uint blocks=COUT/16,tileRows=4/blocks,span=34,plane=(tileRows*2+2)*span;
+shared uvec2 windowData[2][plane];
+i16vec4 combine(i16vec4 a,i16vec4 b,uint component) {
+    return component==1 ? a+b : a-b;
+}
+void main() {
+    uvec2 base=gl_WorkGroupID.xy*uvec2(16,tileRows);
+    for(uint n=gl_LocalInvocationIndex;n<plane;n+=128) {
+        uvec2 p=base*2+uvec2(n%span,n/span);
+        uvec4 v=uvec4(0);
+#ifdef IMAGE
+        ivec2 coord=ivec2(p)-1;
+        if(all(greaterThanEqual(coord,ivec2(0))) && all(lessThan(coord,textureSize(source,0))))
+            v=texelFetch(source,coord,0);
+        v+=0x80808080u;
+#else
+        if(p.x<=srcWidth+1 && p.y<=srcHeight+1) v=inputData[p.y*srcPitch+p.x];
+#endif
+        windowData[0][n]=v.xy;windowData[1][n]=v.zw;
+    }
+    barrier();
+    uint wave=gl_SubgroupID,lane=gl_SubgroupInvocationID,halfWave=lane/16;
+    uint block=wave%blocks,x=lane%16,y=wave/blocks,at=2*(y*span+x);
+    int outValues[4][8];
+    [[unroll]] for(uint j=0;j<4;j++) [[unroll]] for(uint k=0;k<8;k++) outValues[j][k]=0;
+    const uint i0[4]=uint[4](0,1,2,1),i1[4]=uint[4](2,2,1,3);
+    [[unroll]] for(uint dy=0;dy<4;dy++) {
+        i16vec4 vertical[4][2];
+        [[unroll]] for(uint nx=0;nx<4;nx++) {
+            uvec2 a=windowData[halfWave][at+i0[dy]*span+nx],b=windowData[halfWave][at+i1[dy]*span+nx];
+            [[unroll]] for(uint k=0;k<2;k++) vertical[nx][k]=combine(i16vec4(unpack8(int(a[k]))),i16vec4(unpack8(int(b[k]))),dy);
+        }
+        int left[8],right[8];
+        [[unroll]] for(uint dx=0;dx<4;dx++) {
+            B pixels; A w;
+            [[unroll]] for(uint h=0;h<2;h++) {
+                i16vec4 v=combine(vertical[i0[dx]][h],vertical[i1[dx]][h],dx);
+                [[unroll]] for(uint k=0;k<4;k++) pixels[4*h+k]=float16_t(v[k]);
+            }
+            coopMatLoad(w,filters,((block*4+dy)*4+dx)*128,8,gl_CooperativeMatrixLayoutRowMajor);
+            C dots=coopMatMulAdd(w,pixels,C(0.0));
+            [[unroll]] for(uint k=0;k<8;k++) {
+                int m=int(dots[k]);
+                if(dx==0) left[k]=m;
+                if(dx==1) {left[k]+=m;right[k]=m;}
+                if(dx==2) {left[k]+=m;right[k]-=m;}
+                if(dx==3) right[k]-=m;
+            }
+        }
+        [[unroll]] for(uint k=0;k<8;k++) {
+            if(dy<3) {outValues[0][k]+=left[k];outValues[1][k]+=right[k];}
+            if(dy==1) {outValues[2][k]+=left[k];outValues[3][k]+=right[k];}
+            if(dy>=2) {outValues[2][k]-=left[k];outValues[3][k]-=right[k];}
+        }
+    }
+    uvec2 p=base+uvec2(x,y);
+    if(p.x>=width || p.y>=height) return;
+    uvec2 bytes=uvec2(0);
+    [[unroll]] for(uint k=0;k<8;k++) {
+        int peak=max(max(outValues[0][k],outValues[1][k]),max(outValues[2][k],outValues[3][k]))>>2;
+        uint ch=block*16+halfWave*8+k;
+        int q=int(float(peak)*affine[ch]+affine[COUT+ch]);
+        bytes[k/4]|=uint(clamp(q,0,127))<<(8*(k%4));
+    }
+    outputData[2*((block*rows+p.y+1)*pitch+p.x+1)+halfWave]=bytes;
+}

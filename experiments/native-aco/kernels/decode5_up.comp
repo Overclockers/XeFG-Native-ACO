@@ -1,0 +1,41 @@
+#version 460
+#extension GL_EXT_control_flow_attributes : require
+
+// The two inputs to decoder layer 5 are already clamped to [0,127].
+// Each lane owns one channel quartet in a 2x2 region of the output.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Geometry {
+    uint width,height,pitch,rows,lowWidth,lowHeight,lowPitch,lowRows,skipPitch,skipRows;
+};
+layout(set=0,binding=0,std430) readonly buffer Low { uint low[]; };
+layout(set=0,binding=1,std430) readonly buffer Skip { uint skip[]; };
+layout(set=0,binding=2,std430) writeonly buffer Upsampled { uint outputWords[]; };
+
+const uint mask=0x00ff00ffu;
+uvec2 channels(uint word) {
+    return uvec2(word,word>>8)&mask;
+}
+uvec2 corner(uint block,uvec2 p,uint word) {
+    if(p.x>lowWidth+1 || p.y>lowHeight+1) return uvec2(0);
+    return channels(low[4*((block*lowRows+p.y)*lowPitch+p.x)+word]);
+}
+void main() {
+    uint lane=gl_LocalInvocationIndex,word=lane%4,block=gl_WorkGroupID.z;
+    uvec2 cell=gl_WorkGroupID.xy*uvec2(8,4)+uvec2(lane/4%8,lane/32);
+    uvec2 a=corner(block,cell,word),b=corner(block,cell+uvec2(1,0),word);
+    uvec2 c=corner(block,cell+uvec2(0,1),word),d=corner(block,cell+1,word);
+    [[unroll]] for(uint x=0;x<2;x++) {
+        uvec2 top=x==0 ? 3*a+b : a+3*b, bottom=x==0 ? 3*c+d : c+3*d;
+        [[unroll]] for(uint y=0;y<2;y++) {
+            uvec2 p=2*cell+uvec2(x,y);
+            if(p.x>0 && p.x<=width && p.y>0 && p.y<=height) {
+                uvec2 interpolated=((y==0 ? 3*top+bottom : top+3*bottom)>>4)&mask;
+                uvec2 value=interpolated+channels(skip[4*((block*skipRows+p.y)*skipPitch+p.x)+word]);
+                // Each byte is at most 254. Saturate the two disjoint byte lanes independently.
+                uvec2 high=(value>>7)&0x00010001u;
+                value=(value&0x007f007fu)|(high*127u);
+                outputWords[4*((block*rows+p.y)*pitch+p.x)+word]=value.x|(value.y<<8);
+            }
+        }
+    }
+}

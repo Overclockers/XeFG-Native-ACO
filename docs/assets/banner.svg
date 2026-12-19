@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-labelledby="title">
+  <title id="title">XeFG Native ACO — AMD RDNA 3 / 4 · Frame Generation</title>
+  <defs>
+    <radialGradient id="glow" cx="100%" cy="85%" r="80%">
+      <stop stop-color="#97142b"/><stop offset=".55" stop-color="#300e1b"/><stop offset="1" stop-color="#100e15"/>
+    </radialGradient>
+    <linearGradient id="beam">
+      <stop stop-color="#ff304e" stop-opacity="0"/><stop offset=".68" stop-color="#fc133e"/><stop offset="1" stop-color="#ff9878"/>
+    </linearGradient>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#ffc1bf" opacity=".17"/>
+    </pattern>
+    <g id="frame" fill="#ff2348" fill-opacity=".055" stroke="url(#beam)">
+      <path d="M0 0H165L204 39V183H0Z" stroke-width="3"/>
+      <path d="M0 9H160L195 44V174H0" opacity=".5"/>
+      <path d="M165 0V39H204" fill="none"/>
+    </g>
+  </defs>
+  <rect width="1200" height="300" rx="16" fill="url(#glow)"/>
+  <rect width="1200" height="300" fill="url(#dots)"/>
+  <g transform="translate(815 54) skewX(-19)">
+    <use href="#frame" x="0" opacity="0.26"/>
+    <use href="#frame" x="50" opacity="0.48"/>
+    <use href="#frame" x="100" opacity="0.73"/>
+    <use href="#frame" x="150" opacity="1"/>
+  </g>
+  <g fill="none" stroke="url(#beam)">
+    <path d="M490 300 Q940 268 1200 64" stroke-width="1" opacity="0.53"/>
+    <path d="M520 294 Q940 263 1200 79" stroke-width="2" opacity="0.53"/>
+    <path d="M550 288 Q940 258 1200 94" stroke-width="5" opacity="0.53"/>
+    <path d="M580 282 Q940 253 1200 109" stroke-width="1" opacity="0.53"/>
+    <path d="M610 276 Q940 248 1200 124" stroke-width="3" opacity="0.53"/>
+    <path d="M640 270 Q940 243 1200 139" stroke-width="9" opacity="1"/>
+    <path d="M670 264 Q940 238 1200 154" stroke-width="2" opacity="0.53"/>
+    <path d="M700 258 Q940 233 1200 169" stroke-width="1" opacity="0.53"/>
+  </g>
+  <g font-family="Consolas,monospace" font-size="15" fill="#ffc3c7">
+    <text x="58" y="65" letter-spacing="3">AMD RDNA 3 / 4</text>
+    <text x="1135" y="32" text-anchor="end" opacity=".48">v_wmma_i32_16x16x16_iu8</text>
+    <text x="1135" y="278" text-anchor="end" opacity=".65">gfx1100  //  gfx1201</text>
+  </g>
+  <g font-family="Segoe UI,Arial,sans-serif">
+    <text x="52" y="171" font-size="84" font-weight="800" letter-spacing="-3" fill="#fff">XeFG Native <tspan fill="#ff4960">ACO</tspan></text>
+    <path d="M58 224H96" stroke="#ff4058" stroke-width="4"/>
+    <text x="113" y="231" font-size="21" fill="#e6dbe2" letter-spacing="3">FRAME GENERATION</text>
+  </g>
+</svg>

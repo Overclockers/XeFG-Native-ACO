@@ -1,0 +1,59 @@
+#version 460
+// One lane owns the four output samples around a residual texel. A tile of
+// 16 x 8 texels shares its one-cell border across all four waves.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Shape {
+    uint residualPitch; float previousScale; uvec2 residualSize;
+    uint destinationPitch; float nextScale; uvec2 destinationSize;
+    vec2 coordinateScale, expansion; uint coarsePitch;
+};
+layout(set=1,binding=0,std430) readonly buffer Residual { uint codes[]; };
+layout(set=2,binding=0,std430) readonly buffer Coarse { uvec4 baseFlow[]; };
+layout(set=4,binding=0,std430) writeonly buffer Destination { uvec2 packedFlow[]; };
+shared uint tile[180];
+
+uint codeAt(ivec2 position) {
+    uvec2 p=uvec2(clamp(position,ivec2(0),ivec2(residualSize)-1));
+    return codes[p.y*residualPitch+p.x];
+}
+vec4 decode(uint word) {
+    return vec4(ivec4(uvec4(word)<<uvec4(24,16,8,0))>>24);
+}
+vec4 along(vec4 low,vec4 high,float fraction) {
+    return fma(high-low,vec4(fraction),low);
+}
+
+void main() {
+    uint lane=gl_LocalInvocationIndex;
+    uvec2 cell=uvec2(lane%16,lane/16);
+    uvec2 first=gl_WorkGroupID.xy*uvec2(16,8);
+    bool twice=all(equal(coordinateScale,vec2(0.5))) && all(equal(expansion,vec2(2.0)));
+    if(twice) {
+        for(uint i=lane;i<180;i+=128)
+            tile[i]=codeAt(ivec2(first+uvec2(i%18,i/18))-1);
+        barrier();
+    }
+    vec2 gains=vec2(previousScale>1e-6?previousScale:1.0,nextScale>1e-6?nextScale:1.0);
+    for(uint j=0;j<2;j++) for(uint i=0;i<2;i++) {
+        uvec2 dst=(first+cell)*2+uvec2(i,j);
+        if(any(greaterThanEqual(dst,destinationSize))) continue;
+        vec2 f;
+        uvec4 corners;
+        if(twice) {
+            uint k=(cell.y+j)*18+cell.x+i;
+            corners=uvec4(tile[k],tile[k+1],tile[k+18],tile[k+19]);
+            f=vec2(i==0?0.75:0.25,j==0?0.75:0.25);
+        } else {
+            vec2 uv=max((vec2(dst)-(expansion-1)*0.5)*coordinateScale,vec2(0));
+            ivec2 lo=ivec2(floor(uv));
+            f=fract(uv);
+            corners=uvec4(codeAt(lo),codeAt(lo+ivec2(1,0)),codeAt(lo+ivec2(0,1)),codeAt(lo+1));
+        }
+        vec4 delta=along(along(decode(corners.x),decode(corners.y),f.x),
+                         along(decode(corners.z),decode(corners.w),f.x),f.y);
+        uvec2 bits=baseFlow[(dst.y+1)*coarsePitch+dst.x].xy;
+        vec4 v=fma(delta,vec4(0.02735121175646782),
+                   vec4(unpackHalf2x16(bits.x),unpackHalf2x16(bits.y)))*gains.xxyy;
+        packedFlow[dst.y*destinationPitch+dst.x]=uvec2(packHalf2x16(v.xy),packHalf2x16(v.zw));
+    }
+}

@@ -48,6 +48,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
+      <AdditionalOptions>/PDBALTPATH:%25_PDB%25 %(AdditionalOptions)</AdditionalOptions>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>d3d12.lib;dxgi.lib;dxil-spirv-c-static.lib;dxil-converter.lib;spirv-module.lib;glslang-spirv-builder.lib;llvm-bc.lib;bc-decoder.lib;dxbc-spirv.lib;dxil-utils.lib;dxil-debug.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(DxilSpirvBuild)\lib\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
@@ -55,6 +56,32 @@
       <OptimizeReferences Condition="'$(Configuration)'=='Release'">true</OptimizeReferences>
     </Link>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(AcoSdkInclude)'!=''">
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(AcoSdkInclude);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>XEFG_NATIVE_ACO;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(AcoP0Dir)'!=''">
+    <ClCompile>
+      <PreprocessorDefinitions Condition="'$(AcoP0Emulate)'!='true'">XEFG_ACO_NAVI31;XEFG_ACO_P0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(AcoP0Emulate)'=='true'">XEFG_ACO_P0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(AcoSdkInclude)'!=''">
+    <NativeAcoElf Include="experiments\native-aco\elf\*.elf;experiments\native-aco\reference\*.elf;experiments\native-aco\reference\network\*.elf" />
+    <NativeAcoImageShader Include="src\shaders\native-aco\*.dxil;experiments\native-aco\elf\*.dxil" />
+    <ResourceCompile Include="$(AcoP0Dir)\P0.rc" Condition="'$(AcoP0Dir)'!=''">
+      <AdditionalInputs>$(AcoP0Dir)\manifest.json;%(AdditionalInputs)</AdditionalInputs>
+    </ResourceCompile>
+    <Navi31Elf Include="experiments\native-aco\rdna3\elf\*.elf" />
+    <ResourceCompile Include="src\NativeAcoNavi31.rc" Condition="'$(AcoP0Dir)'==''">
+      <AdditionalInputs>@(Navi31Elf);%(AdditionalInputs)</AdditionalInputs>
+    </ResourceCompile>
+    <ResourceCompile Include="src\NativeAco.rc" Condition="'$(AcoP0Dir)'==''">
+      <AdditionalInputs>experiments\native-aco\network-root.dxil;experiments\native-aco\reference\pool-root.dxil;@(NativeAcoElf);@(NativeAcoImageShader);%(AdditionalInputs)</AdditionalInputs>
+    </ResourceCompile>
+  </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\WaveMatrix.cpp" />
     <ClCompile Include="src\NetworkPort.cpp" />

@@ -18,6 +18,8 @@ namespace
 	std::mutex mutex;
 	Plugin::Status status;
 	ULONGLONG reportedAt = 0;
+	const char* lastFallback = nullptr;
+	ULONGLONG fallbackAt = 0;
 
 	// No real frame for this long and frame generation is off
 	constexpr ULONGLONG IdleAfterMs = 1000;
@@ -44,10 +46,13 @@ namespace
 
 		Plugin::Status current;
 		bool active;
+		const char* recent = nullptr;
 		{
 			std::scoped_lock lock(mutex);
 			current = status;
-			active = reportedAt != 0 && GetTickCount64() - reportedAt < IdleAfterMs;
+			const auto now = GetTickCount64();
+			active = reportedAt != 0 && now - reportedAt < IdleAfterMs;
+			if (now - fallbackAt < 10000) recent = lastFallback;
 		}
 
 		const auto state = XeFG::State();
@@ -70,6 +75,20 @@ namespace
 			Red("XeFG couldn't start");
 			logTooltip();
 		}
+		else if (active && current.aco == NetworkPort::AcoStatus::Failed)
+		{
+			Red("Full ACO: failed");
+			logTooltip();
+		}
+		else if (active && current.evaluationFailed)
+		{
+			Red("Frame generation failed");
+			logTooltip();
+		}
+		else if (active && current.aco == NetworkPort::AcoStatus::Waiting)
+			api->TextDisabled("Waiting for a usable frame pair");
+		else if (active && current.aco == NetworkPort::AcoStatus::Copied)
+			api->TextDisabled("Showing the current frame");
 		else if (active)
 		{
 			Green(std::format("Generating {}x", current.generatedFrames + 1).c_str());
@@ -108,7 +127,41 @@ namespace
 		api->ItemTooltip(std::format("{}\n{}", library.path.string(),
 			library.knownBuild ? "Known build" : "Functions found by scanning").c_str());
 
-		if (const auto time = Timing::Get(); active && !current.failed && time.generated)
+		if (active && !current.failed)
+		{
+#ifdef XEFG_NATIVE_ACO
+			if (!current.evaluationFailed)
+			{
+				switch (current.aco)
+				{
+				case NetworkPort::AcoStatus::Dedicated: Green("Full ACO: active (dedicated)"); break;
+				case NetworkPort::AcoStatus::NetworkOnly: api->Text("ACO: network only"); break;
+				case NetworkPort::AcoStatus::LegacyFull: api->Text("ACO: network only (legacy)"); break;
+				case NetworkPort::AcoStatus::Copied: api->TextDisabled("ACO: SDK copied the current frame"); break;
+				case NetworkPort::AcoStatus::Off: api->TextDisabled("ACO: off"); break;
+				case NetworkPort::AcoStatus::Waiting: api->TextDisabled("ACO: waiting for a generated frame"); break;
+				case NetworkPort::AcoStatus::Failed: break; // shown above in place of the generation status
+				}
+			}
+			const bool full = current.aco == NetworkPort::AcoStatus::Dedicated;
+			if (full || current.aco == NetworkPort::AcoStatus::NetworkOnly ||
+				current.aco == NetworkPort::AcoStatus::LegacyFull)
+			{
+				const char* flow = current.generatedFrames == 1 ? "n/a" : current.frameIndex == 1 ?
+					"first phase" : current.phase.reused ? "yes" : "no";
+				api->Text(std::format("Direct output: {} | Tail fusion: {} | Flow reuse: {}",
+					current.phase.direct ? "yes" : "no", current.phase.fused ? "yes" : "no", flow).c_str());
+			}
+			if (current.acoReason)
+				api->TextDisabled(current.acoReason);
+			else if (full && recent)
+				api->TextDisabled(std::format("Recent fallback: {}", recent).c_str());
+#else
+			if (current.evaluationFailed && current.acoReason) api->TextDisabled(current.acoReason);
+#endif
+		}
+
+		if (const auto time = Timing::Get(); active && !current.failed && !current.evaluationFailed && time.generated)
 		{
 			api->Text(std::format("GPU time: {:.2f} ms per fake frame, {:.2f} ms per real frame", time.perGenerated,
 				time.perReal).c_str());
@@ -116,7 +169,7 @@ namespace
 							 "Measured while this menu is open. Compare settings with this, not with the frame rate.");
 		}
 
-		if (const auto progress = NetworkPort::Progress(); progress.total)
+		if (const auto progress = NetworkPort::Progress(); progress.total && current.aco == NetworkPort::AcoStatus::Off)
 		{
 			api->Text(std::format("Network port: preparing kernels {}/{}", progress.done, progress.total).c_str());
 			api->ItemTooltip("Generated frames use XeFG's own shaders until the port's kernels are compiled");
@@ -201,6 +254,32 @@ namespace
 			  "Off uses XeFG's own shaders. Recreates XeFG's context.");
 		api->Disabled(false);
 
+#ifdef XEFG_NATIVE_ACO
+		const auto backend = NetworkPort::EnvironmentBackend();
+		const bool forcedOff = NetworkPort::DisabledByEnvironment() || WaveMatrix::DisabledByEnvironment();
+		const bool overridden = backend != NetworkPort::BackendOverride::None;
+		const char* block = Plugin::dedicatedAcoBlock.load();
+		const bool unsupported = vulkan || block || noAmd;
+		const bool amdPath = picked == WaveMatrices::Auto || picked == WaveMatrices::AmdIntrinsics;
+		bool dedicated = overridden ? backend == NetworkPort::BackendOverride::Dedicated : Plugin::options.dedicatedAco.load();
+		if (forcedOff || unsupported) dedicated = false;
+		api->Disabled(forcedOff || overridden || unsupported || !networkPort || !amdPath);
+		if (api->Checkbox("Dedicated ACO", &dedicated))
+		{
+			Plugin::options.dedicatedAco = dedicated;
+			api->SetBool(self, "DedicatedAco", dedicated);
+			if (!OPTI_API_HAS(api, SaveSettings) || !api->SaveSettings(self))
+				Log::Warn("Dedicated ACO changed for this session. OptiScaler could not save the setting.");
+		}
+		api->ItemTooltip(forcedOff ? "The startup environment has disabled Network port or wave matrices." :
+			overridden ? "The startup environment controls the network backend." :
+			block ? block :
+			unsupported ? NetworkPort::AcoBlockReason(NetworkPort::AcoSupport::Unsupported) :
+			!networkPort || !amdPath ? "Enable Network port and select Auto or AMD intrinsics under Wave matrices." :
+			"Use dedicated ACO for the network and compatible image passes. New drivers run a GPU self-test. Recreates the XeFG context. Saves automatically.");
+		api->Disabled(false);
+#endif
+
 		// Only there on vkd3d-proton whose Vulkan device runs the network port's kernels
 		if (Plugin::vkd3dVulkanAvailable)
 		{
@@ -281,7 +360,17 @@ void Plugin::Report(const Status& reported)
 {
 	std::scoped_lock lock(mutex);
 	status = reported;
-	reportedAt = GetTickCount64();
+	const auto now = GetTickCount64();
+	if (now - reportedAt >= IdleAfterMs) lastFallback = nullptr;
+	reportedAt = reported.generatedFrames ? now : 0;
+	if (!reportedAt || reported.aco == NetworkPort::AcoStatus::Off)
+		lastFallback = nullptr;
+	else if (reported.acoReason && (reported.aco == NetworkPort::AcoStatus::NetworkOnly ||
+		reported.aco == NetworkPort::AcoStatus::Dedicated || reported.evaluationFailed))
+	{
+		lastFallback = reported.acoReason;
+		fallbackAt = reportedAt;
+	}
 }
 
 extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiApi, OptiPlugin* plugin)
@@ -294,6 +383,9 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.xmxNetwork = api->GetBool(self, "XmxNetwork", Plugin::options.xmxNetwork);
 	Plugin::options.uiInterpolation = api->GetBool(self, "UiInterpolation", Plugin::options.uiInterpolation);
 	Plugin::options.networkPort = api->GetBool(self, "NetworkPort", Plugin::options.networkPort);
+#ifdef XEFG_NATIVE_ACO
+	Plugin::options.dedicatedAco = api->GetBool(self, "DedicatedAco", false);
+#endif
 	Plugin::options.shareFlows = api->GetBool(self, "ShareFlows", Plugin::options.shareFlows);
 	Plugin::options.halfInputs = api->GetBool(self, "HalfInputs", Plugin::options.halfInputs);
 	Plugin::options.vkd3dVulkan = api->GetBool(self, "Vkd3dVulkan", Plugin::options.vkd3dVulkan);

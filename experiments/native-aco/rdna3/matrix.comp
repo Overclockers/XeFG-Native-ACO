@@ -1,0 +1,25 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x=32) in;
+layout(push_constant) uniform Params { int groupStride; };
+layout(set=0,binding=0,std430) readonly buffer Input { uint seed[]; };
+layout(set=4,binding=0,std430) writeonly buffer Output { int values[]; };
+
+void main() {
+    uint lane=gl_SubgroupInvocationID, col=lane%16;
+    coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA> a;
+    coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB> b;
+    coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator> c;
+    [[unroll]] for (uint i=0;i<P0_COUNT;++i) {
+        int k=int(i+P0_START);
+        a[i]=int8_t((int(col)*7+k*3+2)%31-15);
+        b[i]=int8_t((int(col)*3+k*5+1)%23-11);
+    }
+    c=coopMatMulAdd(a,b,coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>(0));
+    uint group=(gl_WorkGroupID.x+2*gl_WorkGroupID.y+4*gl_WorkGroupID.z)&7u;
+    int offset=int(group)*groupStride+int(seed[64*group+lane]&255u);
+    [[unroll]] for (uint j=0;j<8;j++)
+        values[group*256+16*(8*(lane/16)+j)+col]=P0_READ(c,j)+offset;
+}

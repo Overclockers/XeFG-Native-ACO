@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="360" viewBox="0 0 920 360" role="img" aria-labelledby="title">
+  <title id="title">离线输出吞吐提升 · R529 vs 03f7b5c · RX 9070 XT</title>
+  <defs>
+    <linearGradient id="bar"><stop stop-color="#db254b"/><stop offset="1" stop-color="#ff8165"/></linearGradient>
+  </defs>
+  <rect width="920" height="360" rx="16" fill="#14131b"/>
+  <g font-family="Segoe UI,Arial,Microsoft YaHei,sans-serif" fill="#f8f6fb">
+    <text x="36" y="46" font-size="25" font-weight="700">相对上游的输出吞吐提升</text>
+    <text x="884" y="45" font-size="18" text-anchor="end" fill="#ff9f9e">R529 vs 03f7b5c</text>
+    <text x="36" y="81" font-size="18" fill="#c6c1cf">RX 9070 XT   ·   3840 × 2160   ·   离线街景回放</text>
+    <g transform="translate(36 112)" font-size="20" font-weight="600">
+      <text y="19">2×</text>
+      <rect x="62" width="665" height="22" rx="4" fill="#302c39"/>
+      <rect x="62" width="161.50" height="22" rx="4" fill="url(#bar)"/>
+      <text x="848" y="19" text-anchor="end">+1.70%</text>
+    </g>
+    <g transform="translate(36 158)" font-size="20" font-weight="600">
+      <text y="19">3×</text>
+      <rect x="62" width="665" height="22" rx="4" fill="#302c39"/>
+      <rect x="62" width="261.25" height="22" rx="4" fill="url(#bar)"/>
+      <text x="848" y="19" text-anchor="end">+2.75%</text>
+    </g>
+    <g transform="translate(36 204)" font-size="20" font-weight="600">
+      <text y="19">4×</text>
+      <rect x="62" width="665" height="22" rx="4" fill="#302c39"/>
+      <rect x="62" width="454.10" height="22" rx="4" fill="url(#bar)"/>
+      <text x="848" y="19" text-anchor="end">+4.78%</text>
+    </g>
+    <g transform="translate(36 250)" font-size="20" font-weight="600">
+      <text y="19">5×</text>
+      <rect x="62" width="665" height="22" rx="4" fill="#302c39"/>
+      <rect x="62" width="534.85" height="22" rx="4" fill="url(#bar)"/>
+      <text x="848" y="19" text-anchor="end">+5.63%</text>
+    </g>
+    <g transform="translate(36 296)" font-size="20" font-weight="600">
+      <text y="19">6×</text>
+      <rect x="62" width="665" height="22" rx="4" fill="#302c39"/>
+      <rect x="62" width="630.80" height="22" rx="4" fill="url(#bar)"/>
+      <text x="848" y="19" text-anchor="end">+6.64%</text>
+    </g>
+  </g>
+</svg>

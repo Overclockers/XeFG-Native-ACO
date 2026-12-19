@@ -1,0 +1,27 @@
+#version 460
+#extension GL_EXT_control_flow_attributes : require
+// Integer G times two on each axis. The resulting weights fit exactly in binary16.
+layout(local_size_x=64) in;
+layout(push_constant) uniform Shape { uint outputBlocks; };
+layout(set=0,binding=0,std430) readonly buffer Coefficients { uint src[]; };
+layout(set=0,binding=1,std430) writeonly buffer Transformed { uint dst[]; };
+ivec2 g(ivec2 a,ivec2 b,ivec2 c,uint r) {
+    if(r==0) return 2*a;
+    if(r==1) return a+b+c;
+    if(r==2) return a-b+c;
+    return 2*c;
+}
+void main() {
+    uint id=gl_GlobalInvocationID.x,block=id/128,q=id%128;
+    if(block>=outputBlocks) return;
+    ivec2 w[3][3];
+    [[unroll]] for(uint y=0;y<3;y++) [[unroll]] for(uint x=0;x<3;x++) {
+        uint p=src[(block*9+y*3+x)*64+q/2];
+        int shift=int((q%2)*16);
+        w[y][x]=ivec2(bitfieldExtract(int(p),shift,8),bitfieldExtract(int(p),shift+8,8));
+    }
+    [[unroll]] for(uint y=0;y<4;y++) {
+        ivec2 a=g(w[0][0],w[1][0],w[2][0],y), b=g(w[0][1],w[1][1],w[2][1],y), c=g(w[0][2],w[1][2],w[2][2],y);
+        [[unroll]] for(uint x=0;x<4;x++) dst[(block*16+4*y+x)*128+q]=packHalf2x16(vec2(g(a,b,c,x)));
+    }
+}

@@ -1,0 +1,116 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+
+// The four columns assigned to a low cell are its high-resolution outputs.
+// A 16 x 16 multiply handles four independent bilinear interpolations across
+// all sixteen channels. The four diagonal blocks of the weight matrix carry
+// the exact integer coefficients. Quantization happens before the convolution.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Tile { uint width, height, lowPitch, auditPitch; };
+layout(set=0,binding=0,std430) readonly buffer Source { uvec4 pixels[]; };
+layout(set=0,binding=1,std430) readonly buffer Filters { uint taps[]; };
+layout(set=0,binding=2,std430) readonly buffer Quant { float constants[]; };
+layout(set=0,binding=3,std430) writeonly buffer Boundary { uvec4 interpolated[]; };
+layout(set=1,binding=0) uniform utexture2D skipImage;
+layout(set=4,binding=0,rgba32ui) uniform writeonly uimage2D destination;
+
+#define InputTile coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define FilterTile coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define Accum coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+
+const int side=16, extent=side+2, cells=extent/2;
+const int columns=CACHE_COLUMNS, span=columns+2, cellCols=span/2, outputRows=4*(columns/16);
+// All four interpolation corners come from this single, zero-extended load of the low tile.
+const int lowCount=(cellCols+1)*(cells+1);
+shared uint lowWord[4][lowCount];
+shared uvec2 neighborhood[2][span*extent];
+
+uvec4 lowPixel(ivec2 p) {
+    ivec2 dim=(ivec2(width,height)+1)/2;
+    if(any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,dim))) return uvec4(0);
+    return pixels[(p.y+1)*lowPitch+p.x+1];
+}
+
+void main() {
+    ivec2 base=ivec2(gl_WorkGroupID.xy)*ivec2(columns,side);
+    int ix=int(gl_LocalInvocationIndex);
+    const int stride=cellCols+1;
+    for(int i=ix;i<lowCount;i+=128) {
+        uvec4 words=lowPixel(base/2+ivec2(i%stride,i/stride)-1);
+        [[unroll]] for(int word=0;word<4;word++) lowWord[word][i]=words[word];
+    }
+    barrier();
+    uint lane=gl_SubgroupInvocationID, halfWave=lane/16;
+    uint matrixColumn=lane%16, outputCorner=matrixColumn%4;
+    InputTile ratios;
+    [[unroll]] for(uint k=0;k<8;k++) {
+        uint inner=8*halfWave+k;
+        uint corner=inner%4;
+        uint horizontal=((corner^outputCorner)&1u)==0 ? 3u : 1u;
+        uint vertical=((corner^outputCorner)&2u)==0 ? 3u : 1u;
+        ratios[k]=int8_t(inner/4==matrixColumn/4 ? horizontal*vertical : 0);
+    }
+    const uint count=cellCols*cells;
+    for(uint first=4*gl_SubgroupID;first<count;first+=16) {
+        FilterTile samples;
+        [[unroll]] for(uint k=0;k<8;k++) {
+            uint inner=8*halfWave+k;
+            uint cell=min(first+inner/4,count-1);
+            uint src=(cell/cellCols+inner%4/2)*stride+cell%cellCols+inner%2;
+            samples[k]=int8_t(lowWord[matrixColumn/4][src]>>(8*(matrixColumn%4)));
+        }
+        Accum interpolatedValues=coopMatMulAdd(samples,ratios,Accum(0));
+        uint cell=first+matrixColumn/4;
+        ivec2 offset=2*ivec2(cell%cellCols,cell/cellCols)+ivec2(outputCorner%2,outputCorner/2);
+        ivec2 pos=base+offset-1;
+        bool valid=cell<count && all(greaterThanEqual(pos,ivec2(0))) && all(lessThan(pos,ivec2(width,height)));
+        uvec4 residual=valid ? texelFetch(skipImage,pos,0) : uvec4(0);
+        uvec2 encoded=uvec2(0);
+        [[unroll]] for(uint k=0;k<8;k++) {
+            int residualByte=int(int8_t(residual[2*halfWave+k/4]>>(8*(k%4))));
+            int value=clamp(residualByte+interpolatedValues[k]/16,0,127);
+            encoded[k/4]|=uint(value)<<(8*(k%4));
+        }
+        if(cell<count) neighborhood[halfWave][offset.y*span+offset.x]=valid ? encoded : uvec2(0);
+        if(auditPitch!=0) {
+            uvec2 upper=subgroupShuffleXor(encoded,16);
+            if(halfWave==0 && valid && all(greaterThan(offset,ivec2(0))) && all(lessThanEqual(offset,ivec2(columns,side)))) {
+                ivec2 dst=base+offset;
+                interpolated[dst.y*auditPitch+dst.x]=uvec4(encoded,upper);
+            }
+        }
+    }
+    barrier();
+    int col=int(lane%16)+16*(int(gl_SubgroupID)%(columns/16));
+    int row=(int(gl_SubgroupID)/(columns/16))*outputRows;
+    Accum sums[outputRows];
+    [[unroll]] for(int r=0;r<outputRows;++r) sums[r]=Accum(0);
+    [[unroll]] for(int t=0;t<9;++t) {
+        FilterTile weights;
+        coopMatLoad(weights,taps,t*64,4,gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for(int r=0;r<outputRows;++r) {
+            uvec2 packed=neighborhood[halfWave][span*(row+r+t/3)+col+t%3];
+            InputTile inputs;
+            [[unroll]] for(int n=0;n<8;++n) inputs[n]=int8_t(packed[n/4]>>(8*(n%4)));
+            sums[r]=coopMatMulAdd(weights,inputs,sums[r]);
+        }
+    }
+    [[unroll]] for(int r=0;r<outputRows;++r) {
+        uvec2 bytes=uvec2(0);
+        [[unroll]] for(int i=0;i<8;++i) {
+            uint ch=halfWave*8+i;
+            int q=int(float(sums[r][i])*constants[ch]+constants[16+ch]);
+            bytes[i/4]|=uint(clamp(q,0,127))<<(8*(i%4));
+        }
+        uvec2 other=subgroupShuffleXor(bytes,16);
+        ivec2 xy=base+ivec2(col,row+r);
+        if(halfWave==0 && all(lessThan(xy,ivec2(width,height))))
+            imageStore(destination,xy,uvec4(bytes,other));
+    }
+}

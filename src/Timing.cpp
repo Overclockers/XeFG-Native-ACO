@@ -16,7 +16,7 @@ namespace
 
 	std::mutex mutex;
 	std::atomic<ULONGLONG> tabDrawnAt = 0;
-	uint64_t currentFrame = 0;
+	uint64_t currentFrame = 0, firstSample = 0;
 
 	// The real frame whose evaluations are coming in
 	uint64_t openFrame = 0;
@@ -37,6 +37,16 @@ void Timing::RealFrame()
 	currentFrame++;
 }
 
+void Timing::ResetWindow(bool skipCurrent)
+{
+	std::scoped_lock lock(mutex);
+	// Timestamp slots still belong to submitted lists. Ignore late samples from the old configuration.
+	firstSample = currentFrame + (skipCurrent ? 1 : 0);
+	openEvaluations = generated = 0;
+	openMs = 0.0f;
+	window.clear();
+}
+
 uint64_t Timing::CurrentFrame()
 {
 	std::scoped_lock lock(mutex);
@@ -46,6 +56,7 @@ uint64_t Timing::CurrentFrame()
 void Timing::Add(uint64_t frame, float ms)
 {
 	std::scoped_lock lock(mutex);
+	if (frame < firstSample) return;
 	if (openEvaluations && frame != openFrame)
 	{
 		// All evaluations of the open real frame are in

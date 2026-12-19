@@ -1,0 +1,12 @@
+#version 460
+
+// 512 aligned 16-byte stores per group cover the two 2560 x 1440 scatter planes.
+layout(local_size_x=128) in;
+layout(set=4, binding=0, std430) writeonly buffer Scratch { uvec4 words[]; };
+
+void main()
+{
+    uint start = gl_WorkGroupID.x * 512 + gl_LocalInvocationIndex;
+    for (uint i = 0; i < 4; ++i)
+        words[start + i * 128] = uvec4(0);
+}

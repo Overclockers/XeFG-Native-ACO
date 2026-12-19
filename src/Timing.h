@@ -14,6 +14,7 @@ namespace Timing
 
 	// A real frame's first evaluation is about to be recorded
 	void RealFrame();
+	void ResetWindow(bool skipCurrent = false);
 	uint64_t CurrentFrame();
 
 	// GPU time of one evaluation of real frame

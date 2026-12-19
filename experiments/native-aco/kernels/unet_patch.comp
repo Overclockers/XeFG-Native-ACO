@@ -1,0 +1,107 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_control_flow_attributes : require
+
+// One wave owns the full convolution accumulator for sixteen pixels in a 4x4 square.
+// The pooling reduction takes place within each lane after the last input channel.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Geometry {
+    uint width,height,dstPitch,dstRows,srcWidth,srcHeight,srcPitch,srcRows;
+#ifdef UPSAMPLE
+    uint skipPitch,skipRows,auditPitch,auditRows;
+#endif
+};
+layout(set=0,binding=0,std430) readonly buffer FilterBank { uint filters[]; };
+layout(set=0,binding=1,std430) readonly buffer Quantize { float scales[]; };
+layout(set=0,binding=2,std430) writeonly buffer Output { uvec2 result[]; };
+layout(set=0,binding=3,std430) readonly buffer Input { uvec4 pixels[]; };
+
+#ifdef UPSAMPLE
+layout(set=0,binding=4,std430) readonly buffer Skip { uvec4 skipPixels[]; };
+layout(set=0,binding=5,std430) writeonly buffer Boundary { uvec4 upsampled[]; };
+
+// The two horizontal low-resolution neighbours are separated by one texel.
+// Choose the direction using high-resolution pixel parity. Apply both bilinear
+// factors before truncation, so negative values round toward zero exactly once.
+uvec4 mergeSkip(uint block,uvec2 padded) {
+    uvec2 pixel=padded-1, center=pixel/2+1;
+    ivec2 direction=2*ivec2(pixel%2)-1;
+    uint base=(block*srcRows+center.y)*srcPitch+center.x;
+    int across=direction.x, down=direction.y*int(srcPitch);
+    uvec4 a=pixels[base],b=pixels[int(base)+across],c=pixels[int(base)+down],d=pixels[int(base)+across+down];
+    uvec4 skip=skipPixels[(block*skipRows+padded.y)*skipPitch+padded.x];
+    uvec4 merged;
+    [[unroll]] for(int k=0;k<4;++k) {
+        i16vec4 upper=3s*i16vec4(unpack8(int(a[k])))+i16vec4(unpack8(int(b[k])));
+        i16vec4 lower=3s*i16vec4(unpack8(int(c[k])))+i16vec4(unpack8(int(d[k])));
+        i16vec4 value=(3s*upper+lower)/16s+i16vec4(unpack8(int(skip[k])));
+        merged[k]=pack32(u8vec4(clamp(value,0s,127s)));
+    }
+    return merged;
+}
+#endif
+const uint inputBlocks=CIN/16, outputBlocks=COUT/16;
+const uint channelWaves=min(4u,outputBlocks);
+const uint tileWidth=16/channelWaves, tileHeight=4;
+const uint footprintX=tileWidth*STEP+2, footprintY=tileHeight*STEP+2;
+const uint plane=footprintX*footprintY;
+shared uvec2 windowBytes[2][plane*inputBlocks];
+#define Activation coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define Filter16 coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define Total coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+
+void main() {
+    uvec2 base=gl_WorkGroupID.xy*uvec2(tileWidth,tileHeight);
+    for(uint n=gl_LocalInvocationIndex;n<plane*inputBlocks;n+=128) {
+        uint b=n/plane,offset=n%plane;
+        uvec2 padded=base*STEP+uvec2(offset%footprintX,offset/footprintX);
+        uvec4 data=uvec4(0);
+#ifdef UPSAMPLE
+        if(all(greaterThan(padded,uvec2(0))) && padded.x<=width && padded.y<=height) {
+            data=mergeSkip(b,padded);
+            uvec2 within=padded-base;
+            if(auditPitch!=0 && within.x>=1 && within.x<=tileWidth && within.y>=1 && within.y<=tileHeight)
+                upsampled[(b*auditRows+padded.y)*auditPitch+padded.x]=data;
+        }
+#else
+        if(padded.x<=srcWidth+1 && padded.y<=srcHeight+1)
+            data=pixels[(b*srcRows+padded.y)*srcPitch+padded.x];
+#endif
+        windowBytes[0][n]=data.xy;
+        windowBytes[1][n]=data.zw;
+    }
+    barrier();
+    uint lane=gl_SubgroupInvocationID, halfWave=lane/16;
+    uvec2 local=uvec2(4*(gl_SubgroupID/channelWaves)+lane%4,(lane%16)/4);
+    uint outBlock=gl_WorkGroupID.z*channelWaves+gl_SubgroupID%channelWaves;
+    Total partial[STEP*STEP];
+    [[unroll]] for(uint j=0;j<STEP*STEP;++j) partial[j]=Total(0);
+    for(uint tap=0;tap<9;++tap) {
+        uvec2 origin=STEP*local+uvec2(tap%3,tap/3);
+        [[unroll]] for(uint b=0;b<inputBlocks;++b) {
+            Filter16 matrix;
+            coopMatLoad(matrix,filters,((outBlock*9+tap)*inputBlocks+b)*64,4,gl_CooperativeMatrixLayoutRowMajor);
+            [[unroll]] for(uint j=0;j<STEP*STEP;++j) {
+                uvec2 xy=origin+uvec2(j%STEP,j/STEP);
+                uvec2 words=windowBytes[halfWave][b*plane+xy.y*footprintX+xy.x];
+                Activation vector;
+                [[unroll]] for(uint c=0;c<8;++c) vector[c]=int8_t(words[c/4]>>(8*(c%4)));
+                partial[j]=coopMatMulAdd(matrix,vector,partial[j]);
+            }
+        }
+    }
+    uvec2 xy=base+local;
+    if(xy.x>=width || xy.y>=height) return;
+    uvec2 packed=uvec2(0);
+    [[unroll]] for(uint c=0;c<8;++c) {
+        int sum=partial[0][c];
+        [[unroll]] for(uint j=1;j<STEP*STEP;++j) sum=max(sum,partial[j][c]);
+        uint channel=outBlock*16+halfWave*8+c;
+        int q=int(float(sum)*scales[channel]+scales[COUT+channel]);
+        packed[c/4]|=(uint(clamp(q,LOWER,127))&255u)<<(8*(c%4));
+    }
+    result[2*((outBlock*dstRows+xy.y+1)*dstPitch+xy.x+1)+halfWave]=packed;
+}

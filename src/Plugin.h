@@ -2,7 +2,7 @@
 // is in OptiScaler's custom\<name>\dlssg, without OptiScaler the defaults are used
 #pragma once
 
-#include "WaveMatrix.h"
+#include "NetworkPort.h"
 
 #include <atomic>
 #include <cstdint>
@@ -37,6 +37,7 @@ namespace Plugin
 		std::atomic<WaveMatrices> waveMatrices = WaveMatrices::Auto;
 		// The dll's own kernels for whole parts of the default network (NetworkPort), on those wave matrices
 		std::atomic_bool networkPort = true;
+		std::atomic_bool dedicatedAco = false;
 		// XeFG interpolates the UI with the scene. Off lets it composite the UI from the game's HUDless color, where
 		// the game gives one
 		std::atomic_bool uiInterpolation = true;
@@ -67,6 +68,7 @@ namespace Plugin
 	inline std::atomic<Xmx> xmx = Xmx::Unknown;
 
 	// The same for the two ways to int8 wave matrices (WaveMatrix)
+	inline std::atomic<const char*> dedicatedAcoBlock = nullptr;
 	inline std::atomic<Xmx> amdIntrinsics = Xmx::Unknown;
 	inline std::atomic<Xmx> linAlg = Xmx::Unknown;
 	// and for Vulkan's int8 cooperative matrices and either API's dot products, which the network port's kernels use
@@ -92,6 +94,11 @@ namespace Plugin
 		WaveMatrix::Path waveMatrix = WaveMatrix::Path::None;
 		bool failed = false; // no XeFG context
 		bool fp16 = false;   // 16-bit float (scRGB) back buffer, XeFG only takes 8-bit and HDR10
+		NetworkPort::AcoStatus aco = NetworkPort::AcoStatus::Waiting;
+		const char* acoReason = nullptr; // Static text from the last evaluation.
+		NetworkPort::PhaseInfo phase;
+		uint32_t frameIndex = 0;
+		bool evaluationFailed = false;
 	};
 
 	void Report(const Status& status);

@@ -1,0 +1,79 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+
+// Each half wave carries eight channels for 16 output pixels. Exchange the
+// activated input columns in registers and reuse each row for up to three outputs.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Shape { uint width,height,pitch,viewPitch; };
+layout(set=0,binding=0,std430) readonly buffer Low { uvec2 low[]; };
+layout(set=0,binding=1,std430) readonly buffer Filters { uint weights[]; };
+layout(set=0,binding=2,std430) readonly buffer ScaleBias { float affine[]; };
+layout(set=0,binding=3,std430) writeonly buffer View { uvec2 intermediate[]; };
+layout(set=1,binding=0) uniform utexture2D residual;
+layout(set=4,binding=0,rgba32ui) uniform writeonly uimage2D result;
+#define A coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define B coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define C coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+
+uvec2 activate(ivec2 p,uint halfWave) {
+    if(any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,ivec2(width,height)))) return uvec2(0);
+    ivec2 cell=((p-1)>>1)+1;
+    uint addr=2*(uint(cell.y)*pitch+uint(cell.x))+halfWave;
+    uvec2 a=low[addr],b=low[addr+2],c=low[addr+2*pitch],d=low[addr+2*pitch+2];
+    int16_t wx=(p.x&1)!=0 ? 1s:3s, wy=(p.y&1)!=0 ? 1s:3s;
+    uvec4 skip=texelFetch(residual,p,0);
+    uvec2 packed;
+    [[unroll]] for(uint word=0;word<2;word++) {
+        i16vec4 top=i16vec4(unpack8(int(a[word])))*(4s-wx)+i16vec4(unpack8(int(b[word])))*wx;
+        i16vec4 bottom=i16vec4(unpack8(int(c[word])))*(4s-wx)+i16vec4(unpack8(int(d[word])))*wx;
+        i16vec4 v=(top*(4s-wy)+bottom*wy)/16s+i16vec4(unpack8(int(skip[2*halfWave+word])));
+        packed[word]=pack32(u8vec4(clamp(v,0s,127s)));
+    }
+    return packed;
+}
+void main() {
+    uint lane=gl_SubgroupInvocationID,halfWave=lane/16,col=lane%16;
+    ivec2 origin=ivec2(16*gl_WorkGroupID.x+col,4*(4*gl_WorkGroupID.y+gl_SubgroupID));
+    C accum[4];
+    [[unroll]] for(int r=0;r<4;r++) accum[r]=C(0);
+    [[unroll]] for(int row=-1;row<=4;row++) {
+        ivec2 p=origin+ivec2(0,row);
+        uvec2 center=activate(p,halfWave);
+        uvec2 left=subgroupShuffleUp(center,1),right=subgroupShuffleDown(center,1);
+        if(col==0) left=activate(p-ivec2(1,0),halfWave);
+        if(col==15) right=activate(p+ivec2(1,0),halfWave);
+        if(viewPitch!=0 && row>=0 && row<4 && p.x<int(width) && p.y<int(height))
+            intermediate[2*((p.y+1)*viewPitch+p.x+1)+halfWave]=center;
+        uvec2 columns[3]=uvec2[3](left,center,right);
+        [[unroll]] for(int dx=0;dx<3;dx++) {
+            B pixels;
+            [[unroll]] for(int k=0;k<8;k++) pixels[k]=int8_t(columns[dx][k/4]>>(8*(k%4)));
+            [[unroll]] for(int dy=0;dy<3;dy++) {
+                int r=row+1-dy;
+                if(r>=0 && r<4) {
+                    A filterTile;
+                    coopMatLoad(filterTile,weights,(dy*3+dx)*64,4,gl_CooperativeMatrixLayoutRowMajor);
+                    accum[r]=coopMatMulAdd(filterTile,pixels,accum[r]);
+                }
+            }
+        }
+    }
+    [[unroll]] for(int r=0;r<4;r++) {
+        uvec2 q=uvec2(0);
+        [[unroll]] for(int j=0;j<8;j++) {
+            uint k=8*halfWave+j;
+            int v=int(float(accum[r][j])*affine[k]+affine[16+k]);
+            q[j/4]|=uint(clamp(v,0,127))<<(8*(j%4));
+        }
+        uvec2 upper=subgroupShuffleXor(q,16);
+        ivec2 p=origin+ivec2(0,r);
+        if(halfWave==0 && p.x<int(width) && p.y<int(height)) imageStore(result,p,uvec4(q,upper));
+    }
+}

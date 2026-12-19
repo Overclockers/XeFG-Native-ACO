@@ -1,0 +1,125 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+
+// A high-resolution tile owns the entire dependency cone from layer 9's output.
+// Compute the low-resolution convolution with its one-cell apron. Its signed
+// bytes stay local through interpolation, skip activation and the last filter.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Shape {
+    uint width,height,sourcePitch,lowAuditPitch,skipAuditPitch;
+};
+layout(set=0,binding=0,std430) readonly buffer Layer9 { uvec2 layer9[]; };
+layout(set=0,binding=1,std430) readonly buffer Filter10 { uint w10[]; };
+layout(set=0,binding=2,std430) readonly buffer Affine10 { float p10[]; };
+layout(set=0,binding=3,std430) readonly buffer Filter11 { uint w11[]; };
+layout(set=0,binding=4,std430) readonly buffer Affine11 { float p11[]; };
+layout(set=0,binding=5,std430) writeonly buffer Check10 { uvec2 audit10[]; };
+layout(set=0,binding=6,std430) writeonly buffer CheckSkip { uvec4 auditUp[]; };
+layout(set=1,binding=0) uniform utexture2D skipImage;
+layout(set=4,binding=0,rgba32ui) uniform writeonly uimage2D destination;
+
+#define A coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define B coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define C coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+const uint tileW=32,tileH=16,lowW=18,lowH=10,highW=34,highH=18;
+shared uvec2 lowValues[2][lowW*lowH];
+shared uvec2 highValues[2][highW*highH];
+
+B decode(uvec2 data) {
+    B v;
+    [[unroll]] for(uint i=0;i<8;i++) v[i]=int8_t(data[i/4]>>(8*(i%4)));
+    return v;
+}
+
+void main() {
+    uvec2 base=gl_WorkGroupID.xy*uvec2(tileW,tileH), lowDim=(uvec2(width,height)+1)/2;
+    uint lane=gl_SubgroupInvocationID, halfWave=lane/16, wave=gl_SubgroupID;
+    uint first=16*wave+lane%16;
+    C small[3];
+    [[unroll]] for(uint j=0;j<3;j++) small[j]=C(0);
+    [[unroll]] for(uint tap=0;tap<9;tap++) {
+        A w; coopMatLoad(w,w10,tap*64,4,gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for(uint j=0;j<3;j++) {
+            uint index=first+64*j;
+            ivec2 pos=ivec2(base/2+uvec2(index%lowW,index/lowW))-1;
+            uvec2 coord=uvec2(clamp(pos+ivec2(tap%3,tap/3),ivec2(0),ivec2(lowDim+1)));
+            B b=decode(layer9[2*(coord.y*sourcePitch+coord.x)+halfWave]);
+            small[j]=coopMatMulAdd(w,b,small[j]);
+        }
+    }
+    [[unroll]] for(uint j=0;j<3;j++) {
+        uint ix=first+64*j;
+        if(ix<lowW*lowH) {
+            uvec2 local=uvec2(ix%lowW,ix/lowW);
+            ivec2 pos=ivec2(base/2+local)-1;
+            uvec2 bytes=uvec2(0);
+            if(all(greaterThanEqual(pos,ivec2(0))) && all(lessThan(pos,ivec2(lowDim)))) {
+                [[unroll]] for(uint k=0;k<8;k++) {
+                    uint ch=halfWave*8+k;
+                    int q=int(float(small[j][k])*p10[ch]+p10[16+ch]);
+                    bytes[k/4]|=(uint(clamp(q,-128,127))&255)<<(8*(k%4));
+                }
+                if(lowAuditPitch!=0 && local.x>0 && local.x<=tileW/2 && local.y>0 && local.y<=tileH/2)
+                    audit10[2*((pos.y+1)*lowAuditPitch+pos.x+1)+halfWave]=bytes;
+            }
+            lowValues[halfWave][ix]=bytes;
+        }
+    }
+    barrier();
+    for(uint c=gl_LocalInvocationIndex;c<17*9;c+=128) {
+        uvec2 cell=uvec2(c%17,c/17);
+        uint ix=cell.y*lowW+cell.x;
+        uvec4 corners[4],extra[4],encoded[4];
+        bool valid[4];
+        [[unroll]] for(uint j=0;j<4;j++) {
+            uint at=ix+(j/2)*lowW+j%2;
+            corners[j]=uvec4(lowValues[0][at],lowValues[1][at]);
+            ivec2 p=ivec2(base+2*cell+uvec2(j%2,j/2))-1;
+            valid[j]=all(greaterThanEqual(p,ivec2(0))) && all(lessThan(p,ivec2(width,height)));
+            extra[j]=valid[j]?texelFetch(skipImage,p,0):uvec4(0);
+        }
+        [[unroll]] for(uint k=0;k<4;k++) {
+            i16vec4 a=i16vec4(unpack8(int(corners[0][k]))),b=i16vec4(unpack8(int(corners[1][k])));
+            i16vec4 d=i16vec4(unpack8(int(corners[2][k]))),e=i16vec4(unpack8(int(corners[3][k])));
+            i16vec4 top[2]=i16vec4[2](3s*a+b,a+3s*b),bottom[2]=i16vec4[2](3s*d+e,d+3s*e);
+            [[unroll]] for(uint j=0;j<4;j++) {
+                i16vec4 blend=(j<2?3s*top[j%2]+bottom[j%2]:top[j%2]+3s*bottom[j%2])/16s;
+                encoded[j][k]=valid[j]?pack32(u8vec4(clamp(blend+i16vec4(unpack8(int(extra[j][k]))),0s,127s))):0u;
+            }
+        }
+        [[unroll]] for(uint j=0;j<4;j++) {
+            uvec2 local=2*cell+uvec2(j%2,j/2);
+            uint at=local.y*highW+local.x;
+            highValues[0][at]=encoded[j].xy;highValues[1][at]=encoded[j].zw;
+            if(skipAuditPitch!=0 && valid[j] && local.x>0 && local.x<=tileW && local.y>0 && local.y<=tileH)
+                auditUp[(base.y+local.y)*skipAuditPitch+base.x+local.x]=encoded[j];
+        }
+    }
+    barrier();
+    uint col=(wave%2)*16+lane%16,top=(wave/2)*8;
+    C finalSums[8]; [[unroll]] for(uint r=0;r<8;r++) finalSums[r]=C(0);
+    [[unroll]] for(uint tap=0;tap<9;tap++) {
+        A w; coopMatLoad(w,w11,tap*64,4,gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for(uint r=0;r<8;r++) {
+            B b=decode(highValues[halfWave][(top+r+tap/3)*highW+col+tap%3]);
+            finalSums[r]=coopMatMulAdd(w,b,finalSums[r]);
+        }
+    }
+    [[unroll]] for(uint r=0;r<8;r++) {
+        uvec2 xy=base+uvec2(col,top+r);
+        uvec2 bytes=uvec2(0);
+        [[unroll]] for(uint k=0;k<8;k++) {
+            uint ch=halfWave*8+k;
+            int q=int(float(finalSums[r][k])*p11[ch]+p11[16+ch]);
+            bytes[k/4]|=uint(clamp(q,0,127))<<(8*(k%4));
+        }
+        uvec2 hi=subgroupShuffleXor(bytes,16);
+        if(halfWave==0 && xy.x<width && xy.y<height) imageStore(destination,ivec2(xy),uvec4(bytes,hi));
+    }
+}

@@ -1,3 +1,4 @@
+#include "DirectOutput.h"
 #include "WaveMatrix.h"
 #include "Log.h"
 #include "NetworkPort.h"
@@ -159,6 +160,7 @@ namespace
 	struct Blob { const uint8_t* data; size_t size; };
 
 	std::atomic<AmdLayout> amdLayout = AmdLayout::None;
+	constexpr GUID testedAcoLayout = {0xad0b462b,0xdf0e,0x4599,{0x9b,0x53,0xd2,0x7c,0xa1,0x6c,0x91,0x1a}};
 	std::atomic<LinAlgShape> linAlgShape = LinAlgShape::None;
 	std::atomic<WaveMatrix::LinAlgTuning> linAlgTuning = WaveMatrix::LinAlgTuning::Rtx30;
 	std::atomic<uint32_t> dotWaveSize = 32;
@@ -528,8 +530,10 @@ namespace
 		return SelfTestMatches(device, blob.data, blob.size, in, expected, total, "LinAlg");
 	}
 
+	uint32_t KernelPciIds(LUID luid);
+
 	// int8 16x16x16 WMMA through AMD's driver extension, enabled on device
-	bool EnableAmdIntrinsics(ID3D12Device* device)
+	bool EnableAmdIntrinsics(ID3D12Device* device, bool verifiedRdna4)
 	{
 		auto factory = AmdFactory(device);
 
@@ -599,10 +603,19 @@ namespace
 			selfTest[0] == '0';
 		const bool forceFail = strcmp(selfTest, "fail") == 0;
 
-		if (skip)
+		if (verifiedRdna4 && !selfTest[0])
 		{
 			amdLayout = AmdLayout::Rdna4;
-			Log::Info("Wave matrices: AMD intrinsics self-test off (DLSSG_TO_XEFG_WMMA_SELFTEST=0), RDNA4 layout assumed");
+			Log::Info("Wave matrices: using the verified gfx1201 ACO device and driver layout");
+			return true;
+		}
+		if (skip)
+		{
+			// Only the ordinary WMMA path can use an assumed layout. Never
+			// record it as a successful device test for native ELF import.
+			amdLayout = KernelPciIds(device->GetAdapterLuid()) == 0x1002744c ? AmdLayout::Rdna3 : AmdLayout::Rdna4;
+			Log::Info("Wave matrices: AMD intrinsics self-test off (DLSSG_TO_XEFG_WMMA_SELFTEST=0), {} assumed",
+				LayoutName(amdLayout));
 			return true;
 		}
 
@@ -627,6 +640,7 @@ namespace
 		if (found != AmdLayout::None)
 		{
 			amdLayout = found;
+			device->SetPrivateData(testedAcoLayout, sizeof(found), &found);
 			Log::Info("Wave matrices: AMD intrinsics layout {}", LayoutName(found));
 			return true;
 		}
@@ -824,11 +838,144 @@ namespace
 		vtable[slot] = hook;
 		VirtualProtect(&vtable[slot], sizeof(void*), protection, &protection);
 	}
+
+#ifdef XEFG_NATIVE_ACO
+	using CreateResourceFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_HEAP_PROPERTIES*,
+		D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**);
+	CreateResourceFn createResource;
+    using MemoryHeapFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_HEAP_DESC*, REFIID, void**);
+    MemoryHeapFn createMemoryHeap;
+
+    HRESULT STDMETHODCALLTYPE TakeInitHeap(ID3D12Device* device, const D3D12_HEAP_DESC* desc, REFIID iid, void** out)
+    {
+        auto* scope = DirectOutput::Scope::current;
+        if (scope && scope->textureHeap && desc && out && iid == __uuidof(ID3D12Heap) &&
+            FromXeFG(_ReturnAddress()) && scope->textureHeap->Take(device, *desc, out))
+            return S_OK;
+        return createMemoryHeap(device, desc, iid, out);
+    }
+
+
+	HRESULT STDMETHODCALLTYPE PlaceInitUpload(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* props,
+		D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES state,
+		const D3D12_CLEAR_VALUE* clear, REFIID iid, void** out)
+	{
+		auto* scope = DirectOutput::Scope::current;
+		auto* arena = scope ? scope->uploads : nullptr;
+		constexpr UINT64 slabBytes = 2ull * 1024 * 1024;
+		if (arena && arena->device == device && props && desc && out && iid == __uuidof(ID3D12Resource) &&
+			props->Type == D3D12_HEAP_TYPE_UPLOAD && props->CPUPageProperty == D3D12_CPU_PAGE_PROPERTY_UNKNOWN &&
+			props->MemoryPoolPreference == D3D12_MEMORY_POOL_UNKNOWN && flags == D3D12_HEAP_FLAG_NONE &&
+			desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && desc->Layout == D3D12_TEXTURE_LAYOUT_ROW_MAJOR &&
+			desc->Flags == D3D12_RESOURCE_FLAG_NONE && desc->Width <= slabBytes && !clear &&
+			state == D3D12_RESOURCE_STATE_GENERIC_READ && FromXeFG(_ReturnAddress()))
+		{
+			const auto info = device->GetResourceAllocationInfo(props->VisibleNodeMask, 1, desc);
+			if (info.Alignment == D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT && info.SizeInBytes <= slabBytes)
+			{
+				if (!arena->heap || arena->creationNode != props->CreationNodeMask || arena->visibleNodes != props->VisibleNodeMask ||
+					arena->offset > slabBytes - info.SizeInBytes)
+				{
+					D3D12_HEAP_DESC heap{slabBytes, *props, 0, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS};
+					arena->heap.Reset();
+					device->CreateHeap(&heap, IID_PPV_ARGS(&arena->heap));
+					arena->creationNode = props->CreationNodeMask;
+					arena->visibleNodes = props->VisibleNodeMask;
+					arena->offset = 0;
+				}
+				ComPtr<ID3D12Resource> resource;
+				if (arena->heap && SUCCEEDED(device->CreatePlacedResource(arena->heap.Get(), arena->offset,
+					desc, state, nullptr, IID_PPV_ARGS(&resource))))
+				{
+					// Retain the backing heap for as long as the SDK or an in-flight context owns the resource.
+					constexpr GUID backingHeap = {0xca021f4c,0x9740,0x43ce,{0x98,0xc7,0x18,0x12,0x9b,0xdc,0xa1,0x43}};
+					if (SUCCEEDED(resource->SetPrivateDataInterface(backingHeap, arena->heap.Get())))
+					{
+						arena->offset += info.SizeInBytes;
+						*out = resource.Detach();
+						return S_OK;
+					}
+				}
+			}
+		}
+		return createResource(device, props, flags, desc, state, clear, iid, out);
+	}
+
+	using CreateHeapFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_DESCRIPTOR_HEAP_DESC*, REFIID, void**);
+	using HeapDescFn = D3D12_DESCRIPTOR_HEAP_DESC*(STDMETHODCALLTYPE*)(ID3D12DescriptorHeap*, D3D12_DESCRIPTOR_HEAP_DESC*);
+	CreateHeapFn createHeap;
+	void (STDMETHODCALLTYPE *createUav)(ID3D12Device*, ID3D12Resource*, ID3D12Resource*,
+		const D3D12_UNORDERED_ACCESS_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE);
+
+	void STDMETHODCALLTYPE TrackScatterView(ID3D12Device* device, ID3D12Resource* resource, ID3D12Resource* counter,
+		const D3D12_UNORDERED_ACCESS_VIEW_DESC* desc, D3D12_CPU_DESCRIPTOR_HANDLE handle)
+	{
+		createUav(device, resource, counter, desc, handle);
+		auto* scope = DirectOutput::Scope::current;
+		if (!scope || !scope->target) return;
+		for (auto& view : scope->scatterViews)
+			if (view.ptr == handle.ptr) view = {};
+		if (!resource || counter || !desc || desc->ViewDimension != D3D12_UAV_DIMENSION_BUFFER ||
+			desc->Format != DXGI_FORMAT_R32_TYPELESS || desc->Buffer.Flags != D3D12_BUFFER_UAV_FLAG_RAW ||
+			desc->Buffer.FirstElement != 0 || desc->Buffer.NumElements != 2560 * 1440 * 2 ||
+			!FromXeFG(_ReturnAddress())) return;
+		scope->scatterViews[0] = scope->scatter == resource ? scope->scatterViews[1] : D3D12_CPU_DESCRIPTOR_HANDLE{};
+		scope->scatterViews[1] = handle;
+		scope->scatter = resource;
+	}
+	HeapDescFn heapDesc;
+	std::mutex heapClassLock;
+	void** heapClass = nullptr;
+
+	D3D12_DESCRIPTOR_HEAP_DESC* STDMETHODCALLTYPE LogicalHeapDesc(ID3D12DescriptorHeap* heap, D3D12_DESCRIPTOR_HEAP_DESC* out)
+	{
+		auto* desc = heapDesc(heap, out);
+		// Preserve the capacity advertised to the original SDK allocator.
+		UINT count = 0, bytes = sizeof(count);
+		if (SUCCEEDED(heap->GetPrivateData(DirectOutput::LogicalHeapSize, &bytes, &count)))
+			desc->NumDescriptors = count;
+		return desc;
+	}
+
+	HRESULT STDMETHODCALLTYPE CreateOutputHeap(ID3D12Device* device, const D3D12_DESCRIPTOR_HEAP_DESC* desc, REFIID iid, void** out)
+	{
+		if (!DirectOutput::Scope::current || !desc || !out ||
+			iid != __uuidof(ID3D12DescriptorHeap) || desc->Type != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ||
+			!(desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) || !FromXeFG(_ReturnAddress()) ||
+			desc->NumDescriptors > D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - DirectOutput::Slots)
+			return createHeap(device, desc, iid, out);
+		auto physical = *desc;
+		physical.NumDescriptors += DirectOutput::Slots;
+		ComPtr<ID3D12DescriptorHeap> heap;
+		if (SUCCEEDED(createHeap(device, &physical, IID_PPV_ARGS(&heap)))) {
+			auto v = *reinterpret_cast<void***>(heap.Get());
+			std::scoped_lock guard(heapClassLock);
+			if (!heapClass) {
+				Patch(v, 8, reinterpret_cast<void*>(&LogicalHeapDesc), heapDesc);
+				heapClass = v;
+			}
+			if (v == heapClass && SUCCEEDED(heap->SetPrivateData(DirectOutput::LogicalHeapSize, sizeof(UINT), &desc->NumDescriptors))) {
+				*out = heap.Detach();
+				return S_OK;
+			}
+		}
+		return createHeap(device, desc, iid, out);
+	}
+#endif
 } // namespace
 
-WaveMatrix::Support WaveMatrix::Prepare(ID3D12Device* device)
+bool WaveMatrix::DisabledByEnvironment()
 {
-	static const Support support = [device]
+	static const bool disabled = [] {
+		char setting[8]{};
+		return GetEnvironmentVariableA("DLSSG_TO_XEFG_WMMA", setting, sizeof(setting)) && setting[0] == '0';
+	}();
+	return disabled;
+}
+
+WaveMatrix::Support WaveMatrix::Prepare(ID3D12Device* device, bool verifiedRdna4)
+{
+	static const Support support = [device, verifiedRdna4]
 		{
 			xefgModule = GetModuleHandleW(XeFG::Library().path.c_str());
 
@@ -847,14 +994,13 @@ WaveMatrix::Support WaveMatrix::Prepare(ID3D12Device* device)
 			const auto dots = CheckDotProducts(device);
 			dotWaveSize = dots.subgroupSize;
 
-			char setting[8]{};
-			if (GetEnvironmentVariableA("DLSSG_TO_XEFG_WMMA", setting, sizeof(setting)) && setting[0] == '0')
+			if (DisabledByEnvironment())
 			{
 				Log::Info("Wave matrices: off (DLSSG_TO_XEFG_WMMA=0)");
 				return Support{ false, false, dots };
 			}
 
-			const bool amdIntrinsics = EnableAmdIntrinsics(device);
+			const bool amdIntrinsics = EnableAmdIntrinsics(device, verifiedRdna4);
 			linAlgShape = CheckLinAlg(device);
 			const Support found{ amdIntrinsics, linAlgShape != LinAlgShape::None, dots };
 
@@ -880,6 +1026,31 @@ WaveMatrix::Support WaveMatrix::Prepare(ID3D12Device* device)
 		}();
 
 	return support;
+}
+
+bool WaveMatrix::TestedAcoLayout(ID3D12Device* device, AmdLayout expected)
+{
+	AmdLayout layout{};
+	UINT bytes = sizeof(layout);
+	return expected != AmdLayout::None && Layout() == expected && SUCCEEDED(device->GetPrivateData(testedAcoLayout, &bytes, &layout)) &&
+		bytes == sizeof(layout) && layout == expected;
+}
+
+void WaveMatrix::EnableAcoHooks(ID3D12Device* device)
+{
+#ifdef XEFG_NATIVE_ACO
+	// The menu can first enable ACO long after matrix detection has been cached.
+	static std::once_flag outputHooks;
+	std::call_once(outputHooks, [device] {
+		auto vtable = *reinterpret_cast<void***>(device);
+		Patch(vtable, 28, reinterpret_cast<void*>(&TakeInitHeap), createMemoryHeap);
+		Patch(vtable, 27, reinterpret_cast<void*>(&PlaceInitUpload), createResource);
+		Patch(vtable, 14, reinterpret_cast<void*>(&CreateOutputHeap), createHeap);
+		Patch(vtable, 19, reinterpret_cast<void*>(&TrackScatterView), createUav);
+	});
+#else
+	(void)device;
+#endif
 }
 
 WaveMatrix::AmdLayout WaveMatrix::Layout()

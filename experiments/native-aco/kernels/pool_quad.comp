@@ -1,0 +1,93 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+
+// A lane quartet owns the four convolution positions of one pooled pixel.
+// The two halves of a wave own complementary octets of its output channels.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Geometry {
+    uint outWidth, outHeight, dstPitch, dstRows, srcPitch, channelCount;
+};
+layout(set=0,binding=0,std430) readonly buffer Filter { uint coefficients[]; };
+layout(set=0,binding=1,std430) readonly buffer Affine { float scaleBias[]; };
+layout(set=0,binding=2,std430) writeonly buffer Result { uvec2 octets[]; };
+#ifdef FROM_BUFFER
+layout(set=0,binding=3,std430) readonly buffer Source { uvec4 pixel[]; };
+#else
+layout(set=1,binding=0) uniform utexture2D features;
+#endif
+
+#define FilterFragment coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define FeatureFragment coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define SumFragment coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+
+const uint span=18;
+shared uvec2 samples[2][span*span];
+
+FeatureFragment feature(uint location, uint halfWave) {
+    uvec2 words=samples[halfWave][location];
+    FeatureFragment result;
+    [[unroll]] for (uint i=0;i<8;i++)
+        result[i]=int8_t(words[i/4]>>(8*(i%4)));
+    return result;
+}
+
+void main() {
+    uvec2 base=gl_WorkGroupID.xy*8;
+    for(uint n=gl_LocalInvocationIndex;n<span*span;n+=gl_WorkGroupSize.x) {
+        uvec2 padded=2*base+uvec2(n%span,n/span);
+#ifdef FROM_BUFFER
+        // Input rows have a one-pixel halo plus padding. The last partial workgroup
+        // only needs source rows through the halo of the last convolution row.
+        uvec4 value=uvec4(0);
+        if(padded.x<srcPitch && padded.y<=2*outHeight+1)
+            value=pixel[padded.y*srcPitch+padded.x];
+#else
+        ivec2 pos=ivec2(padded)-1;
+        uvec4 value=uvec4(0);
+        if(all(greaterThanEqual(pos,ivec2(0))) && all(lessThan(pos,textureSize(features,0))))
+            value=texelFetch(features,pos,0);
+        value+=0x80808080u;
+#endif
+        samples[0][n]=value.xy;
+        samples[1][n]=value.zw;
+    }
+    barrier();
+    uint lane=gl_SubgroupInvocationID, halfWave=lane/16;
+    uint groupOfFour=(lane%16)/4;
+    uint microX=2*groupOfFour+(lane&1u);
+    uint microY=4*gl_SubgroupID+((lane>>1)&1u);
+    uint address=microY*span+microX;
+    SumFragment sums[4];
+    [[unroll]] for(uint j=0;j<4;j++) sums[j]=SumFragment(0);
+    [[unroll]] for(uint tap=0;tap<9;tap++) {
+        FilterFragment coeff;
+        coopMatLoad(coeff,coefficients,(9*gl_WorkGroupID.z+tap)*64,4,gl_CooperativeMatrixLayoutRowMajor);
+        uint at=address+tap%3+span*(tap/3);
+        [[unroll]] for(uint j=0;j<4;j++) {
+            FeatureFragment inputTile=feature(at+8*(j%2)+2*span*(j/2),halfWave);
+            sums[j]=coopMatMulAdd(coeff,inputTile,sums[j]);
+        }
+    }
+    [[unroll]] for(uint j=0;j<4;j++) {
+        uvec2 packed=uvec2(0);
+        [[unroll]] for(uint i=0;i<8;i++) {
+            int m=sums[j][i];
+            m=max(m,subgroupShuffleXor(m,1));
+            m=max(m,subgroupShuffleXor(m,2));
+            uint c=16*gl_WorkGroupID.z+8*halfWave+i;
+            float realValue=float(m)*scaleBias[c]+scaleBias[channelCount+c];
+            packed[i/4]|=uint(clamp(int(realValue),0,127))<<(8*(i%4));
+        }
+        uvec2 xy=base+uvec2(groupOfFour+4*(j%2),2*gl_SubgroupID+j/2);
+        if((lane&3u)==0 && xy.x<outWidth && xy.y<outHeight) {
+            uint cell=(gl_WorkGroupID.z*dstRows+xy.y+1)*dstPitch+xy.x+1;
+            octets[2*cell+halfWave]=packed;
+        }
+    }
+}

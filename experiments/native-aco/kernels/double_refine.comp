@@ -1,0 +1,94 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+#extension GL_EXT_control_flow_attributes : require
+#ifdef REFINE_LAYOUT
+#extension GL_GOOGLE_include_directive : require
+#include "refine_layout.glsl"
+#endif
+
+// Two neighboring output rows use four unique source rows. Their weights
+// and the two overlapping rows of input fragments stay in wave registers.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Shape { uint width,height,pitch,rows,positive,shifts,limit; };
+layout(set=0,binding=0,std430) readonly buffer Filters { uint weights[]; };
+layout(set=0,binding=1,std430) readonly buffer Parameters { ivec2 affine[]; };
+layout(set=0,binding=2,std430) writeonly buffer Output { uvec2 encoded[]; };
+layout(set=0,binding=3,std430) readonly buffer Input { uvec2 activation[]; };
+
+#define A coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define B coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define C coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+
+uint location(uint block,uint x,uint y) {
+#ifdef REFINE_LAYOUT
+    return activationIndex(block,4,x,y,pitch);
+#else
+    return (block*rows+y)*pitch+x;
+#endif
+}
+B fragment(uvec2 words) {
+    B tile;
+#ifdef UNPACK_BYTES
+    [[unroll]] for(uint k=0;k<8;k++) tile[k]=unpack8(int(words[k/4]))[k%4];
+#else
+    [[unroll]] for(uint k=0;k<8;k++) tile[k]=int8_t(words[k/4]>>(8*(k%4)));
+#endif
+    return tile;
+}
+int scaled(int x,int scale,uint shift) {
+    return int(uint(x)*uint(scale)+(1u<<((shift-1u)&31)))>>shift;
+}
+void main() {
+    uint lane=gl_SubgroupInvocationID,col=lane%16,halfWave=lane/16;
+    uint x=16*gl_WorkGroupID.x+col,top=8*gl_WorkGroupID.y+2*gl_SubgroupID;
+    uint first=PACK*gl_WorkGroupID.z;
+    C sums[PACK][2];
+    [[unroll]] for(uint o=0;o<PACK;o++) {
+        sums[o][0]=C(0);
+        sums[o][1]=C(0);
+    }
+    for(uint b=0;b<4;b++) {
+        B window[4][3];
+        [[unroll]] for(uint row=0;row<4;row++) {
+            uint sy=min(top+row,height+1);
+#ifdef COLUMN_LOAD
+            [[unroll]] for(uint dx=0;dx<3;dx++)
+                coopMatLoad(window[row][dx],activation,2*location(b,16*gl_WorkGroupID.x+dx,sy),2,gl_CooperativeMatrixLayoutColumnMajor);
+#else
+            uvec2 middle=activation[2*location(b,min(x+1,width+1),sy)+halfWave];
+            uvec2 left=subgroupShuffleUp(middle,1),right=subgroupShuffleDown(middle,1);
+            if(col==0) left=activation[2*location(b,min(x,width+1),sy)+halfWave];
+            if(col==15) right=activation[2*location(b,min(x+2,width+1),sy)+halfWave];
+            window[row][0]=fragment(left);
+            window[row][1]=fragment(middle);
+            window[row][2]=fragment(right);
+#endif
+        }
+        [[unroll]] for(uint tap=0;tap<9;tap++) {
+            [[unroll]] for(uint o=0;o<PACK;o++) {
+                A filterTile;
+                coopMatLoad(filterTile,weights,(((first+o)*9+tap)*4+b)*64,4,gl_CooperativeMatrixLayoutRowMajor);
+                sums[o][0]=coopMatMulAdd(filterTile,window[tap/3][tap%3],sums[o][0]);
+                sums[o][1]=coopMatMulAdd(filterTile,window[1+tap/3][tap%3],sums[o][1]);
+            }
+        }
+    }
+    [[unroll]] for(uint o=0;o<PACK;o++) {
+        uvec2 outputWords[2]=uvec2[2](uvec2(0),uvec2(0));
+        [[unroll]] for(uint k=0;k<8;k++) {
+            ivec2 p=affine[16*(first+o)+8*halfWave+k];
+            [[unroll]] for(uint row=0;row<2;row++) {
+                int v=clamp(sums[o][row][k]+p.x,-int(limit),int(limit)-1);
+                int q=scaled(max(v,0),int(positive),shifts&31)+scaled(min(v,0),p.y,(shifts>>8)&31);
+                outputWords[row][k/4]|=(uint(clamp(q,-128,127))&255)<<(8*(k%4));
+            }
+        }
+        [[unroll]] for(uint row=0;row<2;row++)
+            if(x<width && top+row<height)
+                encoded[2*location(first+o,x+1,top+row+1)+halfWave]=outputWords[row];
+    }
+}

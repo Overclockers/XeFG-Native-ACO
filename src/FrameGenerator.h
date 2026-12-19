@@ -1,13 +1,17 @@
 #pragma once
 
+#include "DirectOutput.h"
 #include "NGX.h"
+#include "NetworkPort.h"
 #include "Timing.h"
-#include "WaveMatrix.h"
 #include "XeFG.h"
 
 #include <wrl/client.h>
 
+#include <future>
 #include <memory>
+#include <array>
+#include <string>
 
 using Microsoft::WRL::ComPtr;
 
@@ -18,7 +22,7 @@ public:
 	// 6x
 	static constexpr uint32_t MaxFrames = 5;
 
-	explicit FrameGenerator(ID3D12Device* device) : device(device) {}
+	explicit FrameGenerator(ID3D12Device* device) : device(device), acoDevice(NetworkPort::AcoDevice(device)) {}
 
 	// Called once per generated frame, DLSSG.MultiFrameIndex 1 starts a new real frame
 	NGXResult Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
@@ -33,6 +37,7 @@ private:
 		uint32_t initFlags = 0;
 		uint32_t uiMode = XEFGD_UI_MODE_AUTO;
 		int32_t model = 0;
+		bool dedicatedAco = false; // Init reserves output descriptors for this backend.
 		WaveMatrix::Path waveMatrix = WaveMatrix::Path::None; // int8 wave matrices for the default network
 
 		bool operator==(const Settings&) const = default;
@@ -45,8 +50,10 @@ private:
 		ComPtr<ID3D12Resource> hudless;
 		ComPtr<ID3D12Resource> depth;
 		ComPtr<ID3D12Resource> mvecs;
+		DirectOutput::LumaCache luma;
 		xefgd_frame_t data{};
 		bool valid = false;
+		bool cameraR10 = false;
 		bool halved = false;    // depth and mvecs are half-size ones CaptureHalf wrote
 		bool padSplat = false;  // XeFG's motion vector splat is recorded as the dll's padded one
 	};
@@ -54,6 +61,8 @@ private:
 	struct Context
 	{
 		xefgd_handle_t handle = nullptr;
+		using Outputs = std::array<ComPtr<ID3D12Resource>, MaxFrames>;
+		std::future<Outputs> pendingOutputs;
 		ComPtr<ID3D12Resource> outputs[MaxFrames];
 		xefgd_2d_t outputBases[MaxFrames]{};
 
@@ -63,6 +72,8 @@ private:
 
 		// The previous and the current real frame can be interpolated
 		bool pairValid = false;
+		std::array<std::string, MaxFrames> lastRoute{};
+		unsigned loggedRoutes = 0;
 
 		~Context();
 	};
@@ -70,6 +81,7 @@ private:
 	enum class InterpolateResult
 	{
 		Interpolated,
+		Direct,
 		Skipped, // no usable pair, the real frame is shown instead
 		Failed,
 	};
@@ -96,19 +108,28 @@ private:
 		uint32_t thickness = 0;
 	};
 
-	bool CreateContext();
+	bool CreateContext(uint32_t count);
 	void DrawProgressBar(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* target, uint32_t done, uint32_t total);
-	void CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
+	void CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params, ID3D12Resource* outputReal);
 	bool HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs, const xefgd_frame_t& data) const;
 	bool CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs, bool depthInverted,
 		Frame& frame);
-	InterpolateResult Interpolate(ID3D12GraphicsCommandList* cmdList, D3D12_RESOURCE_DESC outputDesc,
+	InterpolateResult Interpolate(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output, bool distinct,
 		uint32_t frameIndex, uint32_t frameCount, float time);
 
 	ComPtr<ID3D12Device> device;
+	NetworkPort::AcoDeviceInfo acoDevice;
+	// Latched with the real input frame so every phase of a batch records the same backend.
+	WaveMatrix::Path portPath = WaveMatrix::Path::None;
+	const char* acoReason = nullptr;
+	NetworkPort::PhaseInfo phaseInfo;
+	uint32_t timedCount = 0;
+	bool timedShare = false, timedHalf = false, timedPort = false;
+	bool debugLines = false;
 	Settings settings;
 	std::shared_ptr<Context> context;
 	Bar bar;
+	NetworkPort::AcoStatus aco = NetworkPort::AcoStatus::Waiting;
 	HalfPass halfPass;
 	GpuTimer timer;
 	bool createFailed = false; // retried when the settings change
