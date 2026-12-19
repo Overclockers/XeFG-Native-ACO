@@ -11,6 +11,7 @@
 
 #include <DirectXMath.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <numbers>
@@ -497,6 +498,16 @@ void FrameGenerator::DrawProgressBar(ID3D12GraphicsCommandList* cmdList, ID3D12R
 	Barrier(cmdList, target, D3D12_RESOURCE_STATE_COPY_DEST, OutputState);
 }
 
+static bool SupportedAcoOutput(uint32_t w, uint32_t h)
+{
+	constexpr std::pair<uint32_t, uint32_t> outputs[] = {
+		{1280, 720}, {1600, 900}, {1920, 1080}, {1920, 1200}, {2560, 1080},
+		{2560, 1440}, {2560, 1600}, {2880, 1620}, {2880, 1800}, {3200, 1800},
+		{3440, 1440}, {3840, 1080}, {3840, 1600}, {3840, 2160}, {5120, 1440},
+	};
+	return std::ranges::find(outputs, std::pair{w, h}) != std::end(outputs);
+}
+
 static xefgd_resource_t Subrect(const NGXParameter& params, const char* name, ID3D12Resource* resource)
 {
 	auto key = [name](const char* field) { return std::format("DLSSG.{}Subrect{}", name, field); };
@@ -737,8 +748,9 @@ static WaveMatrix::Path PickWaveMatrix(ID3D12Device* device, int32_t model, bool
 bool FrameGenerator::CreateContext(uint32_t count)
 {
     const auto& sdk = XeFG::Library();
-	const bool reserveOutput = settings.dedicatedAco && sdk.knownBuild && sdk.major == 1 && sdk.minor == 3 && sdk.patch == 1;
-    const bool poolUploads = reserveOutput &&
+	const bool reserveOutput = settings.outputHooks && sdk.knownBuild && sdk.major == 1 && sdk.minor == 3 && sdk.patch == 1;
+    // Navi 31 only needs descriptor space for the final compose. Keep SDK allocations intact.
+    const bool poolUploads = reserveOutput && !NetworkPort::ReducedAcoSet(acoDevice.expected) &&
         settings.width == 3840 && settings.height == 2160 && settings.format == DXGI_FORMAT_R10G10B10A2_UNORM;
     const bool prepareTextureHeap = count > 1 && poolUploads && settings.model == XeFGModel &&
         settings.initFlags == XEFGD_INIT_FLAG_INVERTED_DEPTH && settings.uiMode == XEFGD_UI_MODE_AUTO;
@@ -829,35 +841,20 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const char* block = NetworkPort::AcoBlockReason(acoDevice.support);
 	if (!block && NetworkPort::ReducedAcoSet(acoDevice.expected))
 	{
-		const auto& sdkP0 = XeFG::Library();
-		auto exact = [&](const char* name, ID3D12Resource* texture, UINT w, UINT h) {
-			if (!texture) return false;
-			const auto rect = Subrect(params, name, texture);
-			return !rect.base.x && !rect.base.y && rect.size.x == w && rect.size.y == h &&
-				texture->GetDesc().Width == w && texture->GetDesc().Height == h;
-		};
-		if (!sdkP0.knownBuild || sdkP0.major != 1 || sdkP0.minor != 3 || sdkP0.patch != 1)
-			block = "This ACO path requires a recognized XeFG 1.3.1 build.";
-		else if (wanted.width != 3840 || wanted.height != 2160 || !exact("Backbuffer", backbuffer, 3840, 2160))
-			block = "This ACO path requires a full 3840x2160 backbuffer and output.";
-		else if (wanted.format != DXGI_FORMAT_R10G10B10A2_UNORM || backbuffer->GetDesc().Format != wanted.format)
-			block = "This ACO path requires R10G10B10A2_UNORM input and output.";
-		else if (params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1) != 3)
-			block = "This ACO path requires 4X frame generation.";
-		// These inputs are already smaller than the backbuffer. HalfUsable is
-		// false even if the player saved the half-res option in another game.
-		else if (!exact("Depth", depth, 2560, 1440) || !exact("MVecs", mvecs, 2560, 1440))
-			block = "This ACO path requires full 2560x1440 depth and motion vectors.";
-		else if (!depthInverted)
-			block = "This ACO path requires reverse depth.";
-		else if (wanted.initFlags & XEFGD_INIT_FLAG_JITTERED_MV)
-			block = "This ACO path requires motion vectors without jitter.";
-		else if (hudless)
-			block = "Enable UI interpolation for this ACO path.";
+		const auto& sdk = XeFG::Library();
+		if (!sdk.knownBuild || sdk.major != 1 || sdk.minor != 3 || sdk.patch != 1)
+			block = "Navi 31 ACO requires a recognized XeFG 1.3.1 build.";
+		else if (wanted.model != XeFGModel)
+			block = "Navi 31 ACO requires the default XeFG network.";
+		else if (!SupportedAcoOutput(wanted.width, wanted.height))
+			block = "Unsupported Navi 31 ACO output resolution.";
+		else if (wanted.format != DXGI_FORMAT_R10G10B10A2_UNORM &&
+			wanted.format != DXGI_FORMAT_R8G8B8A8_UNORM && wanted.format != DXGI_FORMAT_B8G8R8A8_UNORM)
+			block = "Navi 31 ACO requires R10, RGBA8 or BGRA8 output.";
 		else if (Plugin::options.debugLines)
-			block = "Disable Debug lines for this ACO path.";
-		else if (!Plugin::options.shareFlows)
-			block = "Enable Share flow nets between fake frames for this ACO path.";
+			block = "Disable Debug lines for Navi 31 ACO.";
+		// Evaluate both captured frames in Interpolate. Nonstandard input
+		// rectangles and flags can still use the network with SDK image passes.
 	}
 	if (!block && acoDevice.support == AcoSupport::NeedsTest && portEnabled && (requested || backend == NetworkPort::BackendOverride::Other) &&
 		wanted.model == XeFGModel && amdRequested && !WaveMatrix::DisabledByEnvironment())
@@ -868,7 +865,16 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	Plugin::dedicatedAcoBlock = block;
 	wanted.dedicatedAco = wantAco && !block && (acoDevice.support == AcoSupport::Known || acoDevice.support == AcoSupport::Passed) &&
 		portPath == WaveMatrix::Path::AmdIntrinsics && WaveMatrix::Layout() == acoDevice.expected;
-	if (wanted.dedicatedAco && !settings.dedicatedAco)
+	const bool navi31 = NetworkPort::ReducedAcoSet(acoDevice.expected);
+	const bool directAvailable = navi31 && SupportedAcoOutput(wanted.width, wanted.height) &&
+		wanted.uiMode == XEFGD_UI_MODE_AUTO && wanted.initFlags == XEFGD_INIT_FLAG_INVERTED_DEPTH;
+	Plugin::navi31DirectAvailable = directAvailable;
+	const bool tailAvailable = directAvailable && wanted.format == DXGI_FORMAT_R10G10B10A2_UNORM &&
+		((wanted.width == 2560 && wanted.height == 1440) || (wanted.width == 3840 && wanted.height == 2160));
+	Plugin::navi31TailAvailable = tailAvailable;
+	wanted.navi31TailFusion = wanted.dedicatedAco && tailAvailable && Plugin::options.navi31TailFusion;
+	wanted.outputHooks = wanted.dedicatedAco && (!navi31 || (directAvailable && Plugin::options.navi31DirectOutput));
+	if (wanted.outputHooks && !settings.outputHooks)
 		WaveMatrix::EnableAcoHooks(device.Get());
 
 	// Decide whether to skip the real copy only after the device tests and path selection.
@@ -883,8 +889,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		backend == NetworkPort::BackendOverride::Other ? "The startup environment overrides the menu." :
 		WaveMatrix::DisabledByEnvironment() ? "Wave matrices disabled by DLSSG_TO_XEFG_WMMA=0." :
 		!portEnabled ? "Network port is disabled." :
-		!requested ? "Dedicated ACO is disabled in Settings." :
 		block ? block :
+		!requested ? "Dedicated ACO is disabled in Settings." :
 		wanted.model != XeFGModel ? "ACO needs the default XeFG network." :
 		!wanted.dedicatedAco ? "AMD intrinsics are unavailable or another matrix path is selected." : nullptr;
 
@@ -1105,46 +1111,48 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const bool tenBit = settings.format == DXGI_FORMAT_R10G10B10A2_UNORM;
 	const bool eightBit = settings.format == DXGI_FORMAT_R8G8B8A8_UNORM || settings.format == DXGI_FORMAT_B8G8R8A8_UNORM;
 	const bool uhd = w == 3840 && h == 2160;
-	const bool standard = uhd && rw == 2560 && rh == 1440;
-	const bool native = rw == w && rh == h;
-	// Evaluate both effective rectangles. XeFG can use different render sizes for a pair.
-	auto testedSize = [&](uint32_t x, uint32_t y) {
-		if (uhd)
-			return (x == 2560 && y == 1440) || (x == 1920 && y == 1080) ||
-				(x == 2227 && y == 1253) || (x == 2228 && y == 1254) || (x == 1280 && y == 720);
-		if (w == 2560 && h == 1440)
-			return ((x == 1706 || x == 1707) && y == 960) || (x == 1280 && y == 720);
-		if (w == 1920 && h == 1080)
-			return (x == 1280 && y == 720) || (x == 960 && y == 540);
-		return w == 3440 && h == 1440 && x == 2293 && y == 960;
+	const bool supportedOutput = SupportedAcoOutput(w, h);
+	// The generic XeFG image kernels read each frame's render extent from constants.
+	// Use the active rectangles, including odd sizes, independently of allocation padding.
+	auto scaled = [&](uint32_t x, uint32_t y) {
+		return x >= w / 3 && y >= h / 3 && x < w && y < h;
+	};
+	auto fits = [](const xefgd_resource_t& r) {
+		if (!r.pResource) return false;
+		const auto desc = r.pResource->GetDesc();
+		return uint64_t(r.base.x) + r.size.x <= desc.Width && uint64_t(r.base.y) + r.size.y <= desc.Height;
 	};
 	auto supportedFrame = [&](const xefgd_frame_t& f) {
 		const auto& depth = f.depth;
 		const auto& mv = f.motionVectors;
-		if (!fullInput(f.backBuffer, w, h) || !testedSize(depth.size.x, depth.size.y) ||
+		if (!supportedOutput || !fullInput(f.backBuffer, w, h) || !fits(f.backBuffer) || !scaled(depth.size.x, depth.size.y) ||
 			depth.size.x != mv.size.x || depth.size.y != mv.size.y ||
-			depth.base.x != mv.base.x || depth.base.y != mv.base.y)
+			depth.base.x != mv.base.x || depth.base.y != mv.base.y || !fits(depth) || !fits(mv))
 			return false;
 		if (!depth.base.x && !depth.base.y) return true;
-		auto fits = [](const xefgd_resource_t& r) {
-			const auto desc = r.pResource->GetDesc();
-			return uint64_t(r.base.x) + r.size.x <= desc.Width && uint64_t(r.base.y) + r.size.y <= desc.Height;
-		};
-		return uhd && tenBit && depth.size.x == 2227 && depth.size.y == 1253 && fits(depth) && fits(mv);
+		return uhd && tenBit && depth.size.x == 2227 && depth.size.y == 1253;
 	};
+	const bool prevSupported = supportedFrame(params.prev), nextSupported = supportedFrame(params.next);
 	const bool inverted = settings.initFlags == XEFGD_INIT_FLAG_INVERTED_DEPTH;
 	const bool supportedCount = frameCount >= 1 && frameCount <= MaxFrames;
-	const bool nativeAuto = settings.uiMode == XEFGD_UI_MODE_AUTO && supportedCount &&
-		(inverted || settings.initFlags == 0 ||
-		 settings.initFlags == (XEFGD_INIT_FLAG_INVERTED_DEPTH | XEFGD_INIT_FLAG_JITTERED_MV));
-	const bool nativeHudless = settings.uiMode == XEFGD_UI_MODE_BACKBUFFER_HUDLESS && supportedCount &&
-		(inverted || settings.initFlags == (XEFGD_INIT_FLAG_INVERTED_DEPTH | XEFGD_INIT_FLAG_JITTERED_MV)) &&
-		fullInput(params.prev.hudlessColor, 3840, 2160) && fullInput(params.next.hudlessColor, 3840, 2160);
-	// Only use image kernels for known SDK variants. In particular, native-resolution
-	// motion vectors select a different feature shader from upscaled inputs.
-	const bool extendedModes = standard && tenBit && fullInput(params.prev.depth, 2560, 1440);
-	const bool supportedMode = extendedModes ? nativeAuto || nativeHudless : nativeAuto && inverted;
-	const char* imageReason = !sdk.knownBuild || sdk.major != 1 || sdk.minor != 3 || sdk.patch != 1 ?
+	const bool jittered = settings.initFlags == (XEFGD_INIT_FLAG_INVERTED_DEPTH | XEFGD_INIT_FLAG_JITTERED_MV);
+	const bool autoUi = settings.uiMode == XEFGD_UI_MODE_AUTO;
+	const bool hudless = settings.uiMode == XEFGD_UI_MODE_BACKBUFFER_HUDLESS &&
+		fullInput(params.prev.hudlessColor, w, h) && fullInput(params.next.hudlessColor, w, h) &&
+		fits(params.prev.hudlessColor) && fits(params.next.hudlessColor);
+	const bool supportedMode = supportedCount && (autoUi || hudless) &&
+		(inverted || (tenBit && (jittered || (autoUi && settings.initFlags == 0))));
+	// Native-resolution motion vectors select a different XeFG feature shader.
+	const auto prevSize = params.prev.depth.size;
+	const bool native = (rw == w && rh == h) || (prevSize.x == w && prevSize.y == h);
+	// Offline A/B check for Navi 31. This can only disable image kernels.
+	static const bool networkOnly = [] {
+		wchar_t value[2]{};
+		return GetEnvironmentVariableW(L"DLSSG_TO_XEFG_NAVI31_NETWORK_ONLY", value, 2) == 1 && value[0] == L'1';
+	}();
+	const bool navi31 = NetworkPort::ReducedAcoSet(acoDevice.expected);
+	const char* imageReason = navi31 && networkOnly ? "Navi 31 network-only diagnostic enabled." :
+		!sdk.knownBuild || sdk.major != 1 || sdk.minor != 3 || sdk.patch != 1 ?
 		"Image kernels require a recognized XeFG 1.3.1 build." :
 		!tenBit && !eightBit ? "No image kernels for this output format." :
 		TypedFormat(params.prev.backBuffer.pResource->GetDesc().Format) != settings.format ||
@@ -1152,9 +1160,10 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		debugLines ? "XeFG debug lines are enabled." :
 		context->frames[0].halved || context->frames[1].halved ? "Half-resolution input conversion is active." :
 		native ? "Native-resolution motion vectors use a different XeFG feature shader." :
-		!testedSize(rw, rh) || !testedSize(params.prev.depth.size.x, params.prev.depth.size.y) ?
-			"Unsupported output or depth / motion-vector resolution." :
-		!supportedFrame(params.prev) || !supportedFrame(params.next) ? "Unsupported offsets or mismatched input rectangles." :
+		!supportedOutput ? "Unsupported output resolution." :
+		!scaled(rw, rh) || !scaled(prevSize.x, prevSize.y) ? "Unsupported depth / motion-vector scale." :
+		!prevSupported || !nextSupported ? "Unsupported offsets, bounds or mismatched input rectangles." :
+		settings.uiMode == XEFGD_UI_MODE_BACKBUFFER_HUDLESS && !hudless ? "Both HUDless inputs must cover the full output." :
 		!supportedMode ? "Unsupported UI, depth or motion-vector flags." :
 		nullptr;
 	if (dedicatedAco)
@@ -1176,12 +1185,16 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		supplied.Width == settings.width && supplied.Height == settings.height &&
 		supplied.DepthOrArraySize == 1 && supplied.MipLevels == 1 && supplied.SampleDesc.Count == 1 &&
 		(supplied.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-	// Tail fusion and luma reuse can write to XeFG's private UAV even without redirection.
-	DirectOutput::Scope direct(dedicatedAco && nativeImages, canRedirect ? output : nullptr);
-	// XeFG 1.3.1 consumes the tail once in each full-camera composition on this path.
-	direct.fuseTail = uhd && nativeImages && settings.uiMode == XEFGD_UI_MODE_AUTO &&
-		mark == NetworkPort::ColorMark::WithCamera && !debugLines;
-	if (frameIndex == 1 && mark == NetworkPort::ColorMark::WithCamera && nativeImages)
+	// Navi 31 can redirect a full final compose only. Keep the SDK's private
+	// output array available for scene cuts, missing views and incompatible phases.
+	const bool useOutputHooks = settings.outputHooks && nativeImages;
+	// Fusion can write to the SDK's private target without reserving direct-output views.
+	const bool fuseTail = (navi31 ? settings.navi31TailFusion && nativeImages : uhd && useOutputHooks) &&
+		settings.uiMode == XEFGD_UI_MODE_AUTO && mark == NetworkPort::ColorMark::WithCamera && !debugLines;
+	DirectOutput::Scope direct(useOutputHooks || fuseTail, useOutputHooks && canRedirect ? output : nullptr);
+	direct.fuseTail = fuseTail;
+		direct.outputIndex = frameIndex - 1;
+	if (frameIndex == 1 && mark == NetworkPort::ColorMark::WithCamera && useOutputHooks && !navi31)
 	{
 		direct.previousLuma = &context->frames[context->current ^ 1].luma;
 		direct.currentLuma = &context->frames[context->current].luma;
@@ -1195,7 +1208,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
     const auto& prev = context->frames[context->current ^ 1];
     const auto& next = context->frames[context->current];
     auto route = std::format("dedicated={} nativeImages={} prevSupported={} nextSupported={} prevCameraR10={} nextCameraR10={} prevHalf={} nextHalf={} distinct={} output={}x{} fmt{} flags{:X} scope={} fuseEligible={} debug={}",
-        dedicatedAco, dedicatedAco && nativeImages, supportedFrame(params.prev), supportedFrame(params.next), prev.cameraR10, next.cameraR10, prev.halved, next.halved,
+        dedicatedAco, dedicatedAco && nativeImages, prevSupported, nextSupported, prev.cameraR10, next.cameraR10, prev.halved, next.halved,
         distinct, supplied.Width, supplied.Height, UINT(supplied.Format), UINT(supplied.Flags), DirectOutput::Scope::current == &direct,
         direct.fuseTail, debugLines);
 	if (acoReason) route += std::format(" reason={}", acoReason);
@@ -1215,7 +1228,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
     auto result = XeFG::Execute(context->handle, cmdList, params, time);
 	aco = NetworkPort::End(result == XEFGD_RESULT_SUCCESS, frameIndex, frameCount, phaseInfo);
 	phaseInfo.direct = direct.written;
-	if (aco == NetworkPort::AcoStatus::Dedicated && !direct.written)
+	if (aco == NetworkPort::AcoStatus::Dedicated && useOutputHooks && !direct.written)
 		acoReason = !canRedirect ? "Output cannot be used as a direct UAV." : "No direct output view available. Using a copy.";
 	if (aco == NetworkPort::AcoStatus::NetworkOnly && !acoReason)
 		acoReason = "Could not verify every image pass for this phase.";

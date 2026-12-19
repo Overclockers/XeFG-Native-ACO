@@ -10,13 +10,15 @@ This AMD-focused fork of [FakeMichau/dlssg-to-xefg](https://github.com/FakeMicha
 
 Dedicated ACO requires **Windows x64 and native DirectX 12**.
 
-- **RX 9070 series** (`1002:7550`) — tested on the 9070 XT at 4K, 2×–6×.
-- **RX 7900 series** (`1002:744C`) — experimental 4K 4× only. Untested on physical cards. Black screens or driver resets are possible.
+- **RX 9070 series** (`1002:7550`) — [15 output sizes and multiple input scales](experiments/native-aco/results/aco-hudless.csv) tested on a 9070 XT.
+- **RX 7900 series** (`1002:744C`) — experimental 2×–6× in the current source. A 7900 XTX user confirmed the previous copy path worked at 1440p 3×. The [layout replay results](experiments/native-aco/results/navi31-all.csv) were obtained on a 9070 XT. Test offline before enabling the new direct path on a 7900. Incorrect frames, black screens or driver resets are possible.
 
 <details>
 <summary>RX 7900 requirements</summary>
 
-Use the default XeFG 1.3.1 model at 4× with dynamic resolution off. The game must supply full-frame 3840×2160 `R10G10B10A2_UNORM` color input and output, 2560×1440 reversed depth and matching jitter-free motion vectors. Enable `Share flow nets between fake frames` and `UI interpolation`. Disable `Debug lines`.
+Use a recognized XeFG 1.3.1 build, its default network, AMD intrinsics and no debug lines. Supported formats include R10, RGBA8 and BGRA8. The generic image path accepts matching depth and motion-vector rectangles from one third of each output dimension (rounded down) to below native size. Auto and full-frame HUDless inputs are supported. At all 15 supported resolutions with Auto UI, reversed depth and jitter-free motion vectors, the optional `Direct output (Navi 31, experimental)` checkbox skips the final copy on compatible targets. It defaults to off. A saved opt-in from the 1440p build applies to all supported sizes. Incompatible targets and HUDless use the copy path. The [Navi 31 tail fusion test build](experiments/native-aco/results/navi31-tail.md) enables fusion by default on compatible 2560×1440 and 3840×2160 R10 frames. Standard builds default to off. The two settings are independent.
+
+The published v4 preview below still limits the 7900 to 4K 4× with 2560×1440 inputs. It predates these changes.
 
 </details>
 

@@ -90,6 +90,7 @@ namespace DirectOutput
         InitTextureHeap* textureHeap = nullptr;
 		bool written = false;
 		bool fuseTail = false;
+		UINT outputIndex = 0; // XeFG composition constant 16, zero-based within the pair.
 		LumaCache* previousLuma = nullptr;
 		LumaCache* currentLuma = nullptr;
 

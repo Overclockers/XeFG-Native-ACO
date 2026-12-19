@@ -1,13 +1,28 @@
-"""Rebuild the SDK image and fused tail kernels for the fixed 4K R10 replay."""
+"""Rebuild Navi 31 SDK image kernels from the original development fixtures."""
 import json
 import struct
 import zipfile
 import msgpack
 
 
-def images(build, out, emu, control=False):
+# Same mapped inputs as the corresponding generic gfx1201 resources.
+# Each directory contains mapped.spv, pal.note, entry.s, body.bin and public.elf.
+GENERIC = {
+    741: ('r362/scatter', 'forward-scatter'),
+    742: ('r362/padded', 'forward-padded'),
+    744: ('r430/gate', 'feature-forward-sdk-rounding'),
+    745: ('r623/variants/bias', 'feature-jitter-sdk-rounding'),
+    746: ('r458/control', 'feature-hudless-sdk-rounding'),
+    790: ('aco-p01/feature8', 'feature-8bit'),
+    791: ('aco-p01/compose8', 'compose-8bit'),
+}
+
+
+def images(build, out, emu, control=False, fixtures=None):
     b = build
-    archives = b.HERE/'results'
+    fixtures = fixtures or b.ROOT
+    archives = fixtures/'experiments/native-aco/results'
+    objects = fixtures/'obj'
 
     def get(archive, path):
         with zipfile.ZipFile(archives/f'round{archive}.zip') as z:
@@ -28,7 +43,7 @@ def images(build, out, emu, control=False):
     b.exporter(out/'image.c',out/'reference-export',True)
     icds = {}
     for name, tag in [('public-inline','r362'),('public-spill','r238')]:
-        lib = b.ROOT/'obj'/tag/'driver/libvulkan_radeon.so'
+        lib = objects/tag/'driver/libvulkan_radeon.so'
         cfg = json.loads((lib.parent/'compile-only.json').read_bytes())
         cfg['ICD']['library_path'] = str(lib)
         icds[name] = out/(name+'.json')
@@ -48,18 +63,30 @@ def images(build, out, emu, control=False):
 
     m = {job['id']:job for job in json.loads(get(original,'manifest.json'))}
     m[734], = json.loads(get('228-scatter','manifest.json'))
-    for i in (730,731,732,733,734,736,751,758,783):
+    scatter = json.loads((objects/'r362/materials/manifest.json').read_bytes())
+    m.update({job['id']:job for job in scatter if job['id'] in (741,742)})
+    for i in (730,731,732,733,734,736,751,758,759,783,*GENERIC):
         folder = out/str(i)
         folder.mkdir()
         spv = folder/'mapped.spv'
-        if i == 758:
+        if i in GENERIC:
+            path, name = GENERIC[i]
+            src = objects/path
+            assert (src/'public.elf').read_bytes() == (b.HERE/'elf'/f'{name}.elf').read_bytes(), i
+            spv.write_bytes((src/'mapped.spv').read_bytes())
+            note, asm = (src/'pal.note').read_bytes(), (src/'entry.s').read_bytes()
+            base = i if i in (741,742) else 736 if i == 791 else 735
+            job = dict(m[base], body_sha256=b.sha((src/'body.bin').read_bytes()))
+        elif i in (758,759):
             defines = ['-D'+d for d in ('CACHE_COLUMNS=16','TILE_HEIGHT=8','COLUMN_LOAD=1','BLEND_SHIFT=1',
                                          'PADDED_READS=1','INTERIOR_TILES=1')]
+            if i == 759:
+                defines.append('-DTAIL_1440P=1')
             spv = b.glsl(folder,b.HERE/'kernels/tail_compose.comp',defines,emu,control)
             note, asm = get(tail,'pal.note'), get(tail,'entry.s')
             job = dict(push_bytes=192,tables=['22222','00','3','2','3','0000','2','2'],contract='public-spill')
         elif i == 783:
-            with zipfile.ZipFile(b.DIR/'fixtures.zip') as z:
+            with zipfile.ZipFile(archives.parent/'rdna3/fixtures.zip') as z:
                 spv.write_bytes(z.read('783/mapped.spv'))
                 note, asm = z.read('783/pal.note'), z.read('783/entry.s')
                 job = dict(m[735],body_sha256=b.sha(z.read('783/body.bin')))
@@ -80,7 +107,7 @@ def images(build, out, emu, control=False):
         args = job['push_bytes'],job['tables'],b.TOOLS/'icd.json' if i == 751 else icds[job['contract']]
         wave = job.get('wave',32)
         cfg,user = b.compile_body(folder,spv,out/'reference-export',*args,True,wave)
-        if i != 758:
+        if i not in (758,759):
             assert b.sha((folder/'body.bin').read_bytes()) == job['body_sha256'], i
         regs = user
         if not emu:

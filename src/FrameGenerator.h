@@ -37,7 +37,9 @@ private:
 		uint32_t initFlags = 0;
 		uint32_t uiMode = XEFGD_UI_MODE_AUTO;
 		int32_t model = 0;
-		bool dedicatedAco = false; // Init reserves output descriptors for this backend.
+		bool dedicatedAco = false;
+		bool navi31TailFusion = false;
+		bool outputHooks = false; // Latched for the whole context, including heap creation.
 		WaveMatrix::Path waveMatrix = WaveMatrix::Path::None; // int8 wave matrices for the default network
 
 		bool operator==(const Settings&) const = default;

@@ -28,6 +28,12 @@ namespace Plugin
 		return (vulkan ? d3d12Pick : vulkanPick) ? WaveMatrices::Auto : picked;
 	}
 
+#ifdef XEFG_NAVI31_TAIL_TEST
+	inline constexpr bool DefaultNavi31TailFusion = true;
+#else
+	inline constexpr bool DefaultNavi31TailFusion = false;
+#endif
+
 	struct Options
 	{
 		// Only matters where XeFG would pick the XMX network itself
@@ -38,6 +44,8 @@ namespace Plugin
 		// The dll's own kernels for whole parts of the default network (NetworkPort), on those wave matrices
 		std::atomic_bool networkPort = true;
 		std::atomic_bool dedicatedAco = false;
+		std::atomic_bool navi31DirectOutput = false;
+		std::atomic_bool navi31TailFusion = DefaultNavi31TailFusion;
 		// XeFG interpolates the UI with the scene. Off lets it composite the UI from the game's HUDless color, where
 		// the game gives one
 		std::atomic_bool uiInterpolation = true;
@@ -69,6 +77,8 @@ namespace Plugin
 
 	// The same for the two ways to int8 wave matrices (WaveMatrix)
 	inline std::atomic<const char*> dedicatedAcoBlock = nullptr;
+	inline std::atomic_bool navi31DirectAvailable = false;
+	inline std::atomic_bool navi31TailAvailable = false;
 	inline std::atomic<Xmx> amdIntrinsics = Xmx::Unknown;
 	inline std::atomic<Xmx> linAlg = Xmx::Unknown;
 	// and for Vulkan's int8 cooperative matrices and either API's dot products, which the network port's kernels use

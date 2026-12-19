@@ -395,7 +395,7 @@ namespace
 		bool recordedFeature = false, recordedCompose = false, fused = false;
 		ID3D12DescriptorHeap* activeHeap = nullptr;
 		UINT markedWidth = 0;
-        bool plainFeatureForTail = false;
+		UINT plainTailWidth = 0; // Full output width confirmed by the generic feature pass.
 		PendingTail tail;
 		D3D12_GPU_DESCRIPTOR_HANDLE camera[2]{};
 		UINT cameraX = 0, cameraY = 0;
@@ -529,7 +529,7 @@ namespace
 		std::array<ComPtr<ID3D12PipelineState>, ID_ACO_COMPOSE_8BIT - ID_ACO_LUMA + 1> sdkImages;
 		ComPtr<ID3D12PipelineState> fullCameraCompose;
 		ComPtr<ID3D12PipelineState> wideFeature, fullFrameFeature;
-		NativeAco::Pipeline tailCompose;
+		NativeAco::Pipeline tailCompose, tailCompose1440;
 		NativeAco::Pipeline flow;
 		NativeAco::Pipeline flowCells, scatterClear, lumaSeed, lumaReuse;
 		ComPtr<ID3D12PipelineState> imagePasses[ID_FEATURE_CAMERA_NEIGHBORHOOD_1440 - ID_FEATURE_PACK + 1];
@@ -1536,7 +1536,7 @@ namespace
 		// A specialized build may omit the generic patch PSO. Use the actual
 		// selected pipeline for eligibility and workgroup geometry.
 		const bool specialized = NativeAco::ReducedSet() && (kernel.coarseRows.Active() ||
-			kernel.refineRow.Active() || kernel.refineInput[0][1].Active());
+			kernel.refineRow.Active());
 		if (path==Path::AmdIntrinsics && (kernel.dedicated.Active() || specialized) &&
 			(!NativeAco::Fast() || (dst.width==40 && dst.height==23)))
 		{
@@ -1585,7 +1585,9 @@ namespace
 			PROBE_COUNT_BEGIN(list, (refineInput ? (direct.Active()?1080:1100)+(rowOrder?10:0) : columnRow ? 1070 : scatter ? 1200 : columnPatch ? 1060 : doubleRows ? (widePack?900:880)+(dst.order==TensorOrder::ChannelRow?10:0) :
 				dst.order == TensorOrder::ChannelRow ? 820 : dst.order == TensorOrder::ChannelTile ? 830 :
 				dst.channels==64 ? (channel?750:stripe?620:580) : (stripe?610:500)) + layer);
-			if (doubleRows) dispatch(list,(dst.width+15)/16,(dst.height+7)/8,widePack?1:2);
+			// 655 computes two rows per wave and two channel blocks per Z group.
+			if (doubleRows || (refineInput && NativeAco::ReducedSet()))
+				dispatch(list,(dst.width+15)/16,(dst.height+7)/8,widePack?1:2);
 			else if (channel) dispatch(list,(dst.width+15)/16,(dst.height+3)/4,1);
 			else if (stripe) dispatch(list,(dst.width+15)/16,(dst.height+3)/4,(dst.channels+63)/64);
 			else dispatch(list, (dst.width + 3) / 4, (dst.height + 3) / 4, (dst.channels + 63) / 64);
@@ -1894,7 +1896,8 @@ namespace
 		auto order = TensorOrder::Planar;
 #ifdef XEFG_NATIVE_ACO
 		const bool measuredShape=(w1==160 && h1==90) || (w1==240 && h1==135);
-		t.reuse=(measuredShape && NativeAco::UsesSelectedKernels(NativeAco::current)) ||
+		t.reuse=(measuredShape && (NativeAco::UsesSelectedKernels(NativeAco::current) ||
+			(NativeAco::ReducedSet() && NativeAco::current==NativeAco::Mode::RowHalf))) ||
 			NativeAco::current==NativeAco::Mode::ReuseRefine || NativeAco::ReuseBothChains(NativeAco::current);
 		if (NativeAco::RowLayout(route))
 		{
@@ -1992,7 +1995,7 @@ namespace
 		// XeFG's threads: 8 x 8 per group of its dispatch
 		ch[12] = t[7].padded, ch[13] = t[1].padded, ch[14] = h1, ch[15] = gx | gy << 16;
 #ifdef XEFG_NATIVE_ACO
-		const bool matrix=head.alternate.Active();
+		const bool matrix=order == TensorOrder::ChannelRow || head.alternate.Active();
 		const auto& pipeline=order == TensorOrder::ChannelRow ? head.refineRow :
 			order == TensorOrder::ChannelTile ? head.refineTile : matrix ? head.alternate : head.dedicated;
 		if (order != TensorOrder::Planar && !pipeline.Active()) return Result::Failed;
@@ -2179,7 +2182,7 @@ namespace
 				const auto& kernel=K(v.blob);
 				const bool measuredShape=(W==1280 && H==720) || (W==1920 && H==1080);
 				const bool twoBlocks=(kernel.poolPairs.Active() || (NativeAco::ReducedSet() && i >= 2 && kernel.columnPool.Active())) &&
-					(!NativeAco::UsesSelectedKernels(NativeAco::current) || measuredShape);
+					(NativeAco::ReducedSet() || !NativeAco::UsesSelectedKernels(NativeAco::current) || measuredShape);
 				const UINT blocksPerWave=twoBlocks ? 2 : 1;
 				const UINT channelWaves=(std::min)(4u,dst.channels/(16*blocksPerWave));
 				const UINT tileHeight=(4/channelWaves)*(kernel.imagePair.Active() ? 2 : 1);
@@ -2257,10 +2260,13 @@ namespace
 					r.diagTail = tail.resource;
                     r.diagHeap = r.activeHeap != nullptr; r.diagMark = r.markedWidth;
                     r.diagTailReason = !scope ? "no-direct-scope" : !scope->fuseTail ? "frame-gate" :
-                        !r.activeHeap ? "no-sdk-heap" : (r.markedWidth!=3840 && !r.plainFeatureForTail) ? "feature-did-not-mark-4K" :
+                        !r.activeHeap ? "no-sdk-heap" : (r.markedWidth!=3840 && !r.plainTailWidth) ? "feature-geometry" :
                         audit ? "tensor-audit" : tail.resource!=680 ? "different-tail" : "tail-grid";
-                    if (scope && scope->fuseTail && r.activeHeap && (r.markedWidth == 3840 || r.plainFeatureForTail) && !audit &&
-						tail.resource == 680 && W == 1920 && H == 1080 && columns == 32 && rows == 16)
+					const bool compatibleTail =
+						(W == 1920 && H == 1080 && (r.markedWidth == 3840 || r.plainTailWidth == 3840)) ||
+						(W == 1280 && H == 720 && r.plainTailWidth == 2560);
+					if (scope && scope->fuseTail && r.activeHeap && compatibleTail && !audit &&
+						tail.resource == 680 && columns == 32 && rows == 16)
 					{
 						auto& pending = r.tail;
 						r.diagTailReason = "pending-compose";
@@ -2561,7 +2567,7 @@ namespace
 		setConstants(r.list, 0, UINT(t.words.size()), t.words.data(), 0);
 		setTable(r.list, 1, t.skip);
 		setTable(r.list, 4, t.output);
-		dispatch(r.list, 60, 68, 1);
+		dispatch(r.list, (t.words[0] + 31) / 32, (t.words[1] + 15) / 16, 1);
 		UavBarrier(r.list);
 		if (t.transition.Transition.pResource)
 			barrier(r.list, 1, &t.transition);
@@ -2600,8 +2606,10 @@ namespace
 					t.StateBefore == D3D12_RESOURCE_STATE_UNORDERED_ACCESS && t.StateAfter == D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
 				{
 					const auto desc = t.pResource->GetDesc();
-					if (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.Width == 1920 &&
-						desc.Height >= 1080 && desc.Height <= 1088 && desc.DepthOrArraySize == 1 && desc.SampleDesc.Count == 1)
+					const UINT w = r->tail.words[0], h = r->tail.words[1];
+					if (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.Width == w &&
+						desc.Height >= h && desc.Height <= ((h + 15u) & ~15u) &&
+						desc.DepthOrArraySize == 1 && desc.SampleDesc.Count == 1)
 					{
 						r->tail.transition = *barriers;
 						return;
@@ -2898,7 +2906,7 @@ namespace
 		auto* scope = DirectOutput::Scope::current;
 		auto* r = On(list);
 		if (r && r->tail.pso) FinishTail(*r, "clear-before-compose");
-		if (r && r->nativeImages && r->activeHeap && scope && resource && resource == scope->scatter &&
+		if (r && r->nativeImages && r->activeHeap && scope && resource && resource == scope->scatter && !NativeAco::ReducedSet() &&
 			cpu.ptr == scope->scatterViews[1].ptr && value && !(value[0] | value[1] | value[2] | value[3]) && rects == 0)
 		{
 			const auto cpuBase = r->activeHeap->GetCPUDescriptorHandleForHeapStart().ptr;
@@ -3074,7 +3082,14 @@ namespace
 			const auto held = slots[i].lock();
 			if (held == identity)
 				return {start.ptr + UINT64(count + i) * port.increment};
-			if (!held && available == DirectOutput::Slots) available = i;
+			// Never reassign a Navi 31 descriptor, even after the target dies.
+			// An expired weak_ptr still has an owner until the SDK heap is retired.
+			if (!held && available == DirectOutput::Slots)
+			{
+				const std::weak_ptr<char> empty;
+				if (!NativeAco::ReducedSet() || (!slots[i].owner_before(empty) && !empty.owner_before(slots[i])))
+					available = i;
+			}
 		}
 		if (available == DirectOutput::Slots) return {};
 		const UINT64 offset = UINT64(count + available) * port.increment;
@@ -3156,12 +3171,14 @@ namespace
         r.diagTailReason = !scales.ptr ? "missing-scales" : "loading-ELF";
 		if (!scales.ptr) return false;
 
-		auto& pipe = CurrentPort().tailCompose;
+		const bool qhd = t.words[0] == 1280;
+		auto& pipe = qhd ? CurrentPort().tailCompose1440 : CurrentPort().tailCompose;
 		if (!pipe.pso)
 		{
 			ComPtr<ID3D12Device> device;
 			if (FAILED(r.list->GetDevice(IID_PPV_ARGS(&device)))) return false;
-			pipe = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_COMPOSE, 128, 1);
+			pipe = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT,
+				qhd ? ID_ACO_TAIL_COMPOSE_1440 : ID_ACO_TAIL_COMPOSE, 128, 1);
 			if (!pipe.pso) return false;
 		}
 		setRootSignature(r.list, pipe.root.Get());
@@ -3177,8 +3194,9 @@ namespace
 		setConstants(r.list, 8, 6, t.addresses.data(), 0);
 		const UINT layout[] = {t.words[2], 0}; // Input pitch and disabled intermediate store.
 		setConstants(r.list, 8, 2, layout, 6);
-		r.diagTailReason = r.plainFeatureForTail ? "fused-758-plain" : "fused-758";
-        dispatch(r.list, 120, 135, 1);
+		r.diagTailReason = qhd ? "fused-759-plain" : r.plainTailWidth ? "fused-758-plain" : "fused-758";
+		// Both specializations cover 16x8 half-resolution texels per group.
+		dispatch(r.list, t.words[0] / 16, t.words[1] / 8, 1);
 		r.fused = true;
 		barrier(r.list, 1, &t.transition);
 		t = {};
@@ -3198,19 +3216,31 @@ namespace
 		case ID_ACO_FEATURE_FORWARD: id = ID_ACO_FEATURE_FORWARD_SDK_ROUNDING; break;
 		case ID_ACO_FEATURE_JITTER: id = ID_ACO_FEATURE_JITTER_SDK_ROUNDING; break;
 		}
+		if (NativeAco::ReducedSet())
+		{
+			if (id == ID_ACO_COMPOSE || id == ID_ACO_COMPOSE_8BIT) r.diagCompose = id;
+			if (id == ID_ACO_FEATURE_8BIT || (id >= ID_ACO_FEATURE_FORWARD_SDK_ROUNDING &&
+				id <= ID_ACO_FEATURE_HUDLESS_SDK_ROUNDING)) r.diagFeature = id;
+		}
 		if (id == ID_ACO_LUMA && CachedLuma(r, x, y, z))
 			return;
 		auto& port = CurrentPort();
-		const bool plain = id == ID_ACO_COMPOSE && r.plainFeatureForTail && r.tail.pso;
+		const bool plain = id == ID_ACO_COMPOSE && r.plainTailWidth && r.tail.pso;
 		const bool compose = id == ID_ACO_COMPOSE_CAMERA || id == ID_ACO_COMPOSE || id == ID_ACO_COMPOSE_8BIT;
 		const auto* words = compose ? Constants(r) : nullptr;
 		// This SDK variant uses the same composition for modes 0 and 1. Other modes read HUD textures.
-		const bool full = (id == ID_ACO_COMPOSE_CAMERA || plain) && words && words->size() == 18 && x == 480 && y == 270 && z == 1 &&
-			(*words)[12] == 3840 && (*words)[13] == 2160 && (*words)[14] <= 1 && (*words)[15] == 0 &&
+		const auto* fusionScope = DirectOutput::Scope::current;
+		const UINT fullWidth = plain ? r.plainTailWidth : 3840;
+		const UINT fullHeight = fullWidth == 2560 ? 1440 : 2160;
+		const bool full = (id == ID_ACO_COMPOSE_CAMERA || plain) && words && words->size() == 18 &&
+			x == fullWidth / 8 && y == fullHeight / 8 && z == 1 &&
+			(*words)[12] == fullWidth && (*words)[13] == fullHeight && (*words)[14] <= 1 && (*words)[15] == 0 &&
+			(!NativeAco::ReducedSet() || ((*words)[10] == fullWidth / 2 && (*words)[11] == fullHeight / 2 &&
+				(*words)[17] == fullWidth / 2 && fusionScope && (*words)[16] == fusionScope->outputIndex)) &&
 			std::all_of(words->begin(), words->begin() + 10, [](UINT offset) { return offset == 0; });
 		if (!full && r.tail.pso) FinishTail(r, "different-compose");
 		// Each adjacent pair of native 16x8 groups covers a 16x16 tile.
-        const bool wide = r.nativeImages && id == ID_ACO_FEATURE_HUDLESS_SDK_ROUNDING && x == 240 && y == 68 && z == 1;
+        const bool wide = !NativeAco::ReducedSet() && r.nativeImages && id == ID_ACO_FEATURE_HUDLESS_SDK_ROUNDING && x == 240 && y == 68 && z == 1;
         const auto* featureConstants = wide ? Constants(r, 6) : nullptr;
         const bool fullFrame = featureConstants && featureConstants->size() == 51 && (*featureConstants)[8] == 3840 &&
             (*featureConstants)[9] == 2160 && (*featureConstants)[28] == 1920 && (*featureConstants)[29] == 1080;
@@ -3236,6 +3266,7 @@ namespace
 		// A full, unoffset final UAV can be redirected independently of tail fusion.
 		const auto output = target && compose ? target->GetDesc() : D3D12_RESOURCE_DESC{};
 		const bool finalPass = target && words && words->size() == 18 && !(*words)[8] && !(*words)[9] &&
+			(!NativeAco::ReducedSet() || (!scope->written && (*words)[14] <= 1 && !(*words)[15])) &&
 			(*words)[12] == output.Width && (*words)[13] == output.Height &&
 			((*words)[14] <= 1 || (*words)[14] == 4) && x == (output.Width + 7) / 8 &&
 			y == (output.Height + 7) / 8 && z == 1;
@@ -3272,12 +3303,36 @@ namespace
 		if (feature)
 		{
 			r.markedWidth = 0;
-            r.plainFeatureForTail = false;
+			r.plainTailWidth = 0;
 			r.camera[0] = r.camera[1] = {};
 		}
 		if (!r.strict || !NativeAco::Dedicated(NativeAco::current))
 			return dispatch(r.list, x, y, z);
 
+		// Navi 31 keeps the generic feature shader even when fusion is enabled.
+		// Its projected colors have no camera markers. Verify the complete frame
+		// before deferring 680, then check the actual consumer independently.
+		if (NativeAco::ReducedSet())
+		{
+			if (!r.nativeImages) return dispatch(r.list, x, y, z);
+			const auto* scope = DirectOutput::Scope::current;
+			if (feature && scope && scope->fuseTail && r.shader->sdkElf == ID_ACO_FEATURE &&
+				r.colorMark == NetworkPort::ColorMark::WithCamera && z == 1)
+			{
+				if (const auto* words = Constants(r, 6); words && words->size() == 51)
+				{
+					const auto& c = *words;
+					const UINT w = c[38], h = c[39];
+					if (((w == 2560 && h == 1440) || (w == 3840 && h == 2160)) &&
+						x == w / 16 && y == (h + 31) / 32 && c[8] == w && c[9] == h &&
+						!c[0] && !c[1] && !c[4] && !c[5] && !c[34] && !c[35] &&
+						c[28] == w / 2 && c[29] == h / 2 && c[30] >= c[28] && c[31] >= c[29] &&
+						c[36] == w / 4 && c[37] == h / 4 && c[46] >= w / 4 && c[48] <= 1)
+						r.plainTailWidth = w;
+				}
+			}
+			return NativeImagePass(r, r.shader->sdkElf, x, y, z);
+		}
 		auto& port = CurrentPort();
 		const auto* words = Constants(r, feature ? 6u : 0u);
         if (r.nativeImages)
@@ -3351,10 +3406,11 @@ namespace
 			// PQ conversion belongs to the generic feature kernel. Its projected colors
 			// have zero alpha, so the fused tail reads all six inputs without SDR markers.
 			const bool pq = c.size() > 48 && c[48] == 1;
-			r.plainFeatureForTail = (!tiled || sdkMotionFeature || pq) && fullOutput && r.nativeImages &&
+			if ((!tiled || sdkMotionFeature || pq) && fullOutput && r.nativeImages &&
 				(r.shader->sdkElf == ID_ACO_FEATURE || sdkMotionFeature) && r.colorMark == NetworkPort::ColorMark::WithCamera &&
 				c.size() > 48 && c[48] <= 1 && c[30] >= c[28] && c[31] >= c[29] &&
-				c[0] == 0 && c[1] == 0 && c[4] == 0 && c[5] == 0;
+				c[0] == 0 && c[1] == 0 && c[4] == 0 && c[5] == 0)
+				r.plainTailWidth = 3840;
             if (!sdkMotionFeature && (wide || tiled))
 			{
 				width = c[38];

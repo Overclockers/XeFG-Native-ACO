@@ -199,6 +199,14 @@ namespace NativeAco
 		ScopedGridRoute(Stage stage,UINT width,UINT height)
 		{
 			if (saved!=Mode::Optimized && saved!=Mode::ColumnSelected && !SelectedTailResource(saved)) return;
+			// Navi 31 has one complete, size-independent set. The measured
+			// gfx1201 grid overrides reference kernels absent from that bank.
+			if (saved == Mode::Optimized && ReducedSet())
+			{
+				current = stage == Stage::Coarse ? Mode::CoarseRows :
+					stage == Stage::Refine ? Mode::RowHalf : Mode::Interior;
+				return;
+			}
 			current=Mode::Dedicated;
 			for (const auto& route : columnRoutes)
 				if (stage==route.stage && width==route.width && height==route.height)
@@ -299,7 +307,8 @@ namespace NativeAco
 			if (id==633) return mode==Mode::ImagePair;
 			if (id==630) return mode==Mode::Cache16;
 			const bool network=mode>=Mode::ColumnNetwork && mode<=Mode::RefineBytes;
-			if (id==654 || id==655) return mode==Mode::RefineColumns;
+			if (id==654 || id==655) return mode==Mode::RefineColumns ||
+				(id==655 && mode==Mode::RowHalf && ReducedSet());
 			if (id==656 || id==657) return mode==Mode::RefineBytes;
 			const bool combined=network || mode==Mode::ColumnBoth || mode==Mode::ColumnPools || mode==Mode::ColumnDecoder;
 			if (id==652) return mode==Mode::CoarseBands;
@@ -349,7 +358,7 @@ namespace NativeAco
 	{
 		if (ReducedSet())
 			return selection == Mode::Optimized && (id == 505 || (id >= 530 && id <= 537) ||
-				(id >= 540 && id <= 542) || id == 610 || id == 611 || id == 623 ||
+				(id >= 540 && id <= 542) || (id >= 610 && id <= 613) || id == 623 ||
 				(id >= 641 && id <= 648) || id == 653 || id == 655 || (id >= 669 && id <= 671) || id == 680);
 		if (selection!=Mode::Optimized && selection!=Mode::ColumnSelected && !SelectedTailResource(selection)) return Allows(selection,id);
 		if (Allows(Mode::Dedicated,id)) return true;
@@ -366,6 +375,7 @@ namespace NativeAco
 
 	inline bool Required(WORD id)
 	{
+		if (id == 655 && ReducedSet()) return false; // 612 covers the same convolutions.
 		const auto& c = Configuration();
 		return (Strict(c.test) && MayUse(c.test,id)) || (c.paired && Strict(c.base) && MayUse(c.base,id));
 	}

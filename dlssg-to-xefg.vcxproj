@@ -62,6 +62,11 @@
       <PreprocessorDefinitions>XEFG_NATIVE_ACO;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(AcoNavi31TailTest)'=='true'">
+    <ClCompile>
+      <PreprocessorDefinitions>XEFG_NAVI31_TAIL_TEST;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(AcoP0Dir)'!=''">
     <ClCompile>
       <PreprocessorDefinitions Condition="'$(AcoP0Emulate)'!='true'">XEFG_ACO_NAVI31;XEFG_ACO_P0;%(PreprocessorDefinitions)</PreprocessorDefinitions>

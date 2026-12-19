@@ -1,4 +1,4 @@
-"""Offline Navi 31 PAL objects for the isolated 4K prototype. Run under XeFG-ACO2."""
+"""Offline Navi 31 PAL objects and the matching RDNA4 layout emulator."""
 import argparse
 import json
 import os
@@ -20,14 +20,13 @@ from pal import entry_point
 ROOT = HERE.parents[1]
 BASE = Path('/opt/xefg/26.3.1')
 TOOLS = BASE/'build-dedicated-network/tools'
-PUSH = {505:44, 540:52, 541:64, 542:64, 610:64, 611:44, 623:52, 653:28, 655:28,
+PUSH = {505:44, 540:52, 541:64, 542:64, 610:64, 611:44, 612:28, 613:64, 623:52, 653:28, 655:28,
         680:16, 740:0, 792:4, **dict.fromkeys(range(530,538),16),
         **dict.fromkeys(range(641,649),32), **dict.fromkeys(range(669,672),48)}
 
 
 def adapt(name, src):
-    # Only the variants selected for 4K are supported. coopMatLoad is already
-    # layout-aware. Manual A/B construction needs all 16 K values per lane.
+    # coopMatLoad is layout-aware. Manual A/B construction needs all 16 K values per lane.
     if name == 'flow_patch':
         src = change(src, 'uvec2 bytes=windowData[halfWave][span*span*b+corner];',
                      'uvec4 bytes=pairWords(windowData[halfWave][span*span*b+corner]);')
@@ -36,6 +35,15 @@ def adapt(name, src):
     if name == 'input_window':
         src = change(src, 'dw<2;dw++)', 'dw<P0_COUNT/4;dw++)')
         src = change(src, '4*step+2*(lane/16)+dw', '4*step+P0_START/4+dw')
+    if name == 'refine_output':
+        src = change(src, 'for(uint i=0;i<8;i++) {', 'for(uint i=0;i<P0_COUNT;i++) {')
+        src = change(src, 'A filterTile; B inputTile;', '''A filterTile; B inputTile;
+        uvec4 weights16=pairWords(w), last16=pairWords(v), skip16=pairWords(s);''')
+        for old, new in [('w','weights16'),('v','last16'),('s','skip16')]:
+            # Both the HALF and integer variants read the two activation buffers.
+            assert src.count(f'byteOf({old},i)') == (1 if old == 'w' else 2)
+            src = src.replace(f'byteOf({old},i)', f'byteOf({new},i+P0_START)')
+        src = change(src, 'int byteOf(uvec2 words', 'int byteOf(uvec4 words')
     if name == 'channel_conv':
         src = change(src, 'B b;\n#ifdef UNPACK_BYTES', 'B b;\n    uvec4 full=pairWords(v);\n#ifdef UNPACK_BYTES')
         src = change(src, 'j<8;j++) b[j]=int8_t(v[j/4]', 'j<P0_COUNT;j++) b[j]=int8_t(full[(j+P0_START)/4]')
@@ -48,6 +56,7 @@ def adapt(name, src):
     # Match scalar consumers, leaving whole matrix multiply-adds intact.
     patterns = {
         'flow_patch': r'(total)\[(i)\]', 'input_window': r'(total)\[(j)\]',
+        'refine_output': r'(sums)\[(j|4\+j)\]',
         'channel_conv': r'(sums\[o\]\[r\]|headSum)\[(j(?:\+4)?)\]',
         'stripe_conv': r'(sums\[r\])\[(j)\]', 'decoder_cells': r'(sums\[r\])\[(j)\]',
         'double_refine': r'(sums\[o\]\[row\])\[(k)\]',
@@ -118,8 +127,8 @@ def package(folder, rid, note, entry, dims, user, regs, cfg, spv, emu, wave=32):
     # For the fixed shaders below, group IDs always form an X, XY or XYZ prefix.
     # RADV appends TG_SIZE immediately after that prefix if the shader requests it.
     axes = (1 if rid in (*range(530,538),542,740) else
-            3 if rid in (505,541,611,623,*range(641,647),653,655,792) else 2)
-    tg_size = rid in (505,541,610,611,623,*range(641,649),653,655,669,670,671,680,749)
+            3 if rid in (505,541,611,612,623,*range(641,647),653,655,792) else 2)
+    tg_size = rid in (505,541,610,611,612,613,623,*range(641,649),653,655,669,670,671,680,749)
     assert regs == user + (0 if emu else axes) + int(tg_size), (rid,user,regs,axes,tg_size)
     if not emu:
         # GFX11 appends the enabled group IDs to the PAL user SGPRs. Reserve
@@ -186,7 +195,7 @@ def network(out, emu, control=False):
             source,defines,sets,dims = HERE/rec['source'],rec['defines'],rec['sets'],rec['threads']
             assert rec['elf'] == sha((HERE/'elf'/(names[i]+'.elf')).read_bytes())
         spv = glsl(folder,source,defines,emu,control)
-        types = [0,0,0,0] if i in (540,542,610,623,740,792) else [2,0,0,3 if i==680 else 0]
+        types = [0,0,0,0] if i in (540,542,610,613,623,740,792) else [2,0,0,3 if i==680 else 0]
         cfg,regs = compile_body(folder,spv,out/'export',push,[f'0:{t}' for t in types],TOOLS/'icd.json',emu)
         jobs[i] = package(folder,i,(HERE/'network-root.note').read_bytes(),entry_point(sets,push),dims,
                           2+len(sets)+bool(push),regs,cfg,spv,emu)
@@ -199,6 +208,8 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--emulate',action='store_true')
     mode.add_argument('--rdna4-control',action='store_true')
+    parser.add_argument('--fixtures',type=Path,default=ROOT,
+                        help='Read development archives and obj/ image inputs from this tree')
     args = parser.parse_args()
     gfx12 = args.emulate or args.rdna4_control
     out = ROOT/'obj/rdna3'/('control' if args.rdna4_control else 'emulate' if args.emulate else 'navi31')
@@ -207,7 +218,7 @@ if __name__ == '__main__':
         work = Path(tmp)
         jobs = network(work,gfx12,args.rdna4_control)
         from images import images
-        jobs.update(images(sys.modules[__name__],work,gfx12,args.rdna4_control))
+        jobs.update(images(sys.modules[__name__],work,gfx12,args.rdna4_control,args.fixtures.resolve()))
         for i in jobs:
             shutil.copyfile(work/f'{i}.elf',out/f'{i}.elf')
         (out/'manifest.json').write_text(json.dumps(jobs,indent=2)+'\n')

@@ -24,6 +24,51 @@ namespace
 	// No real frame for this long and frame generation is off
 	constexpr ULONGLONG IdleAfterMs = 1000;
 
+#ifdef XEFG_NATIVE_ACO
+	bool HasAcoPhases(NetworkPort::AcoStatus aco)
+	{
+		using Aco = NetworkPort::AcoStatus;
+		return aco == Aco::Dedicated || aco == Aco::NetworkOnly || aco == Aco::LegacyFull;
+	}
+
+	// Phase 1 produces the flow. Keep showing the last complete pair while the next one runs.
+	struct FlowReuseStatus
+	{
+		const char* label = "pending";
+		uint32_t nextPhase = 0;
+		uint32_t reused = 0;
+
+		void Update(const Plugin::Status& s)
+		{
+			if (!HasAcoPhases(s.aco) || s.failed || s.evaluationFailed || s.generatedFrames < 2)
+			{
+				*this = {};
+				return;
+			}
+			if (s.frameIndex == 1)
+			{
+				if (nextPhase) label = "pending"; // The previous pair was interrupted.
+				nextPhase = 2;
+				reused = 0;
+				return;
+			}
+			if (!nextPhase || s.frameIndex != nextPhase)
+			{
+				*this = {};
+				return;
+			}
+			reused += s.phase.reused;
+			if (s.frameIndex == s.generatedFrames)
+			{
+				label = !reused ? "no" : reused == s.generatedFrames - 1 ? "yes" : "partial";
+				nextPhase = 0;
+			}
+			else
+				++nextPhase;
+		}
+	} flowReuse;
+#endif
+
 	// DLSSG_TO_XEFG_SHARE_FLOWS and DLSSG_TO_XEFG_HALF_INPUTS, 0 or 1, set the tab's switches before OptiScaler's
 	// settings are read, for runs without the menu
 	const bool environmentRead = []
@@ -45,11 +90,17 @@ namespace
 		Timing::TabDrawn();
 
 		Plugin::Status current;
+#ifdef XEFG_NATIVE_ACO
+		const char* flow;
+#endif
 		bool active;
 		const char* recent = nullptr;
 		{
 			std::scoped_lock lock(mutex);
 			current = status;
+#ifdef XEFG_NATIVE_ACO
+			flow = current.generatedFrames == 1 ? "n/a" : flowReuse.label;
+#endif
 			const auto now = GetTickCount64();
 			active = reportedAt != 0 && now - reportedAt < IdleAfterMs;
 			if (now - fallbackAt < 10000) recent = lastFallback;
@@ -144,13 +195,13 @@ namespace
 				}
 			}
 			const bool full = current.aco == NetworkPort::AcoStatus::Dedicated;
-			if (full || current.aco == NetworkPort::AcoStatus::NetworkOnly ||
-				current.aco == NetworkPort::AcoStatus::LegacyFull)
+			if (HasAcoPhases(current.aco))
 			{
-				const char* flow = current.generatedFrames == 1 ? "n/a" : current.frameIndex == 1 ?
-					"first phase" : current.phase.reused ? "yes" : "no";
 				api->Text(std::format("Direct output: {} | Tail fusion: {} | Flow reuse: {}",
 					current.phase.direct ? "yes" : "no", current.phase.fused ? "yes" : "no", flow).c_str());
+				api->ItemTooltip("Flow reuse covers the last complete frame pair. The first generated frame computes the flow.\n"
+					"Yes means all later frames reused it. Partial means only some did. 2x has no later frame.\n"
+					"Tail fusion combines the U-Net tail and composition. Direct output skips the final copy independently.");
 			}
 			if (current.acoReason)
 				api->TextDisabled(current.acoReason);
@@ -278,6 +329,36 @@ namespace
 			!networkPort || !amdPath ? "Enable Network port and select Auto or AMD intrinsics under Wave matrices." :
 			"Use dedicated ACO for the network and compatible image passes. New drivers run a GPU self-test. Recreates the XeFG context. Saves automatically.");
 		api->Disabled(false);
+		if (Plugin::navi31DirectAvailable)
+		{
+			bool direct = Plugin::options.navi31DirectOutput;
+			api->Disabled(forcedOff || unsupported || !networkPort || !amdPath || !dedicated);
+			if (api->Checkbox("Direct output (Navi 31, experimental)", &direct))
+			{
+				Plugin::options.navi31DirectOutput = direct;
+				api->SetBool(self, "Navi31DirectOutput", direct);
+				if (!OPTI_API_HAS(api, SaveSettings) || !api->SaveSettings(self))
+					Log::Warn("Navi 31 direct output changed for this session only.");
+			}
+			api->ItemTooltip("Skip the final copy on compatible targets at all supported resolutions. Recreates the XeFG context.\n"
+				"Turn this off if you see stale or flickering frames.");
+			api->Disabled(false);
+		}
+		if (Plugin::navi31TailAvailable)
+		{
+			bool fusion = Plugin::options.navi31TailFusion;
+			api->Disabled(forcedOff || unsupported || !networkPort || !amdPath || !dedicated);
+			if (api->Checkbox("Tail fusion (Navi 31, experimental)", &fusion))
+			{
+				Plugin::options.navi31TailFusion = fusion;
+				api->SetBool(self, "Navi31TailFusion", fusion);
+				if (!OPTI_API_HAS(api, SaveSettings) || !api->SaveSettings(self))
+					Log::Warn("Navi 31 tail fusion changed for this session only.");
+			}
+			api->ItemTooltip("Combine the U-Net tail and composition at 2560x1440 or 3840x2160 R10. Works with Direct output off.\n"
+				"Recreates the XeFG context. Disable this first if frames flicker or repeat.");
+			api->Disabled(false);
+		}
 #endif
 
 		// Only there on vkd3d-proton whose Vulkan device runs the network port's kernels
@@ -359,8 +440,15 @@ namespace
 void Plugin::Report(const Status& reported)
 {
 	std::scoped_lock lock(mutex);
-	status = reported;
 	const auto now = GetTickCount64();
+#ifdef XEFG_NATIVE_ACO
+	if (now - reportedAt >= IdleAfterMs || status.generatedFrames != reported.generatedFrames ||
+		status.aco != reported.aco || status.width != reported.width || status.height != reported.height ||
+		status.hudless != reported.hudless)
+		flowReuse = {};
+	flowReuse.Update(reported);
+#endif
+	status = reported;
 	if (now - reportedAt >= IdleAfterMs) lastFallback = nullptr;
 	reportedAt = reported.generatedFrames ? now : 0;
 	if (!reportedAt || reported.aco == NetworkPort::AcoStatus::Off)
@@ -385,6 +473,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 	Plugin::options.networkPort = api->GetBool(self, "NetworkPort", Plugin::options.networkPort);
 #ifdef XEFG_NATIVE_ACO
 	Plugin::options.dedicatedAco = api->GetBool(self, "DedicatedAco", false);
+	Plugin::options.navi31DirectOutput = api->GetBool(self, "Navi31DirectOutput", false);
+	Plugin::options.navi31TailFusion = api->GetBool(self, "Navi31TailFusion", Plugin::DefaultNavi31TailFusion);
 #endif
 	Plugin::options.shareFlows = api->GetBool(self, "ShareFlows", Plugin::options.shareFlows);
 	Plugin::options.halfInputs = api->GetBool(self, "HalfInputs", Plugin::options.halfInputs);

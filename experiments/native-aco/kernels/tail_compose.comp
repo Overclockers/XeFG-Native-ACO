@@ -19,7 +19,11 @@ layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Source
 layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer Filters { uint taps[]; };
 layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer Quant { float constants[]; };
 layout(push_constant,std430) uniform Args { Source source; Filters filters; Quant quant; uint lowPitch; uint keepTail; };
+#ifdef TAIL_1440P
+const uint width=1280,height=720,auditPitch=0;
+#else
 const uint width=1920,height=1080,auditPitch=0;
+#endif
 layout(set=0,binding=1) uniform texture2D projectedA;
 layout(set=0,binding=2) uniform texture2D projectedB;
 layout(set=0,binding=3) uniform texture2D projectedC;
@@ -247,7 +251,7 @@ void main() {
         }
         uvec2 other=subgroupShuffleXor(bytes,16);
         ivec2 xy=base+ivec2(col,row+r);
-        if(halfWave==0){uvec4 pixel=uvec4(bytes,other);tailTile[(row+r)*columns+col]=pixel;if(keepTail!=0u && xy.y<1080)imageStore(tailOutput,xy,pixel);}
+        if(halfWave==0){uvec4 pixel=uvec4(bytes,other);tailTile[(row+r)*columns+col]=pixel;if(keepTail!=0u && xy.y<int(height))imageStore(tailOutput,xy,pixel);}
     }
 #endif
     barrier();
@@ -256,7 +260,7 @@ void main() {
         for(uint iter=0;iter<4;iter++){
             uint at=iter*32+gl_SubgroupInvocationID;
             ivec2 sub=ivec2(phase&1u,phase>>1),xy=2*(base+ivec2(at%columns,at/columns))+sub;
-            if(xy.y<2160)imageStore(destination,xy,vec4(color(xy,phase,tailTile[at]),1.0));
+            if(xy.y<int(2*height))imageStore(destination,xy,vec4(color(xy,phase,tailTile[at]),1.0));
         }
     }
 }

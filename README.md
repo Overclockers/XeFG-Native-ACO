@@ -10,8 +10,12 @@
 
 Dedicated ACO 需要 **Windows x64 和原生 DirectX 12**。
 
-- **RX 9070 系列**（`1002:7550`）已在 9070 XT 上验证 4K 2×–6×。
-- **RX 7900 系列**（`1002:744C`）仅限[特定 4K 4× 设置](experiments/native-aco/rdna3/unified-zh.txt)。尚未真卡验证，可能黑屏或触发驱动重置。
+- **RX 9070 系列**（`1002:7550`）已在 9070 XT 上验证[15 种输出和多种缩放输入](experiments/native-aco/results/aco-hudless.md)。
+- **RX 7900 系列**（`1002:744C`）当前源码实验性支持 2×–6×，包括 2560×1440 输出、1280×720 输入的 2× 和 1707×961 的 HUDless 输入。详见[支持范围和回放结果](experiments/native-aco/results/navi31-layout.md)。上一版的 1440p 3× 已收到 7900 XTX 正常运行的反馈。[可选直接输出](experiments/native-aco/results/navi31-all.md)已扩展到 15 种输出，默认关闭。先前保存的开启设置会沿用，建议先离线验证。新版仍可能出现错帧、黑屏或驱动重置。
+
+7900 的[尾部融合测试包](experiments/native-aco/results/navi31-tail.md)在 2560×1440 和 3840×2160 的兼容 R10 场景默认尝试融合。普通构建默认关闭，可独立于 Direct output 切换。
+
+下方已发布的 v4 测试包仍限制 7900 使用 4K 4×，不含上述扩展。
 
 ## 怎么用
 

@@ -1,17 +1,18 @@
-XeFG Dedicated ACO v4 双架构测试版 · Windows x64 原生 D3D12
+XeFG Dedicated ACO · 15 种分辨率直接输出测试版 · Windows x64 原生 D3D12
 
-同一个 dlssg_to_xefg_intel_is_better.dll 内含两套原生 GPU 内核，按游戏实际使用的显卡选择。无需环境变量、离线回放器或额外的 ELF 文件。
+本包是本地源码构建。已发布的 v4 测试版不含本次调整。
 
-使用范围
+支持范围
 
-• RX 9070 系列，PCI 1002:7550，gfx1201。沿用 v3 的可用档位。本次在 RX 9070 XT 上复核了 4K 2X–6X 和多种 4X 输入。
-• RX 7900 系列，PCI 1002:744C，gfx1100。仅供实验，尚无真卡验证。可能出现画面异常、黑屏或驱动重置，请先保存工作。请勿把 9070 XT 上的布局模拟结果当作 7900 的性能预测。
-• 其他设备、无法识别的驱动、自检不通过或 7900 输入条件不符时，专用 ACO 不启用。普通插帧仍取决于原有 XeFG 环境。
+• RX 7900 系列，PCI 1002:744C，gfx1100。上一版收到 7900 XTX 在 1440p 3× 画面正常的反馈。新版仍需真机确认。建议先保存工作并做离线测试，可能出现错帧、黑屏或驱动重置。
+• RX 9070 系列，PCI 1002:7550，gfx1201。9070 XT 已复测原生路径，保留直接写出及符合条件的 4K 尾部融合。
+• 2× 至 6×，覆盖 15 种输出。包括 2560×1440 输出配 1280×720 输入的 2×，以及 1707×961 有效输入和全幅 HUDless UI。无需把深度纹理分配尺寸改成有效尺寸。具体边界见 navi31-layout.md。
 
 安装与回滚
 
-1. 退出游戏，备份 OptiScaler 实际加载的同名插件到游戏目录以外。将包内同名 DLL 放到原位置。保留原有 libxess_fg.dll、libxell.dll 和配置文件。
-2. 打开插件面板。启用 Network port，Wave matrices 选择 Auto 或 AMD intrinsics，勾选 Dedicated ACO。首次安装默认关闭，升级沿用原设置。
-3. 7900 需要已识别的 XeFG 1.3.1 默认模型、4X、全幅 3840×2160 R10G10B10A2_UNORM 输入颜色与输出、全幅 2560×1440 深度和运动矢量、反向深度且运动矢量不含抖动。打开 Share flow nets between fake frames 和 UI interpolation，关闭 Debug lines。请关闭动态分辨率以保持尺寸固定。R10 格式并不保证游戏已启用 HDR，实机 HDR 链路待测。
-4. 生成画面后查看状态。Full ACO: active (dedicated) 表示完整路径生效。ACO: network only 表示仅网络使用 ACO。ACO: off 表示未启用，请看下方说明或将鼠标移到灰色开关上。插件同名 .log 中的 Dedicated ACO 行会记录匹配到的 PCI ID、驱动和架构。7900 首次自检通过会记录 gfx1100 PAL 740 clear and 792 WMMA 2x2x2 readback passed。
-5. 如遇异常，取消 Dedicated ACO，或退出游戏后恢复备份。此包不会自行替换游戏文件或修改驱动。
+1. 先确认普通 XeFG 插帧可用。退出游戏，将现有同名插件备份到游戏目录以外。仅替换 OptiScaler 加载的 dlssg_to_xefg_intel_is_better.dll。保留 libxess_fg.dll、libxell.dll 和配置。不要放到有反作弊保护的在线游戏中。
+2. 在插件面板启用 Network port，Wave matrices 选 Auto 或 AMD intrinsics。7900 需要已识别的 XeFG 1.3.1 默认模型、R10 或 RGBA8/BGRA8，关闭 Debug lines。离线通过后再勾选 Dedicated ACO。升级会沿用保存过的开关。
+3. Direct output (Navi 31, experimental) 是独立开关，默认关闭。上版保存的开启设置现在会作用于全部 15 种输出，包括 4K。升级前建议先关闭该选项，使用离线复测包确认后再打开。切换会重建 XeFG 上下文。
+4. 直接输出需要 UI interpolated、反向深度和无抖动运动矢量。HUDless、正向深度、带抖动运动矢量或无法直接写入的目标继续使用复制。普通构建的 7900 尾部融合默认关闭。单独的 Tail 测试包在兼容的 1440p 和 4K R10 场景默认尝试融合。
+5. Full ACO: active (dedicated) 表示完整加速。3× 且共享光流时，直接输出生效会显示 Direct output: yes | Tail fusion: no | Flow reuse: yes。2× 的 Flow reuse 显示 n/a。
+6. 若出现闪烁或旧帧残留，先关闭 Direct output。仍异常时关闭 Dedicated ACO 并退出游戏恢复备份。验证范围见 navi31-all.md。
