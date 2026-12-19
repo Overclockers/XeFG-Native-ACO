@@ -13,7 +13,7 @@ Dedicated ACO 需要 **Windows x64 和原生 DirectX 12**。
 
 ## 怎么用
 
-**v4 测试包尚未公开发布。** 第一次用请先按[上游教程](https://github.com/FakeMichau/dlssg-to-xefg#installing)装好插件，确认能正常插帧。请避开有反作弊保护的在线游戏。
+**[下载 v4 测试版](https://github.com/Overclockers/XeFG-Native-ACO/releases/tag/v4-preview)**，选择 `dlssg-to-xefg-aco-unified-x64.zip`。第一次用请先按[上游教程](https://github.com/FakeMichau/dlssg-to-xefg#installing)装好插件，确认能正常插帧。请避开有反作弊保护的在线游戏。
 
 1. 退出游戏，把原插件备份到游戏目录外，再用 v4 包里的同名 DLL 替换它。相对于 `OptiScaler.ini`，通常在这里：
 

@@ -20,7 +20,7 @@ Use the default XeFG 1.3.1 model at 4× with dynamic resolution off. The game mu
 
 ## Quick start
 
-**The v4 preview has no public release yet.** Follow [upstream’s installation guide](https://github.com/FakeMichau/dlssg-to-xefg#installing) first and check that frame generation works. Avoid online games protected by anti-cheat.
+**[Download the v4 preview](https://github.com/Overclockers/XeFG-Native-ACO/releases/tag/v4-preview)** and select `dlssg-to-xefg-aco-unified-x64.zip`. Follow [upstream’s installation guide](https://github.com/FakeMichau/dlssg-to-xefg#installing) first and check that frame generation works. Avoid online games protected by anti-cheat.
 
 1. Exit the game, back up the plugin outside the game folder and replace it with the same-named DLL from v4. The usual path relative to `OptiScaler.ini` is
 
