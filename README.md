@@ -1,5 +1,7 @@
 ![XeFG Native ACO](docs/assets/banner.svg)
 
+<p align="center"><strong><a href="LICENSE">GPLv3 开源</a> · 官方版本完全免费 · 抵制倒卖 · 请保留原作者署名</strong></p>
+
 **简体中文** · [English](README_EN.md) · [Releases](https://github.com/Overclockers/XeFG-Native-ACO/releases) · [反馈](https://github.com/Overclockers/XeFG-Native-ACO/issues)
 
 这是 [FakeMichau/dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg) 的 AMD 优化分支。上游让游戏通过 OptiScaler 使用 Intel XeFG，最高支持 6× 插帧。我加了一个 **Dedicated ACO** 开关，让部分 AMD 显卡用专门编译的 GPU 内核来降低插帧开销。
