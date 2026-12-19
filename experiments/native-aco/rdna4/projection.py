@@ -2,6 +2,108 @@
 import re
 
 
+# E45 is a single offline geometry. Keep all subpixel offsets, motion and time
+# data dynamic. Never specialize the fast-math division by replacing its result.
+GEOMETRY={0:0,1:0,4:0,5:0,8:3840,9:2160,10:965249161,11:972208598,
+          12:2560,13:1440,16:2560,17:1440,28:1920,29:1080,34:0,35:0,
+          36:960,37:540,38:3840,39:2160,48:0}
+
+
+def specialize(src, geometry=GEOMETRY):
+    constants=dict(re.findall(r'(%\d+) = OpConstant %\d+ (\d+)',src))
+    indices={p:int(constants[idx]) for p,idx in re.findall(r'(%\d+) = OpAccessChain %84 %8 (%\d+)',src)}
+    decl=[]
+    seen=set()
+    def replace(match):
+        dst,ptr=match.groups()
+        i=indices.get(ptr)
+        if i not in geometry:
+            return match[0]
+        if i not in seen:
+            decl.append(f'%shape{i} = OpConstant %5 {geometry[i]}')
+            seen.add(i)
+        return f'{dst} = OpCopyObject %5 %shape{i}'
+    src=re.sub(r'(%\d+) = OpLoad %5 (%\d+)',replace,src)
+    if seen!=set(geometry):
+        raise ValueError('missing feature constants')
+    return src.replace('%3 = OpFunction ','\n'.join(decl)+'\n%3 = OpFunction ')
+
+
+def guard(source):
+    # Reject the isolated test if any specialization precondition is false.
+    # It must never run on a different geometry, including another input mode.
+    target=source/'src/NetworkPort.cpp'
+    text=target.read_text(encoding='utf-8')
+    key='auto& pipeline = fullFrame ? port.fullFrameFeature'
+    if text.count(key)!=1:
+        raise ValueError(key)
+    cond=' && '.join(f'(*featureConstants)[{k}]=={v}u' for k,v in GEOMETRY.items())
+    text=text.replace(key,'''if (fullFrame && !('''+cond+''')) {
+            r.failed=true;
+            Log::Error("E45 incompatible feature geometry");
+            return;
+        }
+        '''+key)
+    target.write_text(text,encoding='utf-8')
+
+
+def decode_split(src):
+    """Paired E11a fallback. Never load the missing D texel on a C=D hit."""
+    old='%391 = OpImageFetch %195 %390 %384 Lod %152'
+    if src.count(old)!=1:
+        raise ValueError('unexpected 736 projected D load')
+    return src.replace(old,'''%alphaCert = OpCompositeExtract %167 %386 3
+%matchD = OpFOrdEqual %155 %alphaCert %168
+OpSelectionMerge %complete None
+OpBranchConditional %matchD %copyC %readD
+%copyC = OpLabel
+OpBranch %complete
+%readD = OpLabel
+%texelD = OpImageFetch %195 %390 %384 Lod %152
+OpBranch %complete
+%complete = OpLabel
+%391 = OpPhi %195 %386 %copyC %texelD %readD''')
+
+
+def neighbors(src):
+    """Reuse a peer depth lookup only when both integer coordinates agree."""
+    src=src.replace('OpExtension "SPV_KHR_integer_dot_product"',
+                    '''OpCapability GroupNonUniform
+OpCapability GroupNonUniformBallot
+OpCapability GroupNonUniformShuffle
+OpExtension "SPV_KHR_integer_dot_product"''')
+    src=src.replace('OpEntryPoint GLCompute %3 "main"','OpEntryPoint GLCompute %3 "main" %laneIndex')
+    src=src.replace('OpDecorate %721 NoContraction','''OpDecorate %laneIndex BuiltIn SubgroupLocalInvocationId
+OpDecorate %721 NoContraction''')
+    src=src.replace('%3 = OpFunction ','''%laneIndex = OpVariable %67 Input
+%sameCoord = OpTypeVector %100 2
+%3 = OpFunction ''')
+    for src_id,dst_id in [(504,1048),(513,1057),(1524,1972),(1533,1978)]:
+        old=f'%{dst_id} = OpImageFetch %36 %59 %{dst_id+1} Lod %69'
+        if src.count(old)!=1:
+            raise ValueError(old)
+        tag=f'%g{dst_id}_'
+        src=src.replace(old,f'''{tag}me = OpLoad %5 %laneIndex
+{tag}mask = OpGroupNonUniformBallot %97 %115 %5377
+{tag}peer = OpBitwiseXor %5 {tag}me %72
+{tag}valid = OpGroupNonUniformBallotBitExtract %100 %115 {tag}mask {tag}peer
+{tag}index = OpSelect %5 {tag}valid {tag}peer {tag}me
+{tag}xy = OpGroupNonUniformShuffle %9 %115 %{src_id+1} {tag}index
+{tag}value = OpGroupNonUniformShuffle %36 %115 %{src_id} {tag}index
+{tag}match = OpIEqual %sameCoord {tag}xy %{dst_id+1}
+{tag}ok = OpAll %100 {tag}match
+OpSelectionMerge {tag}join None
+OpBranchConditional {tag}ok {tag}hit {tag}miss
+{tag}hit = OpLabel
+OpBranch {tag}join
+{tag}miss = OpLabel
+{tag}fetch = OpImageFetch %36 %59 %{dst_id+1} Lod %69
+OpBranch {tag}join
+{tag}join = OpLabel
+%{dst_id} = OpPhi %36 {tag}value {tag}hit {tag}fetch {tag}miss''')
+    return src
+
+
 def prefetch(src):
     # Hoist the two always-executed camera samples for each pixel to the
     # block before its conditional motion reprojection. Do not speculate any
@@ -26,6 +128,38 @@ def prefetch(src):
 
 
 def transform(src, mode):
+    if mode in ('offsets','sparse'):
+        # E45c/d leave flow-grid arithmetic dynamic, including the FDivs.
+        limited={i:GEOMETRY[i] for i in (0,1,4,5,28,29,34,35,48)}
+        return specialize(src if mode=='offsets' else transform(src,'omit1'),limited)
+    if mode in ('geometry','compact'):
+        return specialize(src if mode=='geometry' else transform(src,'omit1'))
+    if mode=='block':
+        # 240 x 68 -> 30 x 17 blocks of 8 x 4 groups. Keep each even/odd
+        # producer pair adjacent. This is a permutation only on the UHD grid.
+        old='%73 = OpLoad %5 %71'
+        if src.count(old)!=1 or src.count('%70 = OpLoad %5 %68')!=1:
+            raise ValueError('unexpected 783 group coordinates')
+        src=src.replace('%3 = OpFunction ','''%grid = OpConstant %5 240
+%eight = OpConstant %5 8
+%four = OpConstant %5 4
+%thirtyTwo = OpConstant %5 32
+%3 = OpFunction ''')
+        return src.replace('%70 = OpLoad %5 %68','%gx = OpLoad %5 %68').replace(old,
+            '''%gy = OpLoad %5 %71
+%gy4 = OpUMod %5 %gy %four
+%offset = OpIMul %5 %gy4 %grid
+%flat = OpIAdd %5 %offset %gx
+%block = OpUDiv %5 %flat %thirtyTwo
+%x0 = OpIMul %5 %block %eight
+%lx = OpUMod %5 %flat %eight
+%70 = OpIAdd %5 %x0 %lx
+%y0 = OpISub %5 %gy %gy4
+%line = OpUDiv %5 %flat %eight
+%ly = OpUMod %5 %line %four
+%73 = OpIAdd %5 %y0 %ly''')
+    if mode=='neighbors':
+        return neighbors(src)
     if mode=='prefetch':
         return prefetch(src)
     start = src.index('       %2279 = OpCompositeConstruct')
@@ -40,7 +174,7 @@ def transform(src, mode):
     for i,anchor in enumerate([897,1368,1844,2278]):
         part=block[i*9:i*9+9]
         offset=code.index('\n',code.index(f'%{anchor} = OpExtInst %18 %153 NClamp'))+1
-        if mode=='mark':
+        if mode in ('mark','omit1','omit2'):
             offset=code.index('       %2319 = OpIEqual')
             # u3 is projectedC. Alpha=1 is the existing consumer's exact
             # four-equal certificate. Only test equality BEFORE UNORM conversion.
@@ -50,7 +184,8 @@ def transform(src, mode):
             v=[s.split()[0] for s in part[1::2]]
             tag=f'%p{i}_'
             for j in [0,1,3]:
-                lines += [f'{tag}cmp{j} = OpFOrdEqual %rgbEqual {v[2]} {v[j]}\n',
+                ref=0 if mode=='omit2' and j==1 else 2
+                lines += [f'{tag}cmp{j} = OpFOrdEqual %rgbEqual {v[ref]} {v[j]}\n',
                           f'{tag}all{j} = OpAll %100 {tag}cmp{j}\n']
             lines += [f'{tag}ab = OpLogicalAnd %100 {tag}all0 {tag}all1\n',
                       f'{tag}yes = OpLogicalAnd %100 {tag}ab {tag}all3\n',
@@ -61,6 +196,16 @@ def transform(src, mode):
                       f'OpBranchConditional {tag}yes {tag}join {tag}writes\n',
                       f'{tag}writes = OpLabel\n', part[2],part[4],part[8],
                       f'OpBranch {tag}join\n',f'{tag}join = OpLabel\n']
+            if mode!='mark':
+                # For omit1 store A,B,C and represent D=C when equal. For
+                # omit2 store A,C and encode both B=A and D=C in one bit.
+                # Only the matching isolated 758 consumer can decode this.
+                lines=[s for s in lines if s!=part[2] and (mode!='omit1' or s!=part[4])]
+                lines.insert(5,part[2])
+                if mode=='omit1':
+                    lines.insert(6,part[4])
+                saved=tag+('all3' if mode=='omit1' else 'all1')
+                lines=[s.replace(tag+'ab '+tag+'all3',saved+' '+tag+'all3') for s in lines]
             part=lines
         elif mode=='pairs':
             # Issue each store as soon as that sample has been clamped.
@@ -75,7 +220,7 @@ def transform(src, mode):
         elif mode!='early':
             raise ValueError(mode)
         code=code[:offset]+''.join(part)+code[offset:]
-    if mode=='mark':
+    if mode in ('mark','omit1','omit2'):
         code=code.replace('%100 = OpTypeBool','%100 = OpTypeBool\n%rgbEqual = OpTypeVector %100 4')
     if re.findall(r'OpDecorate .* NoContraction',code)!=re.findall(r'OpDecorate .* NoContraction',src):
         raise ValueError('rounding annotations changed')

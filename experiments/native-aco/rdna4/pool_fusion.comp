@@ -1,0 +1,93 @@
+#version 460
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+
+// E17, gfx1201 only. The encoder skip needs a persistent layer-0 copy.
+// The next pool uses a quantized workgroup-local copy, including its halo.
+layout(local_size_x=128) in;
+layout(push_constant) uniform Geometry {
+    uint w0,h0,pitch0,rows0,w1,h1,pitch1,rows1;
+};
+layout(set=0,binding=0,std430) readonly buffer W0 { uint filter0[]; };
+layout(set=0,binding=1,std430) readonly buffer P0 { float affine0[]; };
+layout(set=0,binding=2,std430) writeonly buffer D0 { uvec2 skipBytes[]; };
+layout(set=0,binding=3,std430) readonly buffer W1 { uint filter1[]; };
+layout(set=0,binding=4,std430) readonly buffer P1 { float affine1[]; };
+layout(set=0,binding=5,std430) writeonly buffer D1 { uvec2 finalBytes[]; };
+layout(set=1,binding=0) uniform utexture2D image0;
+
+#define A coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define B coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define C coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+shared uvec4 inputs[66*34];
+shared uvec4 pooled[34*18];
+
+uvec2 pool(uint start,uint block,bool second,uint halfWave) {
+    C acc[4];
+    [[unroll]] for(uint j=0;j<4;j++) acc[j]=C(0);
+    B pixels[4][4];
+    [[unroll]] for(uint y=0;y<4;y++) {
+        [[unroll]] for(uint x=0;x<4;x++) {
+            if(second)
+                coopMatLoad(pixels[y][x],pooled,start+y*34+x,2,gl_CooperativeMatrixLayoutColumnMajor);
+            else
+                coopMatLoad(pixels[y][x],inputs,start+y*66+x,2,gl_CooperativeMatrixLayoutColumnMajor);
+        }
+    }
+    [[unroll]] for(uint t=0;t<9;t++) {
+        A coeff;
+        if(second)
+            coopMatLoad(coeff,filter1,(block*9+t)*64,4,gl_CooperativeMatrixLayoutRowMajor);
+        else
+            coopMatLoad(coeff,filter0,t*64,4,gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for(uint j=0;j<4;j++)
+            acc[j]=coopMatMulAdd(coeff,pixels[t/3+j/2][t%3+j%2],acc[j]);
+    }
+    uvec2 result=uvec2(0);
+    [[unroll]] for(uint k=0;k<8;k++) {
+        int m=max(max(acc[0][k],acc[1][k]),max(acc[2][k],acc[3][k]));
+        uint ch=16*block+8*halfWave+k;
+        int v=second?int(float(m)*affine1[ch]+affine1[32+ch]):int(float(m)*affine0[ch]+affine0[16+ch]);
+        result[k/4]|=uint(clamp(v,0,127))<<(8*(k%4));
+    }
+    return result;
+}
+
+void main() {
+    uvec2 base=gl_WorkGroupID.xy*uvec2(15,7);
+    uint lane=gl_SubgroupInvocationID,wave=gl_SubgroupID,halfWave=lane/16;
+    for(uint n=gl_LocalInvocationIndex;n<66*34;n+=128) {
+        ivec2 p=ivec2(4*base+uvec2(n%66,n/66))-3;
+        uvec4 v=uvec4(0);
+        if(all(greaterThanEqual(p,ivec2(0))) && all(lessThan(p,textureSize(image0,0))))
+            v=texelFetch(image0,p,0);
+        inputs[n]=v+0x80808080u;
+    }
+    // First-layer padding is zero after quantization.
+    for(uint n=gl_LocalInvocationIndex;n<34*18;n+=128)
+        if(n%34>=32 || n/34>=16) pooled[n]=uvec4(0);
+    barrier();
+    for(uint i=0;i<8;i++) {
+        uint y=wave+4*(i/2),x=(i%2)*16+lane%16;
+        uvec2 p=2*base+uvec2(x,y);
+        uvec2 v=pool(2*y*66+(i%2)*32,0,false,halfWave);
+        uvec2 other=subgroupShuffleXor(v,16);
+        bool valid=p.x>0 && p.y>0 && p.x<=w0 && p.y<=h0;
+        if(halfWave==0) pooled[y*34+x]=valid?uvec4(v,other):uvec4(0);
+        if(valid && x>0 && x<=30 && y>0 && y<=14)
+            skipBytes[2*(p.y*pitch0+p.x)+halfWave]=v;
+    }
+    barrier();
+    for(uint r=0;r<4;r++) {
+        uint y=4*(wave/2)+r,block=wave%2;
+        uvec2 v=pool(2*y*34,block,true,halfWave);
+        uvec2 p=base+uvec2(lane%16,y);
+        if(lane%16<15 && y<7 && p.x<w1 && p.y<h1)
+            finalBytes[2*((block*rows1+p.y+1)*pitch1+p.x+1)+halfWave]=v;
+    }
+}

@@ -2600,6 +2600,9 @@ namespace
 
 	void STDMETHODCALLTYPE HookResourceBarrier(ID3D12GraphicsCommandList* list, UINT count, const D3D12_RESOURCE_BARRIER* barriers)
 	{
+#ifdef XEFG_LAYER_PROBE
+		if (ProjectionAudit::pending && On(list)) ProjectionAudit::Observe(list, count, barriers, barrier);
+#endif
 		if (auto* r = On(list); r && r->tail.pso)
 		{
 			if (!r->tail.transition.Transition.pResource && count == 1 &&
@@ -3296,6 +3299,9 @@ namespace
 			setPipelineState(r.list, pipeline.Get());
 			dispatch(r.list, x, y, z);
 		}
+#ifdef XEFG_LAYER_PROBE
+		if (fullFrame && LayerProbe::active) ProjectionAudit::Begin();
+#endif
 		r.recordedFeature |= tallFeature || id == ID_ACO_FEATURE_CAMERA;
 		r.recordedCompose |= compose;
 		if (view.ptr) {

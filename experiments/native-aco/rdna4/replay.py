@@ -1,7 +1,6 @@
 """Isolated RX 9070 XT replay. The host never installs or registers a plugin."""
 import argparse
 import csv
-import hashlib
 import json
 import math
 import os
@@ -31,10 +30,15 @@ def rows(path):
     return lines
 
 
-def images(data, n, count, hud):
+def images(data, n, count, hud, switch=False):
+    pattern=(4,2,3,4,5,6,4,4)
+    if switch:
+        require([(int(r[1]),int(r[2])) for r in data if r and r[0]=='multiplier']
+                ==[(i,pattern[i%8]) for i in range(count+64)], 'multiplier sequence')
     records = [r for r in data if r and r[0] in ('pix', 'input')]
     expected = {(kind, f, i) for f in [*range(4), *range(64,64+count)]
-                for kind, size in [('pix', n), ('input', 3+int(hud))] for i in range(size)}
+                for kind, size in [('pix', pattern[f%8] if switch else n),
+                                   ('input', 3+int(hud))] for i in range(size)}
     got = {(k,int(f),int(i)): h for k,f,i,h in records}
     require(len(records) == len(got) and set(got) == expected, 'missing or duplicate readback')
     require(all(re.fullmatch('[0-9a-f]{64}', h) for h in got.values()), 'invalid image digest')
@@ -60,6 +64,11 @@ def metrics(data, n, samples):
             for p in range(1,n)], 'CPU sequence')
     require(all(end>=start for _,_,start,end in submits), 'negative CPU interval')
     fields = {k:[] for k in ['first','later','fg','batch','cpu']}
+    queue=[list(map(int,r[1:])) for r in data if r[0]=='submit']
+    if queue:
+        require([(f,p) for f,p,_,_ in queue]==[(f,p) for f,p,_,_ in submits]
+                and all(end>=start for _,_,start,end in queue),'submission timestamps')
+        fields['submit']=[]
     for f,*t in ticks[64:]:
         require(len(t) == 2*n+1 and sorted(t) == t and t[-1]>t[0], 'bad GPU timestamps')
         phases = [(t[i+1]-t[i])*gpu for i in range(2,2*n,2)]
@@ -68,6 +77,8 @@ def metrics(data, n, samples):
         fields['fg'].append(sum(phases))
         fields['batch'].append((t[-1]-t[0])*gpu)
         fields['cpu'].append(sum(end-start for _,_,start,end in submits[f*(n-1):(f+1)*(n-1)])*cpu)
+        if queue:
+            fields['submit'].append(sum(end-start for _,_,start,end in queue[f*(n-1):(f+1)*(n-1)])*cpu)
     return {name:stats(v) for name,v in fields.items()}
 
 
@@ -86,7 +97,33 @@ def check_route(data, log, n, fallback=False):
 
 
 def execute(args):
+    if args.fusion:
+        require(args.profile in ('physical','tensors') and args.n==4 and
+                args.size==[3840,2160,2560,1440] and not args.flags and not args.paired,'fusion audit mode')
+        build=json.loads((args.test.resolve().parents[1]/'build.json').read_bytes())
+        expected={'E17':{'645':'645-fuse1'},'E18':{'671':'671-audit10'}}[args.fusion]
+        require(build['probe'] and build['plugin']==digest(args.test) and
+                {k:v['variant'] for k,v in build['variants'].items()}==expected,'fusion build identity')
+    if args.verified:
+        require(args.loads and not (args.profile or args.fail_test or args.fallback or args.switch
+                or args.reset or args.fixed_phases), 'reuse only an identical standard Release verification')
+    if args.paired:
+        require(args.profile in ('tensors','physical','projections') and args.n==4 and
+                args.size==[3840,2160,2560,1440] and not args.flags,'paired audit mode')
+        build=json.loads((args.test.resolve().parents[1]/'build.json').read_bytes())
+        producer='783-sparse' if args.paired=='offsets' else '783-omit1'
+        require(build['paired'] and build['probe'] and build['plugin']==digest(args.test)
+                and {k:v['variant'] for k,v in build['variants'].items()}==
+                    {'784':producer,'785':'758-omit1','786':'736-omit1'},'paired build identity')
+    require(not args.fixed_phases or (args.n==4 and args.size==[3840,2160,2560,1440]
+            and not args.flags and args.scene=='walk' and args.fmt==24 and not args.reset
+            and not args.switch and not args.fail_test and not args.fallback), 'fixed 4x schedule required')
+    require(not args.switch or (args.n==6 and not args.profile and not args.loads), 'switch mode')
+    require(not args.fail_test or (not args.loads and not args.profile and not args.expect
+            and not args.switch and not args.fallback), 'self-test failure is verification only')
     require(args.profile != 'tensors' or not args.expect, 'Tensor instrumentation splits the tail')
+    require(args.profile != 'projections' or (args.paired and args.expect=='fused-785-pair'),
+            'Projection readback requires the guarded UHD candidate')
     require(args.profile != 'tail' or (args.expect == 'fused-759-plain' and
             args.size == [2560,1440,1706,960] and args.n == 4), 'Tail diagnostic requires E25')
     run = args.out.resolve()
@@ -110,7 +147,18 @@ def execute(args):
     config = dict(host=digest(host), plugins={k:digest(v) for k,v in plugins.items()},
                   inputs=PINS, dimensions=args.size, n=args.n, fmt=args.fmt, flags=args.flags,
                   samples=args.samples, verify=args.verify, loads=args.loads, scene=args.scene,
-                  profile=args.profile, reset=args.reset)
+                  profile=args.profile, reset=args.reset, switch=args.switch, fail_test=args.fail_test,
+                  fixed_phases=args.fixed_phases, paired=args.paired, fusion=args.fusion)
+    if args.verified:
+        source=args.verified.resolve()
+        old=json.loads((source/'pins.json').read_bytes())
+        old.setdefault('paired',False)
+        old.setdefault('fixed_phases',False)
+        require(not old['loads'] and (source/'summary.json').read_bytes().strip()==b'{}',
+                'incomplete standalone verification')
+        require(all(old.get(key)==val for key,val in config.items() if key not in ('samples','loads')),
+                'verification environment changed')
+        config['verified_pins']=digest(source/'pins.json')
     (run/'pins.json').write_text(json.dumps(config,indent=2))
     w,h,x,y=args.size
     env={k:v for k,v in os.environ.items() if not k.upper().startswith(
@@ -121,6 +169,8 @@ def execute(args):
     env.update({'LAB_'+f.upper():'1' for f in args.flags})
     if args.reset:
         env['GFX12_RESET']='1'
+    if args.switch:
+        env['GFX12_SWITCH']='1'
     if args.profile or args.reset or args.fallback:
         require(not args.loads, 'Diagnostics and fallback verification cannot be timed')
     if args.scene=='close':
@@ -131,9 +181,25 @@ def execute(args):
         views,passes=LOADS[load]
         require(not passes or args.n==4, 'calibrated async load requires 4x')
         plugin=run/DLL
+        if verify and args.verified:
+            for ext in ('.csv','.txt','.log'):
+                shutil.copyfile(source/(key+ext),run/(key+ext))
+            data=rows(run/(key+'.csv'))
+            if arm!='U':
+                content=(run/(key+'.log')).read_text(errors='replace')
+                check_route(data,content,args.n)
+                if args.expect and arm=='B':
+                    for phase in range(1,args.n):
+                        require(any(f'dispatch phase={phase}/{args.n-1} ' in s and args.expect in s
+                                    for s in content.splitlines()),'previously verified route differs')
+            return data
         shutil.copyfile(plugins[arm],plugin)
         require(digest(plugin)==config['plugins'][arm], 'plugin changed')
         cfg=dict(env,STREET_EXTRA_VIEWS=str(views),TEST_SETTLE_MS='2600' if arm=='U' else '0')
+        if args.fixed_phases and arm=='B':
+            cfg['GFX12_FIXED_PHASES']='1'
+        if args.fail_test and arm!='U':
+            cfg['DLSSG_TO_XEFG_WMMA_SELFTEST']='fail'
         if args.profile and arm!='U':
             cfg['GFX12_PROFILE']='1'
             if args.profile=='tail':
@@ -142,6 +208,8 @@ def execute(args):
                     cfg['XEFG_REFERENCE_TAIL']='1'
             if args.profile=='tensors':
                 cfg['GFX12_TENSORS']='1'
+            if args.profile=='projections':
+                cfg['XEFG_PROJECTION_AUDIT']='1'
         with (run/(key+'.txt')).open('wb') as output:
             subprocess.run([host,plugin,str(args.n),str(count),'fixed' if args.scene=='fixed' else 'walk',
                             '16',str(passes),'verify' if verify else 'time'],cwd=run,env=cfg,
@@ -151,14 +219,25 @@ def execute(args):
         log=run/(key+'.log')
         plugin.with_suffix('.log').rename(log)
         data=rows(path)
-        if args.scene in ('pan','cross','dense','canopy'):
+        if args.scene in ('pan','cross','dense','canopy','cut'):
             require(['scene',args.scene] in data, 'host lacks requested scene')
+        if args.scene=='cut':
+            require([r for r in data if r and r[0]=='cut']==[['cut','68']], 'missing cut')
         require(['config',*map(str,[w,h,x,y,args.n])] in [r[:6] for r in data], 'configuration')
         if passes:
             require(['schedule','cal','6','2','2','2'] in data, 'missing compute load')
         if arm!='U':
             text=log.read_text(errors='replace')
-            check_route(data,text,args.n,args.fallback)
+            if args.fixed_phases and arm=='B':
+                for index,op in enumerate((1,2,2)):
+                    require(f'E28 joint flow phase {index} operation {op}' in text,'inactive E28')
+            if args.fail_test:
+                require('[error]' not in text and 'another layout' in text and
+                        ['ui','ACO: off'] in data and ['ui','Full ACO: active (dedicated)'] not in data,
+                        'unverified self-test fallback')
+            else:
+                for factor in (range(2,7) if args.switch else (args.n,)):
+                    check_route(data,text,factor,args.fallback)
             if args.expect and arm=='B':
                 for i in range(1,args.n):
                     require(any(f'dispatch phase={i}/{args.n-1} ' in line and args.expect in line
@@ -168,7 +247,7 @@ def execute(args):
     reference=None
     for arm in 'UAB':
         data=launch(arm,'check-'+arm,args.verify,True,'idle')
-        got=images(data,args.n,args.verify,'hud' in args.flags)
+        got=images(data,args.n,args.verify,'hud' in args.flags,args.switch)
         if reference is None:
             reference=got
         diff=[k for k,v in got.items() if reference[k]!=v]
@@ -176,7 +255,7 @@ def execute(args):
         print('verified',arm,len(got),flush=True)
     if args.profile:
         from profile_check import check
-        check(run,args.n,args.verify,args.profile,args.expect,'forward' in args.flags)
+        check(run,args.n,args.verify,args.profile,args.expect,'forward' in args.flags,args.paired,args.fusion)
     result=[]
     for load in args.loads:
         for i,arm in enumerate('AAAAABBABAAB'):
@@ -219,12 +298,19 @@ def parser():
     p.add_argument('--size',type=int,nargs=4,default=[3840,2160,2560,1440])
     p.add_argument('--fmt',type=int,choices=[24,28,87],default=24)
     p.add_argument('--flags',nargs='*',default=[],choices=['hud','pad','jitter','forward','zero','drs','half','unshared','pixel_mv'])
-    p.add_argument('--scene',choices=['walk','close','fixed','pan','cross','dense','canopy'],default='walk')
+    p.add_argument('--scene',choices=['walk','close','fixed','pan','cross','dense','canopy','cut'],default='walk')
     p.add_argument('--fallback',action='store_true')
-    p.add_argument('--profile',choices=['physical','tensors','tail'])
+    p.add_argument('--profile',choices=['physical','tensors','tail','projections'])
     p.add_argument('--reset',action='store_true')
+    p.add_argument('--switch',action='store_true')
+    p.add_argument('--fixed-phases',action='store_true',help='Declare the offline 4x phase sequence for E28')
+    p.add_argument('--paired',nargs='?',const='plain',default=False,choices=['plain','offsets'],
+                   help='Audit the exact 784 / 785 / 786 dispatch mapping')
+    p.add_argument('--fusion',choices=['E17','E18'],help='Audit a specific two-layer dispatch substitution')
+    p.add_argument('--fail-test',action='store_true')
     p.add_argument('--expect',help='Required candidate diagnostic substring on every phase')
     p.add_argument('--verify',type=int,choices=[8,480],default=8)
+    p.add_argument('--verified',type=Path,help='Recheck a completed standalone U/A/B run with identical pins')
     p.add_argument('--samples',type=int,choices=[192,480],default=192)
     p.add_argument('--loads',choices=LOADS,nargs='*',default=['idle'])
     return p

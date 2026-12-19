@@ -178,6 +178,9 @@ int wmain(int argc,wchar_t** argv) {
         auto resolve = profile ? symbol<void(*)(ID3D12GraphicsCommandList*)>(dll,"PortProfileResolve") : nullptr;
         auto report = profile ? symbol<void(*)(UINT64,int,int)>(dll,"PortProfilePrint") : nullptr;
         const bool tensors = flag("GFX12_TENSORS");
+        const bool switchCounts = flag("GFX12_SWITCH");
+        if(switchCounts && (!verify || multi!=6 || profile || passes))
+            throw std::runtime_error("Multiplier transitions require unprofiled 6x verification");
         auto startAudit = tensors ? symbol<void(*)()>(dll,"PortAuditBegin") : nullptr;
         auto endAudit = tensors ? symbol<void(*)()>(dll,"PortAuditEnd") : nullptr;
 #endif
@@ -192,6 +195,14 @@ int wmain(int argc,wchar_t** argv) {
 #ifdef GFX1201_REPLAY
             if(scene=="dense") view.pad|=128;
             if(scene=="cross") view.pad|=256;
+            if(scene=="cut" && f>=68) {
+                auto cameraAfterCut=[](float t) {
+                    return Vec4{2.f,6.f,-8.f,.8f*sinf(5*t)};
+                };
+                view.cam=cameraAfterCut(view.timing.x);
+                view.prev=f==68 ? view.cam : cameraAfterCut(view.timing.y);
+                if(f==68) fprintf(harnessLog,"cut,%u\n",f);
+            }
             if(passes) traffic.begin(gpu,f,0);
 #endif
             auto draw=gpu.open(0); stamp(draw,base);
@@ -205,7 +216,7 @@ int wmain(int argc,wchar_t** argv) {
             auto& in=street.input[f%2];
             params.Set("DLSSG.Reset",unsigned(f==0)); params.Set("DLSSG.Backbuffer",in.color.Get());
 #ifdef GFX1201_REPLAY
-            if(flag("GFX12_RESET") && f==68) params.Set("DLSSG.Reset",1u);
+            if((flag("GFX12_RESET") || scene=="cut") && f==68) params.Set("DLSSG.Reset",1u);
 #endif
             if(hud)params.Set("DLSSG.HUDLess",in.clean.Get());params.Set("DLSSG.Depth",padded?street.zbuffer.Get():in.depth.Get());
             unsigned dx=flag("LAB_DRS") && f%4>=2?RW-16:RW,dy=flag("LAB_DRS") && f%4>=2?RH-9:RH;
@@ -217,7 +228,17 @@ int wmain(int argc,wchar_t** argv) {
             params.Set("DLSSG.CameraRightX",cosf(view.cam.w)); params.Set("DLSSG.CameraRightZ",-sinf(view.cam.w));
             params.Set("DLSSG.CameraFwdX",sinf(view.cam.w)); params.Set("DLSSG.CameraFwdZ",cosf(view.cam.w));
             params.Set("DLSSG.CameraPosX",view.cam.x); params.Set("DLSSG.CameraPosY",view.cam.y); params.Set("DLSSG.CameraPosZ",view.cam.z);
-            for(unsigned k=0;k<phases;++k){
+#ifdef GFX1201_REPLAY
+            constexpr unsigned pattern[]={4,2,3,4,5,6,4,4};
+            const unsigned activePhases=switchCounts ? pattern[f%8]-1 : phases;
+            if(switchCounts) {
+                params.Set("DLSSG.MultiFrameCount",activePhases);
+                fprintf(harnessLog,"multiplier,%u,%u\n",f,activePhases+1);
+            }
+#else
+            const unsigned activePhases=phases;
+#endif
+            for(unsigned k=0;k<activePhases;++k){
 #ifdef GFX1201_REPLAY
                 if(passes) traffic.begin(gpu,f,k+1);
 #endif
@@ -234,9 +255,13 @@ int wmain(int argc,wchar_t** argv) {
                 fprintf(harnessLog,"cpu,%u,%u,%lld,%lld\n",f,k+1,a.QuadPart,b.QuadPart);
 #ifdef GFX1201_REPLAY
                 if(profile && f>=warmup) resolve(cmd);
+                LARGE_INTEGER submitStart{},submitEnd{};
+                QueryPerformanceCounter(&submitStart);
 #endif
                 gpu.submit(k+1);
 #ifdef GFX1201_REPLAY
+                QueryPerformanceCounter(&submitEnd);
+                fprintf(harnessLog,"submit,%u,%u,%lld,%lld\n",f,k+1,submitStart.QuadPart,submitEnd.QuadPart);
                 if(profile && f>=warmup) { gpu.drain(); report(rate,f,k+1); }
                 if(tensors && f>=warmup) { if(!profile) gpu.drain(); endAudit(); }
 #endif
@@ -244,19 +269,20 @@ int wmain(int argc,wchar_t** argv) {
 #ifdef GFX1201_REPLAY
             if(passes) traffic.join(gpu,f);
 #endif
-            auto finish=gpu.open(6); stamp(finish,base+stride-1);
+            auto finish=gpu.open(6);
+            for(unsigned q=2+2*activePhases;q<stride;++q) stamp(finish,base+q);
             finish->ResolveQueryData(stamps.Get(),D3D12_QUERY_TYPE_TIMESTAMP,base,stride,times.Get(),UINT64(base)*8);
             gpu.submit(6);
             bool sample=verify && (f>=warmup || (flag("LAB_COLD") && f<4));
             if(sample) {
                 std::vector<ImageAudit::Image> images;
-                for(auto& out:generated[slot]) images.push_back({out.Get(),uav});
+                for(unsigned k=0;k<activePhases;++k) images.push_back({generated[slot][k].Get(),uav});
                 if(!noReal&&!shared)images.push_back({real[slot].Get(),uav});
                 images.push_back({in.color.Get(),read}); images.push_back({padded?street.zbuffer.Get():in.depth.Get(),dest}); images.push_back({in.motion.Get(),dest});
                 if(hud)images.push_back({in.clean.Get(),dest});audit.copy(gpu.device.Get(),gpu.open(7),images,readback); gpu.submit(7);
             }
             submitted[slot]=++gpu.value; HR(gpu.queue->Signal(gpu.fence.Get(),gpu.value));
-            if(sample){wait(submitted[slot]);audit.report(f,phases+unsigned(!noReal&&!shared)); std::fflush(harnessLog);}
+            if(sample){wait(submitted[slot]);audit.report(f,activePhases+unsigned(!noReal&&!shared)); std::fflush(harnessLog);}
         }
         gpu.drain(); QueryPerformanceCounter(&end);
         fprintf(harnessLog,"cpurate,%lld\n",freq.QuadPart);

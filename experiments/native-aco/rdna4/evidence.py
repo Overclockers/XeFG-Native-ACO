@@ -19,7 +19,7 @@ HERE=Path(__file__).resolve().parent
 
 def dump(path, records):
     with path.open('w',newline='',encoding='utf-8') as f:
-        writer=csv.DictWriter(f,fieldnames=list(records[0]),lineterminator='\n')
+        writer=csv.DictWriter(f,fieldnames=list(dict.fromkeys(k for r in records for k in r)),lineterminator='\n')
         writer.writeheader()
         writer.writerows(records)
 
@@ -37,7 +37,13 @@ def physical(path):
                 require(int(index)==phases[frame,phase],row)
                 phases[frame,phase]+=1
                 calls[int(rid)].append((int(phase),f'{x}x{y}x{z}',float(t)))
-    require(Counter(int(p) for _,p in phases)=={1:8,2:8,3:8},'unexpected phase sampling')
+    samples=Counter(int(p) for _,p in phases)
+    count=samples[1]
+    require(count>0 and samples=={1:count,2:count,3:count}, 'unbalanced phase sampling')
+    seen={(int(f),int(p)) for f,p in phases}
+    dense={(f,p) for f in range(64,64+count) for p in (1,2,3)}
+    sparse={(64+8*i,1+i%3) for i in range(24)}
+    require(seen==dense or seen==sparse,'incomplete or unexpected trace')
     result=[]
     for rid,dispatches in calls.items():
         elf=resources[rid]
@@ -46,13 +52,13 @@ def physical(path):
         decoder.feed(data[data.index(b'AMDGPU\x00\x00')+8:])
         cs=next(decoder)['amdpal.pipelines'][0]['.hardware_stages']['.cs']
         counts=[sum(p==phase for p,g,t in dispatches) for phase in [1,2,3]]
-        result.append(dict(id=rid,kernel=elf.stem,calls_1_2_3='/'.join(str(n/8) for n in counts),
+        result.append(dict(id=rid,kernel=elf.stem,calls_1_2_3='/'.join(str(n/count) for n in counts),
                  grids='|'.join(sorted({g for p,g,t in dispatches})),
                  threads='x'.join(map(str,cs['.threadgroup_dimensions'])),
                  wave=cs['.wavefront_size'],vgpr=cs['.vgpr_count'],sgpr=cs['.sgpr_count'],
                  lds=cs['.lds_size'],scratch=cs['.scratch_memory_size'],
                  median_us=round(median(t for p,g,t in dispatches),4),
-                 us_per_batch=round(sum(t for p,g,t in dispatches)/8,4),sha256=digest(elf)))
+                 us_per_batch=round(sum(t for p,g,t in dispatches)/count,4),sha256=digest(elf)))
     return sorted(result,key=lambda r:-r['us_per_batch'])
 
 
@@ -71,9 +77,9 @@ def verify(folder,cfg):
                 host=cfg['host'],**cfg['plugins'])
 
 
-def collect(dest,folders):
+def collect(dest,folders,trace=OUT/'probe/long/profile.txt'):
     dest.mkdir(exist_ok=True,parents=True)
-    dump(dest/'profile-4k.csv',physical(OUT/'probe/long/profile.txt'))
+    dump(dest/'profile-4k.csv',physical(trace))
     experiments=[]
     runs=[]
     tests=[]
@@ -122,6 +128,8 @@ def collect(dest,folders):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--out',type=Path,default=HERE.parent/'results/gfx1201')
+    p.add_argument('--trace',type=Path,default=OUT/'probe/long/profile.txt',
+                   help='4x UHD physical replay check-B.txt or the original sparse trace')
     p.add_argument('folders',nargs='+',type=Path)
     args=p.parse_args()
-    collect(args.out,args.folders)
+    collect(args.out,args.folders,args.trace)

@@ -20,6 +20,7 @@ set U=obj\replay\runtime
 python %R%\test_replay.py
 python experiments\native-aco\verify_resources.py
 python %R%\build_host.py
+python %R%\candidate.py base --baseline --sdk "%AMD_SDK%"
 python %R%\candidate.py shipping --sdk "%AMD_SDK%"
 python %R%\candidate.py audit --sdk "%AMD_SDK%" --probe
 set B=obj\gfx12\shipping\bin\%D%
@@ -29,6 +30,7 @@ python %R%\replay.py --runtime %U% --test %B% --out obj\gfx12\qhd --size 2560 14
 python %R%\matrix.py --runtime %U% --test %B% --out obj\gfx12\matrix --qhd --forward-base %P% --time-multipliers
 python %R%\replay.py --runtime %U% --test %P% --base %P% --out obj\gfx12\tails --size 2560 1440 1706 960 --profile tail --expect fused-759-plain --verify 480 --loads
 python %R%\replay.py --runtime %U% --test %P% --base %P% --out obj\gfx12\forward --size 2560 1440 1706 960 --profile physical --flags forward --loads
+python %R%\replay.py --runtime %U% --test %P% --base %P% --out obj\gfx12\physical --profile physical --expect fused-758-plain --loads
 ```
 
 `--loads` 后留空表示只校验。正向深度使用修正了散射分类的控制构建，并与 U 比较。旧 A 先递增未识别次数，随后才根据 PSO 找到 741 或 742。回放仍拒绝任何未识别派发。诊断控制臂在 tail 模式主动让组合派发返回失败，触发真实的 681 + 736 回退。候选臂执行 759 并打开 keepTail。每个相位在围栏完成后读回 1280×720×16 字节，检查物理网格、完整张量和最终图像。tensors 模式用于比较其余网络张量，仪器会拆开尾部，不能据此证明 759 已执行。
@@ -47,11 +49,39 @@ python3 "$R/flow_trial.py"
 python3 "$R/locality.py" "$FIX/experiments/native-aco/results" obj/gfx12/locality.json
 ```
 
-这些命令共用临时导出器，需串行运行。schedule.py 读取固定版本的调度源码和 Ninja 链接参数，只在 obj 下写修改后的副本。locality.py 另需 NumPy、fg-projection-coverage-evidence.zip 和 fg-phase-reuse-evidence.zip。图像编译器复用旧工具的 gfx1201 设备选择分支，使用原生矩阵布局和 wave32。Windows 上通过下列命令测试隔离变体。
+这些命令共用临时导出器，需串行运行。schedule.py 读取固定版本的调度源码和 Ninja 链接参数，只在 obj 下写修改后的副本。locality.py 另需 NumPy、fg-projection-coverage-evidence.zip 和 fg-phase-reuse-evidence.zip。图像编译器复用旧工具的 gfx1201 设备选择分支，使用原生矩阵布局和 wave32。
+
+下列命令重建后续实验。736 和网络层 644、671 都会先核对原版。LOCAL_MIX 和 EAGER_COLOR 还需 GNU patch。isa.py 通过 libLLVM-22.so 读取 PAL ELF 的代码段，遇到不支持的编码就停止该对象并留空计数。它使用 results/gfx1201/profile-4k.csv 的资源表，结果写入 obj/gfx12/isa。
+
+~~~bash
+python3 "$R/compile_images.py" --fixtures "$FIX" 736 736-omit1 783-omit1 758-omit1 783-omit2 758-omit2
+python3 "$R/compile_images.py" --fixtures "$FIX" 783-neighbors 783-block 758-block 758-LOCAL_MIX 758-EAGER_COLOR
+python3 "$R/compile_images.py" --fixtures "$FIX" 758-equal 758-rows 758-pitch19 758-pitch20 758-pitch24 758-octets
+python3 "$R/compile_images.py" --fixtures "$FIX" 783-geometry 783-compact 783-offsets 783-sparse
+python3 "$R/compile_images.py" --fixtures "$FIX" 759-1080 759-ultra
+python3 "$R/pool_variants.py"
+python3 "$R/decoder_trials.py"
+python3 "$R/pool_fusion.py"
+python3 "$R/decoder_fusion.py"
+python3 "$R/decoder_fusion.py" --audit
+python3 "$R/flow_trial.py" --joint
+python3 "$R/fusion_cost.py" obj/gfx12/fusion.csv
+python3 "$R/isa.py"
+~~~
+
+Windows 上使用下列命令测试隔离变体。
 
 ```bat
 python %R%\candidate.py E03 783-prefetch --sdk "%AMD_SDK%"
 python %R%\study.py --runtime %U% --out obj\gfx12\search E03
+python %R%\candidate.py E17 645-fuse1 --sdk "%AMD_SDK%"
+python %R%\candidate.py E18 671-fuse10 --sdk "%AMD_SDK%"
+python %R%\candidate.py E18audit 671-audit10 --probe --sdk "%AMD_SDK%"
+python %R%\replay.py --runtime %U% --test obj\gfx12\E18audit\bin\%D% --base %P% --profile tensors --fusion E18 --out obj\gfx12\E18tensor --loads
+python %R%\candidate.py E28 540-joint --sdk "%AMD_SDK%"
+python %R%\candidate.py E40 --graph barriers --sdk "%AMD_SDK%"
+python %R%\candidate.py E41 --graph reuse --sdk "%AMD_SDK%"
+python %R%\study.py --runtime %U% --out obj\gfx12\fusion E17 E18 E28 E40 E41
 ```
 
 实验 DLL 仅供指定的离线用例。783-mark 依赖支持标记的消费者，758-plain 要求生产者写入零 alpha，540-cache 额外使用三个根常量。这些变体不得直接安装。study.py 检查产物身份和溢出、运行三方校验、短计时及条件满足时的完整计时，记录回退或待审查状态。它不自动改动产品源码。
@@ -60,6 +90,61 @@ python %R%\study.py --runtime %U% --out obj\gfx12\search E03
 
 每次独立进程预热 64 批，校验第 0–3 批和从 64 开始的 8 或 480 批。每批校验输入色彩、深度、运动向量、可选 HUDless、所有生成相位和真实输出。性能轮不做读回，也不加载探针 DLL。idle 无附加绘制，light 和 heavy 分别加 2 和 24 个视图。async 在 light 的基础上加入独立计算队列，按 6/2/2/2 分配 12 个 64 MiB 缓冲区访问轮次，仅用于 4×。
 
-GPU 时间戳定义 first 为第一次 NGX 求值，later 为后续求值总和，fg 为所有相位之和，batch 从首个绘制开始至最后相位和异步队列都结束。cpu 为主机在各次 NGX 求值调用内的 QPC 时间总和，不包含整个队列提交。单位均为毫秒。每组先做两对 A/A，再做 ABBA 和 BAAB。四对 A−B 均超过两对 A/A 的最大绝对差才标记 gain，反向同理。问号表示证据不足。检查批耗时、首相位与 P95 回退后再决定是否保留。
+GPU 时间戳定义 first 为第一次 NGX 求值，later 为后续求值总和，fg 为所有相位之和，batch 从首个绘制开始至最后相位和异步队列都结束。cpu 为主机在各次 NGX 求值调用内的 QPC 时间总和。新版宿主另记 submit，覆盖各相位命令列表的 Close 和 ExecuteCommandLists，旧宿主的这列留空。单位均为毫秒。每组先做两对 A/A，再做 ABBA 和 BAAB。四对 A−B 均超过两对 A/A 的最大绝对差才标记 gain，反向同理。问号表示证据不足。检查批耗时、首相位与 P95 回退后再决定是否保留。
 
-evidence.py 可从原始运行目录重新核算试验记录，依赖早期稀疏物理跟踪 `obj/gfx12/probe/long/profile.txt`。原始文件留在本机 obj，仓库提交摘要、逐轮耗时和原始文件散列。静态并发度、延迟估计与探针微秒数不作为 Release 性能。
+evidence.py 可从原始运行目录重新核算试验记录。传入 --trace obj/gfx12/physical/check-B.txt 可使用新的全相位跟踪，缺省读取本机早期的稀疏跟踪。原始文件留在本机 obj，仓库提交摘要、逐轮耗时和原始文件散列。静态并发度、延迟估计与探针微秒数不作为 Release 性能。
+
+## 故障和历史状态
+
+以下命令的运行目录需尚未创建。故障控制只修改隔离副本。自检失败时要求观察到预期警告和关闭状态，其他故障仍要求 Full ACO。每组的全部输入及输出仍须与独立上游一致。
+
+~~~bat
+set Q=--size 2560 1440 1706 960
+python %R%\candidate.py missing --fault missing --sdk "%AMD_SDK%"
+python %R%\candidate.py copy --fault copy --sdk "%AMD_SDK%"
+python %R%\replay.py --runtime %U% --test %B% --out obj\gfx12\switch25 %Q% --n 6 --switch --loads
+python %R%\replay.py --runtime %U% --test %B% --out obj\gfx12\selftest25 %Q% --fail-test --loads
+python %R%\replay.py --runtime %U% --test obj\gfx12\missing\bin\%D% --out obj\gfx12\missing25 %Q% --expect replay=combined-dispatch-declined --loads
+python %R%\replay.py --runtime %U% --test obj\gfx12\copy\bin\%D% --out obj\gfx12\copy25 %Q% --expect directWritten=false --loads
+python %R%\replay.py --runtime %U% --test %B% --out obj\gfx12\cut25 %Q% --scene cut --expect fused-759-plain --loads
+python %R%\fault_evidence.py --out obj\gfx12\faults.csv obj\gfx12\switch25 obj\gfx12\selftest25 obj\gfx12\missing25 obj\gfx12\copy25
+~~~
+
+## 有条件省略第四张投影的写入
+
+E11a 的三个专用内核只在 4K 指定配置使用。候选版本必须在派发 784 前成功导入 785 和拆分消费者 786。若要单测拆分，另外构建替换原资源编号的故障副本。只有明确声明固定四倍时序的离线 E28 能用 --fixed-phases，共用的光流计算不涉及调用方未来的输出纹理。
+
+~~~bat
+python %R%\candidate.py E11guard --paired --sdk "%AMD_SDK%"
+python %R%\candidate.py E11audit --paired --probe --sdk "%AMD_SDK%"
+python %R%\candidate.py E11split 783-omit1 758-omit1 736-omit1 --fault split --sdk "%AMD_SDK%"
+set G=obj\gfx12\E11guard\bin\%D%
+set H=obj\gfx12\E11audit\bin\%D%
+python %R%\replay.py --runtime %U% --test %G% --out obj\gfx12\guard11 --verify 480 --expect fused-785-pair --loads
+python %R%\replay.py --runtime %U% --test %H% --base %P% --out obj\gfx12\guard11physical --paired --profile physical --expect fused-785-pair --loads
+python %R%\replay.py --runtime %U% --test %H% --base %P% --out obj\gfx12\guard11tensors --paired --profile tensors --loads
+python %R%\replay.py --runtime %U% --test obj\gfx12\E11split\bin\%D% --out obj\gfx12\split11 --expect replay=combined-dispatch-declined --loads
+python %R%\replay.py --runtime %U% --test %G% --out obj\gfx12\guard11full --verify 480 --verified obj\gfx12\guard11 --expect fused-785-pair --samples 480 --loads idle light heavy async
+~~~
+
+--verified 仅复用已完成的独立校验，复核三臂的身份、输入、宿主、配置、图像和路由。计时始终重新运行。study.py 在第三轮起要求短测两个顺序的均值都超过 A/A 才自动延长测试。也可以手工追加独立确认。保留标准始终检查四对差值。
+
+## E45d 与 E26
+
+E45d 使用 783-sparse、758-omit1 和 736-omit1。--specialized 通过实际几何参数决定能否进入该路径。--paired offsets 要求诊断版的三个物理资源身份完全匹配。projections 在原有 UAV 转 SRV 前读回四张 R10 纹理。控制臂的每张纹理都要与恢复后的候选纹理逐字节散列一致。校验器要求所有相位共同确定唯一的 C、D 槽位。读回只在诊断构建启用。
+
+~~~bat
+python %R%\candidate.py E45safe --specialized --sdk "%AMD_SDK%"
+python %R%\candidate.py E45audit --specialized --probe --sdk "%AMD_SDK%"
+set G=obj\gfx12\E45safe\bin\%D%
+set H=obj\gfx12\E45audit\bin\%D%
+python %R%\replay.py --runtime %U% --test %H% --base %P% --out obj\gfx12\pixels --profile projections --paired offsets --expect fused-785-pair --loads
+python %R%\replay.py --runtime %U% --test %H% --base %P% --out obj\gfx12\tensors --profile tensors --paired offsets --loads
+python %R%\replay.py --runtime %U% --test %G% --out obj\gfx12\guard45full --expect fused-785-pair --verify 480 --samples 480 --loads idle light heavy async
+python %R%\candidate.py E26a 759-1080 --sdk "%AMD_SDK%"
+python %R%\candidate.py E26b 759-ultra --sdk "%AMD_SDK%"
+python %R%\replay.py --runtime %U% --test obj\gfx12\E26a\bin\%D% --size 1920 1080 1280 720 --out obj\gfx12\screenE26a --expect fused-759-1920 --loads idle async
+python %R%\replay.py --runtime %U% --test obj\gfx12\E26b\bin\%D% --size 3440 1440 2293 960 --out obj\gfx12\screenE26b --expect fused-759-3440 --loads idle async
+~~~
+
+对 E45d 单独构建 --specialized --fault missing784、missing785、missing786 和 decline785。前三种情况应观察到 fused-758-plain，最后一种必须观察到 replay=combined-dispatch-declined。E26 的两个试验 DLL 临时占用 759 槽位，只允许在相应的单一尺寸下离线运行。

@@ -6,30 +6,115 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT/'obj/gfx12'
 DLL = 'dlssg_to_xefg_intel_is_better.dll'
-ELF = {540:'flow-cells', 645:'column-window-0', 734:'sdk-7456', 745:'feature-jitter-sdk-rounding',
-       758:'tail-compose', 759:'tail-compose-1440', 783:'feature-wide-fullframe'}
+BASELINE = '2e8290e048cbb691be1ff251614fe93f1c1642a5'
+ELF = {540:'flow-cells', 644:'column-unet-10', 645:'column-window-0', 734:'sdk-7456', 745:'feature-jitter-sdk-rounding',
+       671:'decoder-padded-9', 736:'sdk-7475', 758:'tail-compose', 759:'tail-compose-1440', 783:'feature-wide-fullframe'}
 
 
 def digest(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
 
-def build(name, variants, sdk, msbuild, probe=False):
+def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, baseline=False, paired=False, specialized=False):
     if not name.isalnum():
         raise ValueError(name)
+    paired=paired or specialized
+    pair_faults={'missing784':'FEATURE_PAIR','missing785':'TAIL_PAIR','missing786':'COMPOSE_PAIR'}
+    if fault in (*pair_faults,'decline785') and not paired:
+        raise ValueError('Use a paired build for projection failure injection')
+    if paired:
+        import compact
+        if variants or (fault and fault not in (*pair_faults,'decline785')) or graph or baseline:
+            raise ValueError('The guarded pair route is a complete candidate')
+        resources=dict(compact.RESOURCES)
+        if specialized:
+            resources['783-sparse']=resources.pop('783-omit1')
+        variants=list(resources)
+    if ('644-octets' in variants)!=('758-octets' in variants):
+        raise ValueError('The layer 10 octet layout requires both the producer and the fused tail')
+    for mode in ('omit1','omit2'):
+        producer=('783-'+mode in variants) or (mode=='omit1' and bool({'783-compact','783-sparse'} & set(variants)))
+        if producer!=('758-'+mode in variants):
+            raise ValueError('Partial projection storage needs both matching kernels')
     build_dir = OUT/name
     source = build_dir/'srcroot'
     source.mkdir(parents=True, exist_ok=False)
-    for filename in ('dlssg-to-xefg.sln','dlssg-to-xefg.vcxproj'):
-        shutil.copyfile(ROOT/filename, source/filename)
-    shutil.copytree(ROOT/'src', source/'src')
     aco = Path('experiments/native-aco')
-    shutil.copytree(ROOT/aco, source/aco, ignore=shutil.ignore_patterns('results','__pycache__'))
+    projects=('dlssg-to-xefg.sln','dlssg-to-xefg.vcxproj')
+    if baseline:
+        if variants or fault or graph:
+            raise ValueError('The frozen source cannot be combined with candidate edits')
+        archive=build_dir/'baseline.zip'
+        subprocess.run(['git','archive','--format=zip','-o',archive,BASELINE,'--',
+                        *projects,'src',aco.as_posix()],cwd=ROOT,check=True)
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(source)
+    else:
+        for filename in projects:
+            shutil.copyfile(ROOT/filename, source/filename)
+        shutil.copytree(ROOT/'src', source/'src')
+        shutil.copytree(ROOT/aco, source/aco, ignore=shutil.ignore_patterns('results','__pycache__'))
     replaced = {}
+    if paired:
+        compact.overlay(source,specialized)
+    if graph:
+        if fault or variants:
+            raise ValueError('Test each graph edit independently')
+        target=source/'src/NetworkPort.cpp'
+        text=target.read_text(encoding='utf-8')
+        if graph=='reuse':
+            key='const bool reuseSkips = NativeAco::current == NativeAco::Mode::ReuseTailRows;'
+            if text.count(key)!=1:
+                raise ValueError(key)
+            text=text.replace(key,key[:-1]+' || (r.nativeImages && !NativeAco::ReducedSet() && W==1920 && H==1080);')
+        elif graph=='barriers':
+            # The first four private pool buffers have a single writer each.
+            # Retain the global barrier before the first and after the last pool,
+            # all SDK transitions, and the entire decoder barrier sequence.
+            key='PROBE_TENSOR(list,"unet",dst);\n\t\t\t\tUavBarrier(list);'
+            start=text.index(key,text.index('const bool reuseSkips'))
+            text=text[:start]+text[start:].replace(key,key.replace('UavBarrier(list);',
+                 'UavBarrier(list, i<3 && !reuseSkips && r.nativeImages && !NativeAco::ReducedSet() ? dst.buffer.Get() : nullptr);'),1)
+        target.write_text(text,encoding='utf-8')
+    if fault:
+        if fault in pair_faults:
+            target=source/'src/NativeAco.rc'
+            text=target.read_text()
+            line,=[s for s in text.splitlines(True) if s.startswith('ID_ACO_'+pair_faults[fault]+' RCDATA')]
+            target.write_text(text.replace(line,''))
+        elif fault=='decline785':
+            target=source/'src/NetworkPort.cpp'
+            text=target.read_text(encoding='utf-8')
+            key='if (r.pairProjection && (!pipe.pso || qhd)) return false;'
+            if text.count(key)!=1:
+                raise ValueError(key)
+            target.write_text(text.replace(key,'if (r.pairProjection) return false;'),encoding='utf-8')
+        elif fault=='split':
+            if sorted(variants)!=['736-omit1','758-omit1','783-omit1']:
+                raise ValueError('Use split only with all three E11a kernels')
+            target=source/'src/NativeAco.rc'
+            text=target.read_text()
+            line,=[s for s in text.splitlines(True) if s.startswith('ID_ACO_TAIL_COMPOSE RCDATA')]
+            target.write_text(text.replace(line,''))
+        elif variants or probe:
+            raise ValueError('Use a separate fault control')
+        if fault=='missing':
+            target=source/'src/NativeAco.rc'
+            text=target.read_text()
+            line,=[s for s in text.splitlines(True) if s.startswith('ID_ACO_TAIL_COMPOSE_1440 RCDATA')]
+            target.write_text(text.replace(line,''))
+        elif fault=='copy':
+            target=source/'src/NetworkPort.cpp'
+            text=target.read_text(encoding='utf-8')
+            key='const auto view = finalPass ? OutputView(r, target)'
+            if text.count(key)!=1:
+                raise ValueError(key)
+            target.write_text(text.replace(key,'const auto view = false ? OutputView(r, target)'),encoding='utf-8')
     for variant in variants:
         if not variant or Path(variant).name != variant or variant == '..':
             raise ValueError(variant)
@@ -39,10 +124,31 @@ def build(name, variants, sdk, msbuild, probe=False):
         src = image/'public.elf'
         if info['variant'] != variant or digest(src) != info['sha256'] or rid in replaced:
             raise ValueError(variant)
-        if variant=='540-cache':
+        if variant in ('540-cache','540-joint'):
             import flow_trial
-            flow_trial.overlay(source)
-        shutil.copyfile(src, source/aco/'elf'/(ELF[rid]+'.elf'))
+            flow_trial.overlay(source,variant=='540-joint')
+        if variant in ('644-rows2','644-rows8'):
+            import decoder_trials
+            decoder_trials.overlay(source,int(variant[-1]))
+        if variant in ('671-fuse10','671-audit10'):
+            if probe!=(variant=='671-audit10'):
+                raise ValueError('Use 671-audit10 only in the instrumented build')
+            import decoder_fusion
+            decoder_fusion.overlay(source,probe)
+        if variant=='645-fuse1':
+            import pool_fusion
+            pool_fusion.overlay(source)
+        if variant in ('759-1080','759-ultra'):
+            import tail_extent
+            tail_extent.overlay(source,variant)
+        if not paired and variant in ('783-geometry','783-compact','783-offsets','783-sparse'):
+            import projection
+            projection.guard(source)
+        if paired:
+            rid,_,stem=resources[variant]
+        else:
+            stem=ELF[rid]
+        shutil.copyfile(src, source/aco/'elf'/(stem+'.elf'))
         replaced[rid] = info
     flags = ['/I'+str(ROOT/'third_party'/s) for s in ['Vulkan-Headers/include','dxil-spirv']]
     if probe:
@@ -55,8 +161,9 @@ def build(name, variants, sdk, msbuild, probe=False):
     with (build_dir/'msbuild.log').open('wb') as log:
         subprocess.run(cmd, cwd=source, env=dict(os.environ,CL=' '.join(flags)), stdout=log,
                        stderr=subprocess.STDOUT, check=True)
-    info = dict(plugin=digest(build_dir/'bin'/DLL), probe=probe, variants=replaced,
-                revision=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip())
+    info = dict(plugin=digest(build_dir/'bin'/DLL), probe=probe, variants=replaced, fault=fault, graph=graph, paired=paired,
+                revision=BASELINE if baseline else subprocess.check_output(
+                    ['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip())
     (build_dir/'build.json').write_text(json.dumps(info, indent=2))
     print(name, info['plugin'])
 
@@ -68,4 +175,9 @@ if __name__ == '__main__':
     p.add_argument('--sdk',type=Path,required=True)
     p.add_argument('--msbuild',default='MSBuild.exe')
     p.add_argument('--probe',action='store_true')
+    p.add_argument('--baseline',action='store_true')
+    p.add_argument('--paired',action='store_true')
+    p.add_argument('--specialized',action='store_true',help='Build E45d with an explicit guarded 4K route')
+    p.add_argument('--fault',choices=['missing','copy','split','missing784','missing785','missing786','decline785'])
+    p.add_argument('--graph',choices=['reuse','barriers'])
     build(**vars(p.parse_args()))

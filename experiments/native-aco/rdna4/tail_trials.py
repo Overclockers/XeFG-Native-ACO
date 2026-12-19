@@ -5,7 +5,14 @@ import subprocess
 
 def generate(original,folder,mode):
     src=original.read_text()
-    if mode in ('LOCAL_MIX','EAGER_COLOR'):
+    if mode in ('1080','ultra'):
+        # Generic 508 uses zero extension. Do not rely on padded border memory.
+        w,h=(960,540) if mode=='1080' else (1720,720)
+        src=src.replace('#version 460','#version 460\n#undef PADDED_READS')
+        src=src.replace('width=1280,height=720',f'width={w},height={h}')
+        src=src.replace('xy.y<int(height)','xy.x<int(width) && xy.y<int(height)')
+        src=src.replace('if(xy.y<int(2*height))','if(xy.x<int(2*width) && xy.y<int(2*height))')
+    elif mode in ('LOCAL_MIX','EAGER_COLOR'):
         scratch=folder/'patch'
         dest=scratch/'experiments/native-aco/kernels/tail_compose.comp'
         dest.parent.mkdir(exist_ok=True,parents=True)
@@ -13,6 +20,50 @@ def generate(original,folder,mode):
         subprocess.run(['patch','--batch','-p1','-i',Path(__file__).with_name('tail-trials.patch')],
                        cwd=scratch,check=True)
         src=dest.read_text().replace('#version 460','#version 460\n#define '+mode+' 1')
+    elif mode=='octets':
+        src=src.replace('uvec4 pixels[]','uvec2 pixels[]')
+        src=src.replace('return source.pixels[(p.y+1)*lowPitch+p.x+1];',
+            '''if(any(lessThan(p,ivec2(0))) || any(greaterThanEqual(p,dim))) return uvec4(0);
+    uint x=uint(p.x);
+    uint k=2*((p.y+1)*lowPitch+1)+(x/16)*32+x%16;
+    return uvec4(source.pixels[k],source.pixels[k+16]);''')
+    elif mode=='block':
+        # Cover the 120 x 135 UHD grid in 8 x 3 blocks.
+        src=src.replace('ivec2 base=ivec2(gl_WorkGroupID.xy)*ivec2(columns,side);',
+            '''uint f=(gl_WorkGroupID.y%3)*120+gl_WorkGroupID.x;
+    ivec2 group=ivec2((f/24)*8+f%8,gl_WorkGroupID.y/3*3+(f/8)%3);
+    ivec2 base=group*ivec2(columns,side);''')
+    elif mode=='equal':
+        # For equal finite UNORM endpoints the corresponding delta is zero.
+        # Leave the five original fma calls in place, skip only redundant dots.
+        src=src.replace('uint k=phase+4*i;', '''if((i==0 && all(equal(c.rgb,d))) ||
+           (i==2 && all(equal(a,b))) || (i==3 && all(equal(old,next)))) {
+            factor[i]=0.5;
+            continue;
+        }
+        uint k=phase+4*i;''')
+    elif mode=='rows':
+        src=src.replace('#version 460','#version 460\n#define REUSE_INPUT_ROWS 1')
+        src=src.replace('coopMatLoad(weights[ky],taps,','coopMatLoad(weights[ky],filters.taps,')
+    elif mode.startswith('pitch'):
+        pitch=int(mode[5:])
+        if pitch not in (19,20,24):
+            raise ValueError(mode)
+        src=src.replace('neighborhood[span*extent]',f'neighborhood[{pitch}*extent]')
+        src=src.replace('int n=span*offset.y',f'int n={pitch}*offset.y')
+        src=src.replace('neighborhood,span*(row+r+t/3)',f'neighborhood,{pitch}*(row+r+t/3)')
+    elif mode in ('omit1','omit2'):
+        left=src.index('    if(c.a>0.5')
+        right=src.index('    if(all(equal(c.rgb,d))',left)
+        b='texelFetch(projectedB,p,0).rgb'
+        if mode=='omit2':
+            b='c.a==1. ? a : '+b
+        src=src[:left]+'''    vec3 a=texelFetch(projectedA,p,0).rgb;
+    vec3 b='''+b+''';
+    vec3 d=c.a==1. ? c.rgb : texelFetch(projectedD,p,0).rgb;
+    vec3 old=texelFetch(camera0,p,0).rgb;
+    vec3 next=texelFetch(camera1,p,0).rgb;
+'''+src[right:]
     elif mode=='plain':
         # Only valid with the four zero-alpha stores from 783.
         left=src.index('    if(c.a>0.5')

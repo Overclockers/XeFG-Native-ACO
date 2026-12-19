@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'rdna3'))
 import build as b
 
-NAMES = {734: 'sdk-7456', 745: 'feature-jitter-sdk-rounding',
+NAMES = {734: 'sdk-7456', 736: 'sdk-7475', 745: 'feature-jitter-sdk-rounding',
          758: 'tail-compose', 759: 'tail-compose-1440', 783: 'feature-wide-fullframe'}
 E01 = '7fd353521c5d9a5a6d95817694bd241f62c48044d4e4421328806cbacbab76d5'
 
@@ -88,7 +88,9 @@ def build(fixtures, out, labels):
     (out/'export.c').write_text(code)
     b.exporter(out/'export.c', out/'export', True)
     for label in labels:
-        if not re.fullmatch(r'734(?:-fast|-center)?|745|758(?:-plain|-mix16|-EAGER_COLOR|-LOCAL_MIX)?|759|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch)?',label):
+        if not re.fullmatch(r'734(?:-fast|-center)?|736(?:-omit1)?|745|'
+                            r'758(?:-plain|-mix16|-EAGER_COLOR|-LOCAL_MIX|-omit[12]|-octets|-equal|-rows|-block|-pitch(19|20|24))?|'
+                            r'759(?:-1080|-ultra)?|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch|-neighbors|-omit[12]|-block|-geometry|-compact|-offsets|-sparse)?',label):
             raise ValueError(label)
         rid = int(label.split('-')[0])
         folder = out/label
@@ -98,6 +100,10 @@ def build(fixtures, out, labels):
             push, tables = 40, ['2','2','00']
             def get(name):
                 return read('228-scatter', '734/' + name)
+        elif rid==736:
+            push, tables = 72, ['22222','000000','3','2','2','2','2','2']
+            def get(name):
+                return read('168-image-kernels','736/'+name)
         elif rid in (758,759):
             push, tables = 192, ['22222','00','3','2','3','0000','2','2']
             def get(name):
@@ -120,14 +126,15 @@ def build(fixtures, out, labels):
         elif rid == 734 and '-' in label:
             import scatter
             scatter.assemble(read('228-scatter', 'scatter.spvasm'), folder, label)
-        elif rid == 783 and '-' in label:
+        elif rid in (736,783) and '-' in label:
             raw = get('mapped.spv')
             (folder/'base.spv').write_bytes(raw)
             subprocess.run(['spirv-dis','--raw-id',folder/'base.spv','-o',folder/'base.s'],check=True)
-            from projection import transform
+            from projection import transform, decode_split
             mode=label.split('-')[1]
             asm=(folder/'base.s').read_text()
-            (folder/'changed.s').write_text(reorder(asm,list(map(int,mode))) if mode.isdigit()
+            (folder/'changed.s').write_text(decode_split(asm) if rid==736 else
+                                            reorder(asm,list(map(int,mode))) if mode.isdigit()
                                             else transform(asm,mode))
             subprocess.run(['spirv-as','--preserve-numeric-ids','--target-env','vulkan1.3',
                             folder/'changed.s','-o',spv],check=True)

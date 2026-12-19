@@ -1,5 +1,6 @@
 #pragma once
 #include "TensorAudit.h"
+#include "ProjectionAudit.h"
 
 namespace LayerProbe
 {
@@ -106,6 +107,7 @@ extern "C" __declspec(dllexport) void PortProfilePrint(UINT64 hz, int batch, int
 				s.grid[0], s.grid[1], s.grid[2], (times[2*i+1] - times[2*i]) * 1e6 / hz);
 		}
 	readback->Unmap(0, nullptr);
+	ProjectionAudit::Print(batch, phase);
 	if (tailBytes)
 	{
 		uint8_t* src;

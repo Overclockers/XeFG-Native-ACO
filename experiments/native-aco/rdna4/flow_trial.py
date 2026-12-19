@@ -1,4 +1,4 @@
-"""Isolated E27 experiment. Keep the unscaled FP32 flow for a single real pair."""
+"""Offline E27/E28. Cache FP32 flow or generate three exact 4x scales together."""
 from pathlib import Path
 import json
 import shutil
@@ -6,9 +6,9 @@ import shutil
 HERE=Path(__file__).resolve().parent
 
 
-def kernel():
+def kernel(joint=False):
     from search_pool import BASE, TOOLS, OUT, pal
-    label='540-cache'
+    label='540-joint' if joint else '540-cache'
     directory=OUT/label
     directory.mkdir(exist_ok=True,parents=True)
     pal.exporter(TOOLS,OUT)
@@ -33,6 +33,18 @@ layout(buffer_reference,std430,buffer_reference_align=16) buffer Cache { vec4 fl
         if(operation==1) stored.flow[index]=v;
         }
         v*=gains.xxyy;''')
+    if joint:
+        # Only for the replay host's explicitly declared 1/4, 2/4, 3/4
+        # sequence. Each half conversion follows the actual FP32 multiply.
+        src=pal.change(src,'vec4 flow[]','uvec4 flow[]')
+        src=pal.change(src,'v=stored.flow[index];','''uvec4 pair=stored.flow[index];
+            packedFlow[dst.y*destinationPitch+dst.x]=previousScale==1.0 ? pair.xy : pair.zw;
+            continue;''')
+        src=pal.change(src,'if(operation==1) stored.flow[index]=v;', '''if(operation==1) {
+            precise vec4 last=v*vec4(1.5,1.5,0.5,0.5);
+            stored.flow[index]=uvec4(packHalf2x16(v.xy),packHalf2x16(v.zw),
+                                        packHalf2x16(last.xy),packHalf2x16(last.zw));
+        }''')
     shader=directory/'trial.comp'
     shader.write_text(src)
     elf=pal.package(TOOLS,OUT,label,*defs,64,BASE,shader)
@@ -43,7 +55,7 @@ layout(buffer_reference,std430,buffer_reference_align=16) buffer Cache { vec4 fl
     print(cfg['elf'])
 
 
-def overlay(source):
+def overlay(source,joint=False):
     path=source/'src/NetworkPort.cpp'
     text=path.read_text(encoding='utf-8')
     def edit(a,b):
@@ -97,8 +109,44 @@ def overlay(source):
                             else port.exactPair=nullptr;
                             setConstants(list,0,3,extra,13);
                         }''')
+    if joint:
+        def replace_in(name,key,body):
+            file=source/'src'/name
+            data=file.read_text(encoding='utf-8')
+            if data.count(key)!=1:
+                raise ValueError(key)
+            file.write_text(data.replace(key,body),encoding='utf-8')
+        replace_in('DirectOutput.h','UINT outputIndex = 0;', '''bool fixedPhases = false;
+        ID3D12Resource* flowInputs[6]{};
+        UINT outputIndex = 0;''')
+        replace_in('FrameGenerator.cpp','direct.outputIndex = frameIndex - 1;', '''direct.outputIndex = frameIndex - 1;
+        static const bool offline4x = GetEnvironmentVariableW(L"GFX12_FIXED_PHASES",nullptr,0)!=0;
+        direct.fixedPhases = offline4x && frameCount==3 && time==0.0f && timedShare &&
+            uhd && tenBit && rw==2560 && rh==1440 && prevSize.x==rw && prevSize.y==rh &&
+            flowTime==float(frameIndex)*0.25f && !navi31 && fuseTail;
+        direct.flowInputs[0]=params.prev.backBuffer.pResource;
+        direct.flowInputs[1]=params.next.backBuffer.pResource;
+        direct.flowInputs[2]=params.prev.depth.pResource;
+        direct.flowInputs[3]=params.next.depth.pResource;
+        direct.flowInputs[4]=params.prev.motionVectors.pResource;
+        direct.flowInputs[5]=params.next.motionVectors.pResource;''')
+        edit('UINT nextIndex = 0;', '''ID3D12Resource* cacheInputs[6]{};
+        UINT nextIndex = 0;''')
+        edit('scope && r->nativeImages && r->pair && r->scaled &&',
+             'scope && scope->fixedPhases && r->nativeImages && r->pair && r->scaled &&')
+        edit('port.flowShape=shape;', '''port.flowShape=shape;
+                                    std::copy_n(scope->flowInputs,6,port.cacheInputs);''')
+        edit('port.flowShape==shape && port.exactFlow)', '''port.flowShape==shape && port.exactFlow &&
+                                std::equal(port.cacheInputs,port.cacheInputs+6,scope->flowInputs))''')
+        edit('static bool logged[3]{};', 'static bool jointLogged[3]{};')
+        edit('logged[extra[0]]','jointLogged[scope->outputIndex]')
+        edit('Log::Info("E27 FP32 cache operation {}",extra[0]);',
+             'Log::Info("E28 joint flow phase {} operation {}",scope->outputIndex,extra[0]);')
     path.write_text(text,encoding='utf-8')
 
 
 if __name__=='__main__':
-    kernel()
+    import argparse
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--joint',action='store_true')
+    kernel(p.parse_args().joint)

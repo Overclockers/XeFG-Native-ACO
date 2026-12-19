@@ -17,7 +17,7 @@ def screen(folder, name, runtime, host, base):
     cfg=json.loads((build/'build.json').read_bytes())
     plugin=build/'bin'/DLL
     require(cfg['plugin']==digest(plugin) and not cfg['probe'], 'unexpected plugin')
-    require(cfg['variants'],'missing kernel identity')
+    require(cfg['variants'] or cfg.get('graph') in ('reuse','barriers'),'missing candidate identity')
     for rid,variant in cfg['variants'].items():
         image=OUT/'images'/variant['variant']
         require(variant['sha256']==digest(image/'public.elf'), 'unexpected kernel')
@@ -25,12 +25,15 @@ def screen(folder, name, runtime, host, base):
                    if line.startswith('stat:'))
         require(all(int(stats[k])==0 for k in ['Scratch size','Spilled SGPRs','Spilled VGPRs']),
                 'spilling candidate')
-    record={'name':name,'dll':cfg['plugin'],'variants':[v['variant'] for v in cfg['variants'].values()]}
+    record={'name':name,'dll':cfg['plugin'],'graph':cfg.get('graph'),
+            'variants':[v['variant'] for v in cfg['variants'].values()]}
     def run(stage,samples,loads):
         dest=folder/(name+'-'+stage)
         cmd=[sys.executable,'-B',HERE/'replay.py','--out',dest,'--base',base,'--host',host,
              '--test',plugin,'--runtime',runtime,'--expect','fused-758-plain',
              '--samples',str(samples),'--verify','8' if samples==192 else '480','--loads',*loads]
+        if '540-joint' in record['variants']:
+            cmd.append('--fixed-phases')
         with (folder/(name+'-'+stage+'.txt')).open('wb') as log:
             proc=subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT)
         if proc.returncode:
@@ -46,7 +49,9 @@ def screen(folder, name, runtime, host, base):
         return dict(record,status='regression')
     def promising(s):
         d=s['fg_mean']['saved']
-        return min(statistics.mean(d[:2]),statistics.mean(d[2:]))>0
+        # Both crossover orders must beat the measured A/A envelope before
+        # extending a short screening run. Retention still requires all pairs.
+        return min(statistics.mean(d[:2]),statistics.mean(d[2:]))>s['fg_mean']['control']
     if not any(promising(s) for s in probe.values()):
         return dict(record,status='inconclusive')
     full=run('confirm',480,['idle','light','heavy','async'])

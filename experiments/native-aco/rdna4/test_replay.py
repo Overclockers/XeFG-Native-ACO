@@ -3,12 +3,74 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from profile_check import read, check
+from profile_check import read, check, projections
 from replay import images, metrics, compare, check_route, rows
 from matrix import cases
+from fusion_cost import axis, interval
+from projection import decode_split
+from candidate import build
 
 
 class ReplayTests(unittest.TestCase):
+    def test_projection_reconstruction(self):
+        with TemporaryDirectory(dir=Path(__file__).parent) as name:
+            root=Path(name)
+            def row(c,d,j,n,value):
+                return f'projection,64,1,{c},{d},{j},{n},'+str(value)*64+'\n'
+            a=''.join(row(-1,-1,j,0,j) for j in range(4))
+            (root/'check-A.txt').write_text(a)
+            b=''.join(row(-1,-1,j,0,j if j<2 else 7) for j in range(4))
+            b+=row(2,-1,2,30,2)+row(2,3,3,30,3)
+            target=root/'check-B.txt'
+            target.write_text(b)
+            self.assertEqual(projections(root,[(64,1)])['omitted'],30)
+            for bad in (b.replace('3'*64,'4'*64),b.replace('1'*64,'6'*64),b+b):
+                target.write_text(bad)
+                with self.assertRaises(ValueError):
+                    projections(root,[(64,1)])
+
+    def test_projected_pair(self):
+        with TemporaryDirectory(dir=Path(__file__).parent) as name:
+            root=Path(name)
+            a,b=root/'check-A.txt',root/'check-B.txt'
+            a.write_text('physical,64,1,0,783,240,68,1,3\nphysical,64,1,1,758,120,135,1,4\n')
+            good='physical,64,1,0,784,240,68,1,2\nphysical,64,1,1,785,120,135,1,3\n'
+            b.write_text(good)
+            check(root,2,1,'physical','fused-785-pair',paired=True)
+            for invalid in (good.replace('784','783'),good.replace('785','758'),good.replace('135','136')):
+                b.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    check(root,2,1,'physical','fused-785-pair',paired=True)
+        with self.assertRaises(ValueError):
+            decode_split('unexpected layout')
+        for variant in ['783-omit1','758-omit2','644-octets','758-octets','783-sparse']:
+            with self.assertRaises(ValueError):
+                build('CannotBuild',[variant],None,None)
+
+    def test_tile_coverage(self):
+        for w,h,bw,bh in ((240,68,8,4),(120,135,8,3)):
+            seen=set()
+            for y in range(h):
+                for x in range(w):
+                    f=y%bh*w+x
+                    seen.add((f//(bw*bh)*bw+f%bw,y//bh*bh+(f//bw)%bh))
+            self.assertEqual(seen,{(x,y) for x in range(w) for y in range(h)})
+
+    def test_switch(self):
+        pattern=[4,2,3,4,5,6,4,4]
+        records=[['multiplier',str(i),str(pattern[i%8])] for i in range(72)]
+        records.extend([kind,str(f),str(i),'b'*64] for f in [0,1,2,3,*range(64,72)]
+                       for kind,count in [('pix',pattern[f%8]),('input',3)] for i in range(count))
+        self.assertEqual(len(images(records,6,8,False,True)),81)
+        with self.assertRaises(ValueError):
+            images(records[1:],6,8,False,True)
+
+    def test_halo(self):
+        self.assertEqual(interval(0,8,540,'up'),(0,5))
+        self.assertEqual(interval(16,32,540,'up'),(7,17))
+        self.assertEqual(axis(960,480,16,'pool'),(1018,34))
+        self.assertEqual(axis(540,540,540,'conv'),(540,540))
+
     def test_readback(self):
         records=[[kind,str(f),str(i),'a'*64] for f in [0,1,2,3,64]
                  for kind,count in [('pix',4),('input',3)] for i in range(count)]
@@ -26,6 +88,10 @@ class ReplayTests(unittest.TestCase):
             data.extend([['cpu',f,p,0,4] for p in (1,2,3)])
         v=metrics(data,4,1)
         self.assertEqual([v[k]['mean'] for k in ('first','later','fg','batch','cpu')],[3,9,12,24,6])
+        submit=[['submit',f,p,100,102] for f in range(65) for p in (1,2,3)]
+        self.assertEqual(metrics(data+submit,4,1)['submit']['mean'],3)
+        with self.assertRaises(ValueError):
+            metrics(data+submit[:-1],4,1)
         with self.assertRaises(ValueError):
             metrics(data[:-1],4,1)
         data[-4][-1]=10

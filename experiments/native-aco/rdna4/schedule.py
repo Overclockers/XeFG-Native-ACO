@@ -16,6 +16,11 @@ HASHES={'aco_scheduler.cpp':'ca7d3650de880f5186be23ce392d1ffa278d323bf121ceb2b18
         'aco_scheduler_ilp.cpp':'23b65c0692695ccb634fa383b56fd0413a407103528ca4d21c6e4099a607a57e'}
 PATCHES={
     'control':('aco_scheduler_ilp.cpp',[]),
+    # E36. Influence placement before wait insertion. Leave ACO's wait
+    # generation and hazard checks untouched, including LDS and VMEM hazards.
+    'wait':('aco_scheduler_ilp.cpp',[
+        ('cycle_info.latency = 20;', 'cycle_info.latency = ctx.program->gfx_level == GFX12 ? 40 : 20;'),
+        ('cycle_info.latency = 320;', 'cycle_info.latency = ctx.program->gfx_level == GFX12 ? 160 : 320;')]),
     'wmma':('aco_scheduler_ilp.cpp',[
         ('   return cycle_info;', '''   if (ctx.program->gfx_level == GFX12 &&
        instr->opcode == aco_opcode::v_wmma_i32_16x16x16_iu8)
@@ -88,7 +93,10 @@ def main(names):
         (folder/'manifest.json').write_text(json.dumps(rec,indent=2))
         results.append(rec)
         print(name,identical,cfg['vgprs'],cfg['body'],flush=True)
-    (OUT/'scheduler.json').write_text(json.dumps(results,indent=2))
+    report=OUT/'scheduler.json'
+    prior=json.loads(report.read_bytes()) if report.is_file() else []
+    merged={r['variant']:r for r in prior+results}
+    report.write_text(json.dumps(list(merged.values()),indent=2))
 
 
 if __name__=='__main__':
