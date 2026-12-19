@@ -18,15 +18,15 @@ Dedicated ACO requires **Windows x64 and native DirectX 12**.
 
 Use a recognized XeFG 1.3.1 build, its default network, AMD intrinsics and no debug lines. Supported formats include R10, RGBA8 and BGRA8. The generic image path accepts matching depth and motion-vector rectangles from one third of each output dimension (rounded down) to below native size. Auto and full-frame HUDless inputs are supported. At all 15 supported resolutions with Auto UI, reversed depth and jitter-free motion vectors, the optional `Direct output (Navi 31, experimental)` checkbox skips the final copy on compatible targets. It defaults to off. A saved opt-in from the 1440p build applies to all supported sizes. Incompatible targets and HUDless use the copy path. The [Navi 31 tail fusion test build](experiments/native-aco/results/navi31-tail.md) enables fusion by default on compatible 2560×1440 and 3840×2160 R10 frames. Standard builds default to off. The two settings are independent.
 
-The published v4 preview below still limits the 7900 to 4K 4× with 2560×1440 inputs. It predates these changes.
+The v5 fusion checks used the Navi 31 layout emulator on a 9070 XT. RX 7900 hardware validation is pending. Disable `Tail fusion` first if frames flicker or repeat.
 
 </details>
 
 ## Quick start
 
-**[Download the v4 preview](https://github.com/Overclockers/XeFG-Native-ACO/releases/tag/v4-preview)** and select `dlssg-to-xefg-aco-unified-x64.zip`. Follow [upstream’s installation guide](https://github.com/FakeMichau/dlssg-to-xefg#installing) first and check that frame generation works. Avoid online games protected by anti-cheat.
+**[Download the v5 preview](https://github.com/Overclockers/XeFG-Native-ACO/releases/tag/v5-preview)**. Use `XeFG-ACO-v5-preview-x64.zip` for either GPU family. The previous build is available as `XeFG-ACO-v5-rollback-x64.zip`. Follow [upstream’s installation guide](https://github.com/FakeMichau/dlssg-to-xefg#installing) first and check that frame generation works. Avoid online games protected by anti-cheat.
 
-1. Exit the game, back up the plugin outside the game folder and replace it with the same-named DLL from v4. The usual path relative to `OptiScaler.ini` is
+1. Exit the game, back up the plugin outside the game folder and replace it with the same-named DLL from the selected archive. The usual path relative to `OptiScaler.ini` is
 
    ```text
    custom\dlssg-to-xefg\dlssg\dlssg_to_xefg_intel_is_better.dll
@@ -49,7 +49,7 @@ Uncheck Dedicated ACO to disable acceleration. If the game won’t start, close 
 
 In [v4 replay tests](experiments/native-aco/results/aco-unified.md) on the RX 9070 XT, all 480 full-frame outputs matched upstream bit for bit.
 
-The chart shows an [earlier 4K offline benchmark with R529](experiments/native-aco/results/round540-upstream-street.md). In-game FPS gains for v4 versus upstream remain unmeasured.
+The chart shows an [earlier 4K offline benchmark with R529](experiments/native-aco/results/round540-upstream-street.md). In-game FPS gains for v5 remain unmeasured.
 
 ![RX 9070 XT offline throughput gains of 1.70%–6.64%](docs/assets/throughput-en.svg)
 
@@ -66,7 +66,9 @@ git -C third_party/dxil-spirv submodule update --init third_party/spirv-headers 
 msbuild dlssg-to-xefg.sln -m -p:Configuration=Release -p:Platform=x64 "-p:AcoSdkInclude=C:\path\to\amd-headers"
 ```
 
-Output goes to `bin\Release`. For the dual-architecture build, leave `AcoP0Dir` empty and include both sets of native kernel resources. Omitting `AcoSdkInclude` builds the standard plugin without Dedicated ACO.
+Append `-p:AcoNavi31TailTest=true` to the MSBuild command for the main v5 preview build. Omitting this option defaults Navi 31 tail fusion to off. Output goes to `bin\Release`. For the dual-architecture build, leave `AcoP0Dir` empty and include both sets of native kernel resources. Omitting `AcoSdkInclude` builds the standard plugin without Dedicated ACO.
+
+Run `python experiments/native-aco/verify_resources.py` to check the bundled kernels. See [GPU build coverage](NOTICE.md#gpu-resources) and the [offline replay instructions](experiments/native-aco/rdna3/replay/README.md).
 
 </details>
 

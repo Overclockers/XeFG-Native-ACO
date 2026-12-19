@@ -15,13 +15,13 @@ Dedicated ACO 需要 **Windows x64 和原生 DirectX 12**。
 
 7900 的[尾部融合测试包](experiments/native-aco/results/navi31-tail.md)在 2560×1440 和 3840×2160 的兼容 R10 场景默认尝试融合。普通构建默认关闭，可独立于 Direct output 切换。
 
-下方已发布的 v4 测试包仍限制 7900 使用 4K 4×，不含上述扩展。
+本次尾部融合在 9070 XT 上用 Navi 31 布局模拟验证，仍待 7900 真机复测。遇到残影或闪烁时先关闭 `Tail fusion`。
 
 ## 怎么用
 
-**[下载 v4 测试版](https://github.com/Overclockers/XeFG-Native-ACO/releases/tag/v4-preview)**，选择 `dlssg-to-xefg-aco-unified-x64.zip`。第一次用请先按[上游教程](https://github.com/FakeMichau/dlssg-to-xefg#installing)装好插件，确认能正常插帧。请避开有反作弊保护的在线游戏。
+**[下载 v5 预发布版](https://github.com/Overclockers/XeFG-Native-ACO/releases/tag/v5-preview)**。7900 和 9070 共用 `XeFG-ACO-v5-preview-x64.zip`。需要恢复到上一版时使用 `XeFG-ACO-v5-rollback-x64.zip`。第一次用请先按[上游教程](https://github.com/FakeMichau/dlssg-to-xefg#installing)装好插件，确认能正常插帧。请避开有反作弊保护的在线游戏。
 
-1. 退出游戏，把原插件备份到游戏目录外，再用 v4 包里的同名 DLL 替换它。相对于 `OptiScaler.ini`，通常在这里：
+1. 退出游戏，把原插件备份到游戏目录外，再用所选压缩包里的同名 DLL 替换它。相对于 `OptiScaler.ini`，通常在这里：
 
    ```text
    custom\dlssg-to-xefg\dlssg\dlssg_to_xefg_intel_is_better.dll
@@ -44,7 +44,7 @@ Dedicated ACO 需要 **Windows x64 和原生 DirectX 12**。
 
 [v4 回放测试](experiments/native-aco/results/aco-unified.md)中，RX 9070 XT 的 480 份整图输出与上游逐位一致。
 
-下图来自[早期版本 R529 的 4K 离线测试](experiments/native-aco/results/round540-upstream-street.md)。v4 相对上游的游戏帧率提升仍待实测。
+下图来自[早期版本 R529 的 4K 离线测试](experiments/native-aco/results/round540-upstream-street.md)。这张图不代表 v5 在游戏中的帧率提升。
 
 ![RX 9070 XT 离线吞吐提升 1.70%–6.64%](docs/assets/throughput-zh.svg)
 
@@ -61,7 +61,9 @@ git -C third_party/dxil-spirv submodule update --init third_party/spirv-headers 
 msbuild dlssg-to-xefg.sln -m -p:Configuration=Release -p:Platform=x64 "-p:AcoSdkInclude=C:\path\to\amd-headers"
 ```
 
-输出在 `bin\Release`。双架构版保留 `AcoP0Dir` 为空，需有两套原生内核资源。省略 `AcoSdkInclude` 会构建不含专用 ACO 的普通插件。
+要构建 v5 主包，给上述 MSBuild 命令追加 `-p:AcoNavi31TailTest=true`。省略此参数时，7900 的尾部融合默认关闭。输出在 `bin\Release`。双架构版保留 `AcoP0Dir` 为空，需有两套原生内核资源。省略 `AcoSdkInclude` 会构建不含专用 ACO 的普通插件。
+
+执行 `python experiments/native-aco/verify_resources.py` 可核对内核文件。详见[GPU 构建范围](NOTICE.md#gpu-resources)和[离线回放工具](experiments/native-aco/rdna3/replay/README.md)。
 
 </details>
 

@@ -208,9 +208,20 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--emulate',action='store_true')
     mode.add_argument('--rdna4-control',action='store_true')
+    mode.add_argument('--tail-spirv', action='store_true',
+                      help='Build and validate 758/759 SPIR-V without Mesa or external fixtures')
     parser.add_argument('--fixtures',type=Path,default=ROOT,
                         help='Read development archives and obj/ image inputs from this tree')
     args = parser.parse_args()
+    if args.tail_spirv:
+        from images import tail_spirv
+        for rid in (758, 759):
+            folder = ROOT/'obj/rdna3/tail-spirv'/str(rid)
+            folder.mkdir(parents=True, exist_ok=True)
+            spv = tail_spirv(sys.modules[__name__], folder, rid)
+            checked('spirv-val', '--target-env', 'vulkan1.3', spv)
+            print(sha(spv.read_bytes()), spv.relative_to(ROOT))
+        sys.exit(0)
     gfx12 = args.emulate or args.rdna4_control
     out = ROOT/'obj/rdna3'/('control' if args.rdna4_control else 'emulate' if args.emulate else 'navi31')
     out.mkdir(exist_ok=True,parents=True)

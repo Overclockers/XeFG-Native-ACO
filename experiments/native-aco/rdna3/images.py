@@ -18,6 +18,17 @@ GENERIC = {
 }
 
 
+def tail_spirv(build, folder, rid, emu=False, control=False):
+    """Compile the two full-frame tail variants without the PAL development fixtures."""
+    if rid not in (758, 759):
+        raise ValueError(rid)
+    defines = ['-D' + d for d in ('CACHE_COLUMNS=16', 'TILE_HEIGHT=8', 'COLUMN_LOAD=1',
+                                   'BLEND_SHIFT=1', 'PADDED_READS=1', 'INTERIOR_TILES=1')]
+    if rid == 759:
+        defines.append('-DTAIL_1440P=1')
+    return build.glsl(folder, build.HERE/'kernels/tail_compose.comp', defines, emu, control)
+
+
 def images(build, out, emu, control=False, fixtures=None):
     b = build
     fixtures = fixtures or b.ROOT
@@ -78,11 +89,7 @@ def images(build, out, emu, control=False, fixtures=None):
             base = i if i in (741,742) else 736 if i == 791 else 735
             job = dict(m[base], body_sha256=b.sha((src/'body.bin').read_bytes()))
         elif i in (758,759):
-            defines = ['-D'+d for d in ('CACHE_COLUMNS=16','TILE_HEIGHT=8','COLUMN_LOAD=1','BLEND_SHIFT=1',
-                                         'PADDED_READS=1','INTERIOR_TILES=1')]
-            if i == 759:
-                defines.append('-DTAIL_1440P=1')
-            spv = b.glsl(folder,b.HERE/'kernels/tail_compose.comp',defines,emu,control)
+            spv = tail_spirv(b, folder, i, emu, control)
             note, asm = get(tail,'pal.note'), get(tail,'entry.s')
             job = dict(push_bytes=192,tables=['22222','00','3','2','3','0000','2','2'],contract='public-spill')
         elif i == 783:
