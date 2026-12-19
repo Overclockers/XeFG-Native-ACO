@@ -190,11 +190,19 @@ int wmain(int argc,wchar_t** argv) {
             if((f==16 || f==40) && flag("LAB_TAB")){gpu.drain();click=flag("LAB_TOGGLE");tab(nullptr);click=false;} if(f==frames-1 || f==32)tab(nullptr); if(f==warmup){gpu.drain();QueryPerformanceCounter(&start);}
             const unsigned slot=f%depth; wait(submitted[slot]); gpu.slot=slot;
             auto view=makeView(f,walk,taps);
+            unsigned extraDraws=extra;
             if(zeroJ)view.timing.z=view.timing.w=0;
             view.pad=64*unsigned(flag("LAB_PIXEL_MV"))+unsigned(forwardZ)+4*unsigned(mvJ)+8*(f%8);
 #ifdef GFX1201_REPLAY
             if(scene=="dense") view.pad|=128;
             if(scene=="cross") view.pad|=256;
+            if(flag("GFX12_VARIABLE")) {
+                // Vary only the offscreen work. The final input frame stays
+                // identical to the one read back in the verification arm.
+                constexpr unsigned draws[]={3,5,9,6,4,10,14,8,5,4,7,3};
+                extraDraws=draws[(f%period)/40];
+                fprintf(harnessLog,"views,%u,%u\n",f,extraDraws);
+            }
             if(scene=="cut" && f>=68) {
                 auto cameraAfterCut=[](float t) {
                     return Vec4{2.f,6.f,-8.f,.8f*sinf(5*t)};
@@ -206,9 +214,12 @@ int wmain(int argc,wchar_t** argv) {
             if(passes) traffic.begin(gpu,f,0);
 #endif
             auto draw=gpu.open(0); stamp(draw,base);
-            for(unsigned j=0;j<extra;++j){
+            for(unsigned j=0;j<extraDraws;++j){
                 auto auxiliary=view; auxiliary.cam.w+=(float(j%7)-3.f)*.065f;
                 auxiliary.prev.w+=(float(j%7)-3.f)*.065f;
+#ifdef GFX1201_REPLAY
+                if(flag("GFX12_VARIABLE")) auxiliary.taps=8+8*((j+f/16)%4);
+#endif
                 street.draw(draw,f,auxiliary);
             }
             street.draw(draw,f,view); stamp(draw,base+1); gpu.submit(0);

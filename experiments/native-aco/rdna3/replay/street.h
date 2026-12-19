@@ -14,6 +14,13 @@ inline Vec4 camera(float t,bool moving) {
     static const std::string scene = getenv("GFX12_SCENE") ? getenv("GFX12_SCENE") : "walk";
     if(scene=="pan") return {5.0f*sinf(t),4.0f,-13.25f,0};
     if(scene=="canopy") return {2.0f,6.0f,-8.0f,.8f*sinf(5*t)};
+    if(scene=="traverse") {
+        // Pass near the shop fronts. A short pan around the midpoint is
+        // continuous across frames, including the 479 -> 0 wrap.
+        float orbit=.28f+.62f*sinf(t), radius=10.75f+1.3f*cosf(t);
+        float pan=.32f*sinf(7*t)*expf(-9.f*(1.f+cosf(t)));
+        return {radius*sinf(orbit),2.55f+.16f*sinf(2*t),-radius*cosf(orbit),-orbit+pan};
+    }
 #endif
     float orbit=moving ? .30f+.62f*sinf(t) : .36f;
     float radius=moving ? 13.25f+1.6f*cosf(t) : 13.25f;

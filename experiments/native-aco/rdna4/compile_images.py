@@ -89,8 +89,8 @@ def build(fixtures, out, labels):
     (out/'export.c').write_text(code)
     b.exporter(out/'export.c', out/'export', True)
     for label in labels:
-        if not re.fullmatch(r'(?:736|758|783)-dual|734(?:-fast|-center)?|736(?:-omit1)?|745|'
-                            r'758(?:-plain|-mix16|-EAGER_COLOR|-LOCAL_MIX|-omit[12]|-octets|-equal|-rows|-block|-pitch(19|20|24))?|'
+        if not re.fullmatch(r'(?:736|758|783)-(?:dual|camera)|734(?:-fast|-center)?|736(?:-omit1)?|745|'
+                            r'758(?:-plain|-mix16|-EAGER_COLOR|-LOCAL_MIX|-omit[12]|-octets|-equal|-rows|-block|-packed|-pitch(19|20|24))?|'
                             r'759(?:-1080|-ultra)?|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch|-neighbors|-omit[12]|-block|-geometry|-compact|-offsets|-sparse)?',label):
             raise ValueError(label)
         rid = int(label.split('-')[0])
@@ -134,7 +134,7 @@ def build(fixtures, out, labels):
             from projection import transform, decode_split
             mode=label.split('-')[1]
             asm=(folder/'base.s').read_text()
-            (folder/'changed.s').write_text(decode_split(asm,mode=='dual') if rid==736 else
+            (folder/'changed.s').write_text(decode_split(asm,mode=='dual',mode=='camera') if rid==736 else
                                             reorder(asm,list(map(int,mode))) if mode.isdigit()
                                             else transform(asm,mode))
             subprocess.run(['spirv-as','--preserve-numeric-ids','--target-env','vulkan1.3',

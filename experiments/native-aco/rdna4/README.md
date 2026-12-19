@@ -22,7 +22,7 @@ python experiments\native-aco\verify_resources.py
 python %R%\build_host.py
 python %R%\candidate.py base --baseline --sdk "%AMD_SDK%"
 python %R%\candidate.py shipping --sdk "%AMD_SDK%"
-python %R%\candidate.py audit --sdk "%AMD_SDK%" --probe
+python %R%\candidate.py audit --sdk "%AMD_SDK%" --probe --control
 set B=obj\gfx12\shipping\bin\%D%
 set P=obj\gfx12\audit\bin\%D%
 python %R%\replay.py --runtime %U% --test %B% --out obj\gfx12\uhd --verify 480 --samples 480 --loads idle light heavy async
@@ -148,3 +148,43 @@ python %R%\replay.py --runtime %U% --test obj\gfx12\E26b\bin\%D% --size 3440 144
 ~~~
 
 对 E45d 单独构建 --specialized --fault missing784、missing785、missing786 和 decline785。前三种情况应观察到 fused-758-plain，最后一种必须观察到 replay=combined-dispatch-declined。E26 的两个试验 DLL 临时占用 759 槽位，只允许在相应的单一尺寸下离线运行。
+
+## 后续实验及完整读回
+
+固定的 --control 使用 c1606c1，包含 E25 和投影读回。--extents 从 0df999f 构建，并在隔离副本为 1920 或 3440 单独分配 787、788。该参数可以同时指定两个宽度。用 study.py 测组合时需要指定 --width。无实验参数的 candidate.py 使用当前源码。
+
+~~~bash
+python3 "$R/compile_images.py" --fixtures "$FIX" 783-camera 758-camera 736-camera 783-dual 758-dual 736-dual 758-packed
+python3 "$R/deep_fusion.py"
+python3 "$R/batch_pool.py"
+python3 "$R/schedule.py" ssa-control ssa-reuse
+python3 "$R/isa.py"
+~~~
+
+~~~bat
+python %R%\candidate.py E19 648-fuse4 --sdk "%AMD_SDK%"
+python %R%\candidate.py E30 645-strips --sdk "%AMD_SDK%"
+python %R%\candidate.py E10a 783-camera 758-camera 736-camera --sdk "%AMD_SDK%"
+python %R%\candidate.py E46 783-dual 758-dual 736-dual --sdk "%AMD_SDK%"
+python %R%\candidate.py E47 783-sparse 758-packed 736-omit1 --sdk "%AMD_SDK%"
+python %R%\candidate.py extentWide --extents 3440 --sdk "%AMD_SDK%"
+python %R%\candidate.py wideProbe --extents 3440 --probe --sdk "%AMD_SDK%"
+python %R%\candidate.py wideMiss788 --extents 3440 --fault missing788 --sdk "%AMD_SDK%"
+set W=obj\gfx12\extentWide\bin\%D%
+set V=obj\gfx12\wideProbe\bin\%D%
+set S=--size 3440 1440 2293 960
+python %R%\replay.py --runtime %U% --test %V% --base %V% %S% --out obj\gfx12\wideTail --profile tail --expect fused-788-plain --verify 480 --loads
+python %R%\replay.py --runtime %U% --test obj\gfx12\wideMiss788\bin\%D% %S% --expect replay=combined-dispatch-declined --out obj\gfx12\missing788 --loads
+python %R%\replay.py --runtime %U% --test %W% %S% --out obj\gfx12\wideFull --expect fused-788-plain --verify 480 --samples 480 --loads idle light heavy async
+python %R%\replay.py --runtime %U% --test %H% --base %P% --out obj\gfx12\combined480 --profile combined --paired offsets --expect fused-785-pair --verify 480 --loads
+python %R%\audit_evidence.py --out obj\gfx12\checks.json obj\gfx12\combined480 obj\gfx12\wideTail
+python %R%\projection_cost.py obj\gfx12\combined480 obj\gfx12\guard45full --out obj\gfx12\cost.csv
+python %R%\camera_dependencies.py obj\gfx12\images\783-sparse\base.s --out obj\gfx12\camera.csv
+python %R%\replay.py --runtime %U% --test %G% --scene traverse --loads variable --expect fused-785-pair --verify 480 --samples 480 --out obj\gfx12\dynamic45
+python %R%\replay.py --runtime %U% --test %G% --scene traverse --loads variable --expect fused-785-pair --samples 480 --out obj\gfx12\variableRepeat
+python %R%\variable.py obj\gfx12\dynamic45 obj\gfx12\variableRepeat --out obj\gfx12\variable.csv
+~~~
+
+E19 和 E30 的诊断 DLL 在同一变体上加 --probe，用 --profile tensors --fusion E19 或 E30 校验物理派发和张量。645-stacked 需要三份同时就绪的输入，编译后不生成可直接替换 645 的清单。单相位实验 645-strips 按三段分别读取原始边界。E10a、E46、E47 用 E45d 作计时对照。
+
+traverse 的相机沿近街轨迹行进。variable 在额外视图和独立计算队列上施加可变负载，每 40 个位置变一次。回放逐批校验视图数量，并保持输入视图不变。variable.py 对两轮交叉试验按相同的 480 个动画位置重新分组，保留全部样本。projection_cost.py 还会核对诊断与计时进程的宿主身份、输入和图像读回。

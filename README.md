@@ -6,6 +6,8 @@
 
 这是 [FakeMichau/dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg) 的 AMD 优化分支。上游让游戏通过 OptiScaler 使用 Intel XeFG，最高支持 6× 插帧。我加了一个 **Dedicated ACO** 开关，让部分 AMD 显卡用专门编译的 GPU 内核来降低插帧开销。
 
+[RX 9070 XT 离线研究报告](experiments/native-aco/results/gfx1201/README.md)记录了本分支的逐位验证、模拟负载和计时范围。结果仅对应受测构建，未发布到 Releases。
+
 ## 支持范围
 
 Dedicated ACO 需要 **Windows x64 和原生 DirectX 12**。

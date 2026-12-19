@@ -47,11 +47,31 @@ def guard(source):
     target.write_text(text,encoding='utf-8')
 
 
-def decode_split(src,dual=False):
+def decode_split(src,dual=False,camera=False):
     """Paired E11a fallback. Never load the missing D texel on a C=D hit."""
     old='%391 = OpImageFetch %195 %390 %384 Lod %152'
     if src.count(old)!=1:
         raise ValueError('unexpected 736 projected D load')
+    if camera:
+        # Move the unconditional camera-1 lookup ahead of D without changing
+        # its coordinates or the order of any floating-point operations.
+        first=src.index('        %405 = OpBitcast')
+        last=src.index('        %416 = OpCompositeExtract',first)
+        block=src[first:last]
+        src=src[:first]+src[last:]
+        return src.replace(old,block+'''%aCert = OpCompositeExtract %167 %386 3
+%copyD = OpFOrdGreaterThan %155 %aCert %170
+%fromC = OpFOrdEqual %155 %aCert %168
+OpSelectionMerge %complete None
+OpBranchConditional %copyD %useCopy %readD
+%useCopy = OpLabel
+%copied = OpSelect %195 %fromC %386 %415
+OpBranch %complete
+%readD = OpLabel
+%texelD = OpImageFetch %195 %390 %384 Lod %152
+OpBranch %complete
+%complete = OpLabel
+%391 = OpPhi %195 %copied %useCopy %texelD %readD''')
     if dual:
         key='%401 = OpImageFetch %195 %400 %384 Lod %152'
         if src.count(key)!=1:
@@ -143,6 +163,24 @@ def prefetch(src):
 
 
 def transform(src, mode):
+    if mode=='camera':
+        # E10a. An implicit coordinate needs no extra surface. Only use the
+        # camera at the very same pixel on an exact pre-UNORM RGB match.
+        src=transform(src,'sparse').replace('%3 = OpFunction ',
+            '%cameraTag = OpConstant %18 0.666666687\n%3 = OpFunction ')
+        for i,fetch in enumerate((884,1355,1831,2265)):
+            t=f'%p{i}_'
+            old=f'{t}alpha = OpSelect %18 {t}yes %208 %666'
+            if src.count(old)!=1 or src.count(f'%{fetch} = OpImageFetch %36 %61 ')!=1:
+                raise ValueError('camera projection IDs changed')
+            src=src.replace(old,f'''{t}rgb = OpCompositeInsert %36 %666 %{fetch} 3
+{t}exact = OpFOrdEqual %rgbEqual {t}rgb %{2286+8*i}
+{t}matches = OpAll %100 {t}exact
+{t}omit = OpLogicalOr %100 {t}yes {t}matches
+{t}fallback = OpSelect %18 {t}matches %cameraTag %666
+{t}alpha = OpSelect %18 {t}yes %208 {t}fallback''')
+            src=src.replace(f'OpBranchConditional {t}yes ',f'OpBranchConditional {t}omit ')
+        return src
     if mode=='dual':
         # E46. Independent B=A and D=C certificates. The older E11b
         # requires both equalities before it is allowed to omit either.

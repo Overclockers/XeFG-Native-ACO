@@ -1,0 +1,25 @@
+instruction,operation,camera,coord,input_bindings,possible_constant_words,uses_flow,uses_scatter
+%817,OpImageSampleExplicitLod,1/0,%818,0/2 3/0 4/0 5/8,0 1 2 3 8 9 10 11 12 13 16 17 20 21 22 23 24 25 26 27 32 33 34 35 40 41 42 43 48 49 50,False,True
+%827,OpImageFetch,1/0,%828,,0 1,False,False
+%833,OpImageSampleExplicitLod,1/0,%834,0/0,0 1 2 3 36 37 38 39 40 41 42 43 44 45 46 47,True,False
+%874,OpImageSampleExplicitLod,2/0,%875,0/2 3/0 4/0 5/8,4 5 6 7 8 9 10 11 12 13 16 17 20 21 22 23 24 25 26 27 32 33 34 35 44 45 46 47,False,True
+%884,OpImageFetch,2/0,%885,,4 5,False,False
+%890,OpImageSampleExplicitLod,2/0,%891,0/0,4 5 6 7 36 37 38 39 44 45 46 47,True,False
+%1290,OpImageSampleExplicitLod,1/0,%1291,0/2 3/0 4/0 5/8,0 1 2 3 8 9 10 11 12 13 16 17 20 21 22 23 24 25 26 27 32 33 34 35 40 41 42 43 48 49 50,False,True
+%1299,OpImageFetch,1/0,%1300,,0 1,False,False
+%1305,OpImageSampleExplicitLod,1/0,%1306,0/0,0 1 2 3 36 37 38 39 40 41 42 43 44 45 46 47,True,False
+%1346,OpImageSampleExplicitLod,2/0,%1347,0/2 3/0 4/0 5/8,4 5 6 7 8 9 10 11 12 13 16 17 20 21 22 23 24 25 26 27 32 33 34 35 44 45 46 47,False,True
+%1355,OpImageFetch,2/0,%1356,,4 5,False,False
+%1361,OpImageSampleExplicitLod,2/0,%1362,0/0,4 5 6 7 36 37 38 39 44 45 46 47,True,False
+%1766,OpImageSampleExplicitLod,1/0,%1767,0/2 3/0 4/0 5/8,0 1 2 3 8 9 10 11 12 13 16 17 20 21 22 23 24 25 26 27 32 33 34 35 40 41 42 43 48 49 50,False,True
+%1775,OpImageFetch,1/0,%1776,,0 1,False,False
+%1781,OpImageSampleExplicitLod,1/0,%1782,0/0,0 1 2 3 36 37 38 39 40 41 42 43 44 45 46 47,True,False
+%1822,OpImageSampleExplicitLod,2/0,%1823,0/2 3/0 4/0 5/8,4 5 6 7 8 9 10 11 12 13 16 17 20 21 22 23 24 25 26 27 32 33 34 35 44 45 46 47,False,True
+%1831,OpImageFetch,2/0,%1832,,4 5,False,False
+%1837,OpImageSampleExplicitLod,2/0,%1838,0/0,4 5 6 7 36 37 38 39 44 45 46 47,True,False
+%2202,OpImageSampleExplicitLod,1/0,%2203,0/2 3/0 4/0 5/8,0 1 2 3 8 9 10 11 12 13 16 17 20 21 22 23 24 25 26 27 32 33 34 35 40 41 42 43 48 49 50,False,True
+%2210,OpImageFetch,1/0,%2211,,0 1,False,False
+%2216,OpImageSampleExplicitLod,1/0,%2217,0/0,0 1 2 3 36 37 38 39 40 41 42 43 44 45 46 47,True,False
+%2257,OpImageSampleExplicitLod,2/0,%2258,0/2 3/0 4/0 5/8,4 5 6 7 8 9 10 11 12 13 16 17 20 21 22 23 24 25 26 27 32 33 34 35 44 45 46 47,False,True
+%2265,OpImageFetch,2/0,%2266,,4 5,False,False
+%2271,OpImageSampleExplicitLod,2/0,%2272,0/0,4 5 6 7 36 37 38 39 44 45 46 47,True,False

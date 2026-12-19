@@ -6,6 +6,8 @@
 
 This AMD-focused fork of [FakeMichau/dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg) adds a **Dedicated ACO** switch. Upstream brings Intel XeFG to OptiScaler at up to 6× frame generation. I added GPU kernels compiled specifically for select AMD cards to reduce the cost of generating frames.
 
+The [RX 9070 XT offline study](experiments/native-aco/results/gfx1201/README.md) covers bitwise checks, simulated rendering loads and timings for the tested builds on this branch. These builds have not been published to Releases.
+
 ## Compatibility
 
 Dedicated ACO requires **Windows x64 and native DirectX 12**.

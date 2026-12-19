@@ -138,5 +138,61 @@
       "compiler": "7cb0b5d42e7348b2d7f042809fe04283365ba32f77a5dc3ab9ffe4db368e3ee7"
     },
     "identical": true
+  },
+  {
+    "id": 645,
+    "variant": "645-aco-ssa-control",
+    "sha256": "d3d61798d90a08734096193640ab791bf23f323d80ded1887a9a778de2cd9d14",
+    "config": {
+      "target": "gfx1201",
+      "mesa": "26.3.1",
+      "wave": 32,
+      "threads": [
+        128,
+        1,
+        1
+      ],
+      "lds": 6144,
+      "vgprs": 96,
+      "sgprs": 108,
+      "entry": "\t s1: %817:s[0],  s1: %818:s[1],  s1: %819:s[2],  s1: %820:s[3],  s1: %821:s[4],  s1: %822:s[5],  v1: %823:v[0] = p_startpgm",
+      "sets": [
+        0,
+        1
+      ],
+      "elf": "d3d61798d90a08734096193640ab791bf23f323d80ded1887a9a778de2cd9d14",
+      "spv": "ce240c0f66e504ef129611968e9421c3e7d9531017df0a9eccd31ddb1883fd94",
+      "body": "b0535690a7c2d93e3b4ccb02d1d56bb9120beaab87ce7371a18d4440684d355d",
+      "compiler": "18b0b26732a5dfad30a3f3bc5e745dc2386622745fe37a0a238cb4f90230d631"
+    },
+    "identical": true
+  },
+  {
+    "id": 645,
+    "variant": "645-aco-ssa-reuse",
+    "sha256": "d3d61798d90a08734096193640ab791bf23f323d80ded1887a9a778de2cd9d14",
+    "config": {
+      "target": "gfx1201",
+      "mesa": "26.3.1",
+      "wave": 32,
+      "threads": [
+        128,
+        1,
+        1
+      ],
+      "lds": 6144,
+      "vgprs": 96,
+      "sgprs": 108,
+      "entry": "\t s1: %817:s[0],  s1: %818:s[1],  s1: %819:s[2],  s1: %820:s[3],  s1: %821:s[4],  s1: %822:s[5],  v1: %823:v[0] = p_startpgm",
+      "sets": [
+        0,
+        1
+      ],
+      "elf": "d3d61798d90a08734096193640ab791bf23f323d80ded1887a9a778de2cd9d14",
+      "spv": "ce240c0f66e504ef129611968e9421c3e7d9531017df0a9eccd31ddb1883fd94",
+      "body": "b0535690a7c2d93e3b4ccb02d1d56bb9120beaab87ce7371a18d4440684d355d",
+      "compiler": "5d91161ae9985536b158ca7586d15a13fa1998d214b72c02152604225da973c6"
+    },
+    "identical": true
   }
 ]

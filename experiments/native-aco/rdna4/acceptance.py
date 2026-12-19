@@ -41,7 +41,15 @@ def validate_case(folder, release, fallback=False, expected=None):
                 readbacks_sha256=hashlib.sha256(canonical).hexdigest(),host=cfg['host'],**cfg['plugins'])
 
 
-def matrix(root, release):
+EXTENTS={
+    1920:([1920,1080,1280,720],'fused-787-plain','tail=508'),
+    3440:([3440,1440,2293,960],'fused-788-plain','tail=508'),
+    2560:([2560,1440,1706,960],'fused-759-plain','tail=681'),
+    3840:([3840,2160,2560,1440],'fused-785-pair','fused-758-plain'),
+}
+
+
+def matrix(root, release, widths=()):
     records=[]
     entries=[json.loads(line) for line in (root/'matrix.jsonl').read_text().splitlines()]
     require([r['case'] for r in entries]==[x[0] for x in cases()],'incomplete matrix')
@@ -52,6 +60,8 @@ def matrix(root, release):
             expected='fused-785-pair'
         if name=='2560x1440':
             expected='fused-759-plain'
+        if size[0] in widths and name==f'{size[0]}x{size[1]}' and size==EXTENTS[size[0]][0]:
+            expected=EXTENTS[size[0]][1]
         item=validate_case(root/name,release,fallback,expected)
         require((size,n,fmt,flags,entry['records'])==(item['resolution'],item['multiplier'],
                 item['fmt'],item['flags'],item['records']),name)
@@ -59,12 +69,13 @@ def matrix(root, release):
     return records
 
 
-def primary(folder, base, release):
+def timed(folder, base, release, width):
+    size,expected,control=EXTENTS[width]
     cfg=json.loads((folder/'pins.json').read_bytes())
-    require(cfg['dimensions']==[3840,2160,2560,1440] and cfg['n']==4 and cfg['fmt']==24
+    require(cfg['dimensions']==size and cfg['n']==4 and cfg['fmt']==24
             and cfg['samples']==cfg['verify']==480 and not cfg['flags'] and cfg['scene']=='walk'
             and cfg['plugins']['A']==base and not cfg['profile'],'wrong primary')
-    item=validate_case(folder,release,False,'fused-785-pair')
+    item=validate_case(folder,release,False,expected)
     require(item['records']==3388,'incomplete primary readback')
     measurements=json.loads((folder/'runs.json').read_bytes())
     for r in measurements:
@@ -73,17 +84,37 @@ def primary(folder, base, release):
         data=rows(p)
         log=p.with_suffix('.log').read_text(errors='replace')
         check_route(data,log,4)
-        require(('fused-785-pair' if r['arm']=='B' else 'fused-758-plain') in log,p)
+        marker=expected if r['arm']=='B' else control
+        for phase in (1,2,3):
+            events=[s for s in log.splitlines() if f'dispatch phase={phase}/3 ' in s]
+            require(events and all(marker in s for s in events),p)
         require(all(r[k]==v for k,v in metrics(data,4,480).items()),p)
     report=compare(measurements)
-    require(set(report)=={'idle','light','heavy','async'},'incomplete load coverage')
+    require(set(report)==set(cfg['loads']) and len(cfg['loads'])==len(report),'incorrect load manifest')
     for load,fields in report.items():
-        require(fields['fg_mean']['repeatable_gain'] and
-                all(not v['repeatable_loss'] for v in fields.values()),load)
+        require(all(not v['repeatable_loss'] for v in fields.values()),(folder,load,'regression'))
+    return cfg,item,report
+
+
+def primary(folder, base, release, width=3840, repeat=None):
+    cfg,item,report=timed(folder,base,release,width)
+    require(set(report)=={'idle','light','heavy','async'},'incomplete load coverage')
+    pending={load for load,value in report.items() if not value['fg_mean']['repeatable_gain']}
+    require(bool(pending)==bool(repeat),(width,'one confirmation required only for uncertain loads',pending))
+    if repeat:
+        other,checked,confirmation=timed(repeat,base,release,width)
+        require(set(confirmation)==pending and other==dict(cfg,loads=other['loads'])
+                and item['readbacks_sha256']==checked['readbacks_sha256'],'different confirmation conditions')
+        original=json.loads((folder/'runs.json').read_bytes())
+        repeated=json.loads((repeat/'runs.json').read_bytes())
+        require(not {r['raw'] for r in repeated}.intersection(r['raw'] for r in original),
+                'reused timings in independent confirmation')
+        require(all(v['fg_mean']['repeatable_gain'] for v in confirmation.values()),
+                (width,'inconclusive after confirmation'))
     return item
 
 
-def bundle(out, release, base):
+def bundle(out, release, base, label='E45d'):
     files={'release/'+DLL:release,'rollback/'+DLL:base}
     out.mkdir(parents=True,exist_ok=False)
     for name,src in files.items():
@@ -92,7 +123,7 @@ def bundle(out, release, base):
         p.write_bytes(src.read_bytes())
     sums=out/'SHA256SUMS.txt'
     sums.write_bytes(''.join(digest(p)+'  '+n+'\n' for n,p in sorted(files.items())).encode())
-    archive=out/'XeFG-gfx1201-E45d.zip'
+    archive=out/f'XeFG-gfx1201-{label}.zip'
     with zipfile.ZipFile(archive,'x',zipfile.ZIP_DEFLATED) as z:
         for name in [*files,sums.name]:
             z.write(out/name,name)
@@ -109,22 +140,37 @@ def main():
     for key in ['release','matrix','primary','out']:
         p.add_argument('--'+key,type=Path,required=True)
     p.add_argument('--stress',type=Path)
+    p.add_argument('--wide',type=Path,help='E26 protected 3440x1440 confirmation')
+    p.add_argument('--fhd',type=Path,help='E26 protected 1920x1080 confirmation')
+    p.add_argument('--wide-repeat',type=Path,help='One independent repeat of all uncertain wide loads')
+    p.add_argument('--primary-repeat',type=Path,help='One independent repeat of all uncertain UHD loads')
     p.add_argument('--package',type=Path)
     args=p.parse_args()
     for dll in [args.base,args.release]:
         require(b'PortProfileBegin' not in dll.read_bytes(),'probe build')
     release=digest(args.release)
-    first=primary(args.primary,digest(args.base),release)
-    result=matrix(args.matrix,release)
+    first=primary(args.primary,digest(args.base),release,repeat=args.primary_repeat)
+    require(not args.wide_repeat or args.wide,'wide confirmation requires initial run')
+    widths=[]
+    for width,folder in [(3440,args.wide),(1920,args.fhd)]:
+        if folder:
+            primary(folder,digest(args.base),release,width,args.wide_repeat if width==3440 else None)
+            widths.append(width)
+    if widths:
+        build=json.loads((args.release.parents[1]/'build.json').read_bytes())
+        require(build['plugin']==release and not build['fault'] and not build['probe']
+                and sorted(build['extents'])==sorted(widths),'extent build mismatch')
+    result=matrix(args.matrix,release,widths)
     args.out.mkdir(exist_ok=True,parents=True)
-    dump(args.out/'matrix45.csv',result)
+    version='26' if widths else '45'
+    dump(args.out/f'matrix{version}.csv',result)
     if args.stress:
         names='jitter hud unshared drs forward rgba bgra switch cut reset'.split()
         tests=[validate_case(args.stress/name,release) for name in names]
-        dump(args.out/'stress45.csv',tests)
+        dump(args.out/f'stress{version}.csv',tests)
     print(first['records'],'primary and',sum(r['records'] for r in result),'matrix records per arm')
     if args.package:
-        bundle(args.package,args.release,args.base)
+        bundle(args.package,args.release,args.base,'E26' if widths else 'E45d')
 
 
 if __name__=='__main__':

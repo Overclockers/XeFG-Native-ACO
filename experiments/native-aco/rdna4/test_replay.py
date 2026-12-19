@@ -1,7 +1,9 @@
 """Run without GPU, native DLLs or the external fixture."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import json
 import unittest
+from unittest.mock import patch
 
 from profile_check import read, check, projections
 from replay import images, metrics, compare, check_route, rows
@@ -9,9 +11,56 @@ from matrix import cases
 from fusion_cost import axis, interval
 from projection import decode_split
 from candidate import build
+from study import trial_route
 
 
 class ReplayTests(unittest.TestCase):
+    def test_single_confirmation(self):
+        from acceptance import primary
+        with TemporaryDirectory(dir=Path(__file__).parent) as name:
+            root=Path(name)
+            a,b=root/'original',root/'repeat'
+            for folder in (a,b):
+                folder.mkdir()
+                (folder/'runs.json').write_text(json.dumps([{'raw':folder.name}]))
+            def run(keys,uncertain=(),host='host'):
+                return ({'host':host,'loads':keys},{'readbacks_sha256':'abc'},
+                        {k:{'fg_mean':{'repeatable_gain':k not in uncertain}} for k in keys})
+            full=run(['idle','light','heavy','async'],['async'])
+            with patch('acceptance.timed',return_value=full),self.assertRaises(ValueError):
+                primary(a,'A','B')
+            for invalid in (run(['light']),run(['async'],['async']),run(['async'],host='other')):
+                with patch('acceptance.timed',side_effect=[full,invalid]),self.assertRaises(ValueError):
+                    primary(a,'A','B',repeat=b)
+            with patch('acceptance.timed',side_effect=[full,run(['async'])]):
+                self.assertEqual(primary(a,'A','B',repeat=b),full[1])
+            (b/'runs.json').write_bytes((a/'runs.json').read_bytes())
+            with patch('acceptance.timed',side_effect=[full,run(['async'])]),self.assertRaises(ValueError):
+                primary(a,'A','B',repeat=b)
+
+    def test_study_guards(self):
+        cfg={'variants':{'759':{'variant':'759-ultra'}}}
+        self.assertEqual(trial_route(cfg)[-4:],['3440','1440','2293','960'])
+        with self.assertRaises(ValueError):
+            trial_route(dict(cfg,fault='copy'))
+        cfg={'paired':True,'variants':{rid:{'variant':'test'} for rid in ['784','785','786']}}
+        self.assertEqual(trial_route(cfg),['--expect','fused-785-pair'])
+        del cfg['variants']['786']
+        with self.assertRaises(ValueError):
+            trial_route(cfg)
+        with self.assertRaises(ValueError):
+            build('Incomplete',['783-dual','758-dual'],None,None)
+        cfg={'extents':[1920,3440],'variants':{'787':{'variant':'759-1080'},'788':{'variant':'759-ultra'}}}
+        self.assertEqual(trial_route(cfg,3440)[1],'fused-788-plain')
+        self.assertEqual(trial_route(cfg,1920)[1],'fused-787-plain')
+        with self.assertRaises(ValueError):
+            trial_route(cfg)
+        del cfg['variants']['787']
+        with self.assertRaises(ValueError):
+            trial_route(cfg,3440)
+        with self.assertRaises(ValueError):
+            build('Incomplete',[],None,None,extents=[3440],fault='missing787')
+
     def test_projection_reconstruction(self):
         with TemporaryDirectory(dir=Path(__file__).parent) as name:
             root=Path(name)
@@ -55,6 +104,30 @@ class ReplayTests(unittest.TestCase):
                     f=y%bh*w+x
                     seen.add((f//(bw*bh)*bw+f%bw,y//bh*bh+(f//bw)%bh))
             self.assertEqual(seen,{(x,y) for x in range(w) for y in range(h)})
+
+    def test_signed_packed_interpolation(self):
+        # Cover every bilinear numerator from 16*(-128) through 16*127,
+        # opposite signs in adjacent fields, and all signed skip bytes.
+        for lo in range(4081):
+            hi=4080-lo
+            n=lo|(hi<<16)
+            packed=((n+15*((~n>>11)&0x10001))>>4)&0xff00ff
+            a,b=int((lo-2048)/16),int((hi-2048)/16)
+            self.assertEqual(packed,(a+128)|((b+128)<<16))
+        for v in range(256):
+            for skip in range(256):
+                added=(v|((255-v)<<16))+(skip|((255-skip)<<16))
+                self.assertEqual(added&65535,v+skip)
+                self.assertEqual(added>>16,510-v-skip)
+
+    def test_batch_strips(self):
+        owners=[s*180+g*4+w for g in range(45) for s in range(3) for w in range(4)]
+        self.assertEqual(sorted(owners),list(range(540)))
+        for s in range(3):
+            for group in range(45):
+                first=2*(group*4+s*180)-1
+                self.assertEqual(first,2*group*4-1+s*360)
+                self.assertLessEqual(first+9,1080)
 
     def test_switch(self):
         pattern=[4,2,3,4,5,6,4,4]

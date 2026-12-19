@@ -52,7 +52,7 @@ def generate(original,folder,mode):
         src=src.replace('neighborhood[span*extent]',f'neighborhood[{pitch}*extent]')
         src=src.replace('int n=span*offset.y',f'int n={pitch}*offset.y')
         src=src.replace('neighborhood,span*(row+r+t/3)',f'neighborhood,{pitch}*(row+r+t/3)')
-    elif mode in ('omit1','omit2','dual'):
+    elif mode in ('omit1','omit2','dual','camera','packed'):
         left=src.index('    if(c.a>0.5')
         right=src.index('    if(all(equal(c.rgb,d))',left)
         b='texelFetch(projectedB,p,0).rgb'
@@ -69,6 +69,38 @@ def generate(original,folder,mode):
                             'vec4 pa=texelFetch(projectedA,p,0); vec3 a=pa.rgb;')
             src=src.replace('vec3 b=texelFetch(projectedB,p,0).rgb;',
                             'vec3 b=pa.a==1. ? a : texelFetch(projectedB,p,0).rgb;')
+        if mode=='packed':
+            # E47. Two independent unsigned 16-bit fields in a single dword.
+            # Both sources are signed bytes. Bias each by 128 before adding.
+            start=src.index('            i16vec4 tl=signedBytes')
+            end=src.index('        [[unroll]] for(int j=0;j<4;++j) {\n            ivec2 offset=',start)
+            src=src[:start]+'''            const uint mask=0x00ff00ffu;
+            uint pixel[4];
+            [[unroll]] for(int k=0;k<2;k++) {
+                uint tl=((a[word]^0x80808080u)>>(k*8))&mask;
+                uint tr=((b[word]^0x80808080u)>>(k*8))&mask;
+                uint bl=((c[word]^0x80808080u)>>(k*8))&mask;
+                uint br=((d[word]^0x80808080u)>>(k*8))&mask;
+                uint top[2]=uint[2](tl*3+tr,tl+tr*3);
+                uint bottom[2]=uint[2](bl*3+br,bl+br*3);
+                [[unroll]] for(int j=0;j<4;j++) {
+                    uint n=j<2 ? top[j%2]*3+bottom[j%2] : top[j%2]+bottom[j%2]*3;
+                    uint negative=(~n>>11)&0x00010001u;
+                    uint blend=((n+negative*15)>>4)&mask;
+                    uint skip=((residual[j][word]^0x80808080u)>>(k*8))&mask;
+                    i16vec2 sum=i16vec2(unpack16(blend+skip))-i16vec2(256);
+                    uint pair=pack32(u16vec2(clamp(sum,0s,127s)));
+                    pixel[j]=(k==0 ? 0u : pixel[j]) | (pair<<(k*8));
+                }
+            }
+            [[unroll]] for(int j=0;j<4;++j) encoded[j][word]=valid[j]?pixel[j]:0u;
+        }
+'''+src[end:]
+        if mode=='camera':
+            src=src.replace('    vec3 d=c.a==1. ? c.rgb : texelFetch(projectedD,p,0).rgb;\n','')
+            src=src.replace('vec3 next=texelFetch(camera1,p,0).rgb;',
+                            '''vec3 next=texelFetch(camera1,p,0).rgb;
+    vec3 d=c.a==1. ? c.rgb : c.a>0. ? next : texelFetch(projectedD,p,0).rgb;''')
     elif mode=='plain':
         # Only valid with the four zero-alpha stores from 783.
         left=src.index('    if(c.a>0.5')

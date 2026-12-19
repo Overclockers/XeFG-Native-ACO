@@ -15,7 +15,7 @@ from candidate import ROOT, OUT, DLL, digest
 REPLAY = Path(__file__).resolve().parents[1]/'rdna3/replay'
 PINS = {name: h for h, name in (line.split() for line in
         (REPLAY/'runtime.sha256').read_text().splitlines())}
-LOADS = {'idle': (0,0), 'light': (2,0), 'heavy': (24,0), 'async': (2,12)}
+LOADS = {'idle': (0,0), 'light': (2,0), 'heavy': (24,0), 'async': (2,12), 'variable': (0,12)}
 
 
 def require(ok, detail):
@@ -51,7 +51,7 @@ def stats(values):
                 p95=ordered[math.ceil(.95*len(values))-1], p99=ordered[math.ceil(.99*len(values))-1])
 
 
-def metrics(data, n, samples):
+def measurements(data, n, samples, window=None):
     def rate(key):
         value, = [int(r[1]) for r in data if r[0] == key]
         require(value > 0, key)
@@ -71,6 +71,8 @@ def metrics(data, n, samples):
         fields['submit']=[]
     for f,*t in ticks[64:]:
         require(len(t) == 2*n+1 and sorted(t) == t and t[-1]>t[0], 'bad GPU timestamps')
+        if window is not None and f%480//40!=window:
+            continue
         phases = [(t[i+1]-t[i])*gpu for i in range(2,2*n,2)]
         fields['first'].append(phases[0])
         fields['later'].append(sum(phases[1:]))
@@ -79,7 +81,11 @@ def metrics(data, n, samples):
         fields['cpu'].append(sum(end-start for _,_,start,end in submits[f*(n-1):(f+1)*(n-1)])*cpu)
         if queue:
             fields['submit'].append(sum(end-start for _,_,start,end in queue[f*(n-1):(f+1)*(n-1)])*cpu)
-    return {name:stats(v) for name,v in fields.items()}
+    return fields
+
+
+def metrics(data, n, samples, window=None):
+    return {name:stats(v) for name,v in measurements(data,n,samples,window).items()}
 
 
 def check_route(data, log, n, fallback=False):
@@ -101,14 +107,15 @@ def execute(args):
         require(args.profile in ('physical','tensors') and args.n==4 and
                 args.size==[3840,2160,2560,1440] and not args.flags and not args.paired,'fusion audit mode')
         build=json.loads((args.test.resolve().parents[1]/'build.json').read_bytes())
-        expected={'E17':{'645':'645-fuse1'},'E18':{'671':'671-audit10'}}[args.fusion]
+        expected={'E17':{'645':'645-fuse1'},'E18':{'671':'671-audit10'},
+                  'E19':{'648':'648-fuse4'},'E30':{'645':'645-strips'}}[args.fusion]
         require(build['probe'] and build['plugin']==digest(args.test) and
                 {k:v['variant'] for k,v in build['variants'].items()}==expected,'fusion build identity')
     if args.verified:
         require(args.loads and not (args.profile or args.fail_test or args.fallback or args.switch
                 or args.reset or args.fixed_phases), 'reuse only an identical standard Release verification')
     if args.paired:
-        require(args.profile in ('tensors','physical','projections') and args.n==4 and
+        require(args.profile in ('tensors','physical','projections','combined') and args.n==4 and
                 args.size==[3840,2160,2560,1440] and not args.flags,'paired audit mode')
         build=json.loads((args.test.resolve().parents[1]/'build.json').read_bytes())
         producer='783-sparse' if args.paired=='offsets' else '783-omit1'
@@ -122,10 +129,13 @@ def execute(args):
     require(not args.fail_test or (not args.loads and not args.profile and not args.expect
             and not args.switch and not args.fallback), 'self-test failure is verification only')
     require(args.profile != 'tensors' or not args.expect, 'Tensor instrumentation splits the tail')
-    require(args.profile != 'projections' or (args.paired and args.expect=='fused-785-pair'),
+    require(args.profile not in ('projections','combined') or (args.paired and args.expect=='fused-785-pair'),
             'Projection readback requires the guarded UHD candidate')
-    require(args.profile != 'tail' or (args.expect == 'fused-759-plain' and
-            args.size == [2560,1440,1706,960] and args.n == 4), 'Tail diagnostic requires E25')
+    tails={'fused-759-plain':[2560,1440,1706,960],'fused-759-1920':[1920,1080,1280,720],
+           'fused-759-3440':[3440,1440,2293,960],'fused-787-plain':[1920,1080,1280,720],
+           'fused-788-plain':[3440,1440,2293,960]}
+    require(args.profile != 'tail' or (tails.get(args.expect)==args.size and args.n==4),
+            'Tail diagnostic requires the exact E25 or E26 extent')
     run = args.out.resolve()
     host = args.host.resolve()
     runtime = args.runtime.resolve()
@@ -196,6 +206,8 @@ def execute(args):
         shutil.copyfile(plugins[arm],plugin)
         require(digest(plugin)==config['plugins'][arm], 'plugin changed')
         cfg=dict(env,STREET_EXTRA_VIEWS=str(views),TEST_SETTLE_MS='2600' if arm=='U' else '0')
+        if load=='variable':
+            cfg['GFX12_VARIABLE']='1'
         if args.fixed_phases and arm=='B':
             cfg['GFX12_FIXED_PHASES']='1'
         if args.fail_test and arm!='U':
@@ -206,9 +218,9 @@ def execute(args):
                 cfg['XEFG_AUDIT_TAIL']='1'
                 if arm=='A':
                     cfg['XEFG_REFERENCE_TAIL']='1'
-            if args.profile=='tensors':
+            if args.profile in ('tensors','combined'):
                 cfg['GFX12_TENSORS']='1'
-            if args.profile=='projections':
+            if args.profile in ('projections','combined'):
                 cfg['XEFG_PROJECTION_AUDIT']='1'
         with (run/(key+'.txt')).open('wb') as output:
             subprocess.run([host,plugin,str(args.n),str(count),'fixed' if args.scene=='fixed' else 'walk',
@@ -219,13 +231,18 @@ def execute(args):
         log=run/(key+'.log')
         plugin.with_suffix('.log').rename(log)
         data=rows(path)
-        if args.scene in ('pan','cross','dense','canopy','cut'):
+        if args.scene in ('pan','cross','dense','canopy','cut','traverse'):
             require(['scene',args.scene] in data, 'host lacks requested scene')
         if args.scene=='cut':
             require([r for r in data if r and r[0]=='cut']==[['cut','68']], 'missing cut')
         require(['config',*map(str,[w,h,x,y,args.n])] in [r[:6] for r in data], 'configuration')
         if passes:
             require(['schedule','cal','6','2','2','2'] in data, 'missing compute load')
+        if load=='variable':
+            schedule=[3,5,9,6,4,10,14,8,5,4,7,3]
+            require([r for r in data if r and r[0]=='views']==[
+                ['views',str(f),str(schedule[f%480//40])] for f in range(count+64)],
+                'unexpected variable drawing load')
         if arm!='U':
             text=log.read_text(errors='replace')
             if args.fixed_phases and arm=='B':
@@ -298,15 +315,15 @@ def parser():
     p.add_argument('--size',type=int,nargs=4,default=[3840,2160,2560,1440])
     p.add_argument('--fmt',type=int,choices=[24,28,87],default=24)
     p.add_argument('--flags',nargs='*',default=[],choices=['hud','pad','jitter','forward','zero','drs','half','unshared','pixel_mv'])
-    p.add_argument('--scene',choices=['walk','close','fixed','pan','cross','dense','canopy','cut'],default='walk')
+    p.add_argument('--scene',choices=['walk','close','fixed','pan','cross','dense','canopy','cut','traverse'],default='walk')
     p.add_argument('--fallback',action='store_true')
-    p.add_argument('--profile',choices=['physical','tensors','tail','projections'])
+    p.add_argument('--profile',choices=['physical','tensors','tail','projections','combined'])
     p.add_argument('--reset',action='store_true')
     p.add_argument('--switch',action='store_true')
     p.add_argument('--fixed-phases',action='store_true',help='Declare the offline 4x phase sequence for E28')
     p.add_argument('--paired',nargs='?',const='plain',default=False,choices=['plain','offsets'],
                    help='Audit the exact 784 / 785 / 786 dispatch mapping')
-    p.add_argument('--fusion',choices=['E17','E18'],help='Audit a specific two-layer dispatch substitution')
+    p.add_argument('--fusion',choices=['E17','E18','E19','E30'],help='Audit a specific dispatch substitution')
     p.add_argument('--fail-test',action='store_true')
     p.add_argument('--expect',help='Required candidate diagnostic substring on every phase')
     p.add_argument('--verify',type=int,choices=[8,480],default=8)

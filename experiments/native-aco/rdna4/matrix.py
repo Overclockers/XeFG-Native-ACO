@@ -10,6 +10,43 @@ SIZES = [(1280,720),(1600,900),(1920,1080),(1920,1200),(2560,1080),
          (3440,1440),(3840,1080),(3840,1600),(3840,2160),(5120,1440)]
 
 
+def stress(options):
+    """Check positive and negative gates with the measured release and upstream."""
+    options.out.mkdir(exist_ok=False,parents=True)
+    wide=options.stress=='wide'
+    size=[3440,1440,2293,960] if wide else [3840,2160,2560,1440]
+    marker='fused-788-plain' if wide else 'fused-785-pair'
+    for name in 'jitter hud unshared drs forward rgba bgra switch cut reset'.split():
+        print(name,flush=True)
+        base=options.forward_base if name=='forward' else options.base
+        args=parser().parse_args(['--host',str(options.host),'--runtime',str(options.runtime),
+            '--base',str(base),'--test',str(options.test),'--out',str(options.out/name),'--loads'])
+        args.size=size
+        if name in ('jitter','hud','unshared','drs','forward'):
+            args.flags=[name]
+        if name in ('rgba','bgra'):
+            args.fmt=28 if name=='rgba' else 87
+        if name=='switch':
+            args.switch=True
+            args.n=6
+        if name=='cut':
+            args.scene='cut'
+        args.reset=name=='reset'
+        if name in ('cut','reset'):
+            args.expect=marker
+        execute(args)
+        log=(args.out/'check-B.log').read_text(errors='replace')
+        if name in ('jitter','hud','unshared','forward','rgba','bgra'):
+            require(marker not in log, (name,'unvalidated route'))
+        if name=='switch':
+            for line in log.splitlines():
+                if 'dispatch phase=' in line and marker in line:
+                    require('/3 ' in line,'unexpected multiplier')
+        matches=images(rows(args.out/'check-B.csv'),args.n,8,'hud' in args.flags,args.switch)
+        with (options.out/'stress.jsonl').open('a') as f:
+            f.write(json.dumps(dict(case=name,records=len(matches),matched=marker in log))+'\n')
+
+
 def cases():
     for w,h in SIZES:
         yield f'{w}x{h}', [w,h,1706 if (w,h)==(2560,1440) else round(w*2/3),round(h*2/3)], 4, 24, []
@@ -71,5 +108,11 @@ if __name__=='__main__':
     p.add_argument('--only',nargs='+',choices=[r[0] for r in cases()])
     p.add_argument('--forward-base',type=Path,help='Control with corrected forward scatter diagnostics')
     p.add_argument('--qhd',action='store_true')
+    p.add_argument('--stress',choices=['uhd','wide'],help='Run the 10 input and history cases separately')
     p.add_argument('--time-multipliers',action='store_true',help='192-batch idle crossover for 2x, 3x, 5x, 6x')
-    run(p.parse_args())
+    opts=p.parse_args()
+    if opts.stress:
+        require(opts.forward_base and not opts.only and not opts.time_multipliers,'stress control required')
+        stress(opts)
+    else:
+        run(opts)

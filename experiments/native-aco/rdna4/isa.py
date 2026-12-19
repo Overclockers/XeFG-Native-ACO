@@ -64,6 +64,9 @@ def main():
     with inventory.open() as f:
         paths={r['id']:HERE.parent/'elf'/(r['kernel']+'.elf') for r in csv.DictReader(f)}
     paths.update({p.parent.name:p for p in sorted((OUT/'images').glob('*/public.elf'))})
+    stacked=OUT/'images/645-stacked/645-stacked.elf'
+    if stacked.is_file():
+        paths['645-stacked']=stacked
     table=[]
     for label,path in paths.items():
         data=path.read_bytes()

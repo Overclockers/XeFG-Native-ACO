@@ -12,12 +12,39 @@ from replay import require
 HERE=Path(__file__).resolve().parent
 
 
-def screen(folder, name, runtime, host, base):
+def trial_route(cfg, width=None):
+    require(not cfg.get('fault'),'fault builds cannot be timed')
+    names={v['variant'] for v in cfg['variants'].values()}
+    if cfg.get('extents'):
+        routes={1920:('787','759-1080','1080','1280','720'),3440:('788','759-ultra','1440','2293','960')}
+        enabled=cfg['extents']
+        require(set(enabled)<=routes.keys() and len(enabled)==len(set(enabled)), 'unknown extent')
+        require({routes[w][0]:routes[w][1] for w in enabled}==
+                {rid:v['variant'] for rid,v in cfg['variants'].items()},'incorrect extent resources')
+        if width is None and len(enabled)==1:
+            width=enabled[0]
+        require(width in enabled, 'specify --width for a combined build')
+        rid,_,*size=routes[width]
+        return ['--expect',f'fused-{rid}-plain','--size',str(width),*size]
+    require(width is None,'--width requires a protected extent build')
+    if names=={'759-1080'}:
+        return ['--expect','fused-759-1920','--size','1920','1080','1280','720']
+    if names=={'759-ultra'}:
+        return ['--expect','fused-759-3440','--size','3440','1440','2293','960']
+    require(not names.intersection({'759-1080','759-ultra'}),'unexpected extent combination')
+    if cfg.get('paired'):
+        require(set(cfg['variants'])=={'784','785','786'},'missing paired kernel')
+        return ['--expect','fused-785-pair']
+    return ['--expect','fused-758-plain']
+
+
+def screen(folder, name, runtime, host, base, width=None):
     build=OUT/name
     cfg=json.loads((build/'build.json').read_bytes())
     plugin=build/'bin'/DLL
     require(cfg['plugin']==digest(plugin) and not cfg['probe'], 'unexpected plugin')
     require(cfg['variants'] or cfg.get('graph') in ('reuse','barriers'),'missing candidate identity')
+    route=trial_route(cfg,width)
     for rid,variant in cfg['variants'].items():
         image=OUT/'images'/variant['variant']
         require(variant['sha256']==digest(image/'public.elf'), 'unexpected kernel')
@@ -30,7 +57,7 @@ def screen(folder, name, runtime, host, base):
     def run(stage,samples,loads):
         dest=folder/(name+'-'+stage)
         cmd=[sys.executable,'-B',HERE/'replay.py','--out',dest,'--base',base,'--host',host,
-             '--test',plugin,'--runtime',runtime,'--expect','fused-758-plain',
+             '--test',plugin,'--runtime',runtime,*route,
              '--samples',str(samples),'--verify','8' if samples==192 else '480','--loads',*loads]
         if '540-joint' in record['variants']:
             cmd.append('--fixed-phases')
@@ -68,6 +95,7 @@ def main():
     p.add_argument('--runtime',required=True,type=Path)
     p.add_argument('--host',default=OUT/'host/street.exe',type=Path)
     p.add_argument('--base',default=OUT/'base/bin'/DLL,type=Path)
+    p.add_argument('--width',type=int,choices=[1920,3440])
     p.add_argument('names',nargs='+')
     a=p.parse_args()
     require(len(a.names)==len(set(a.names)) and all(s.isalnum() for s in a.names),'candidate names')
@@ -75,7 +103,7 @@ def main():
     failures=0
     for name in a.names:
         try:
-            item=screen(a.out,name,a.runtime,a.host,a.base)
+            item=screen(a.out,name,a.runtime,a.host,a.base,a.width)
         except (ValueError,OSError,KeyError) as error:
             item={'name':name,'status':'failed','error':str(error)}
             failures+=1

@@ -122,6 +122,8 @@ def collect(dest,folders,trace=OUT/'probe/long/profile.txt'):
     for path in sorted((OUT/'images').glob('*/stats')):
         stats=dict(line[5:].split('=',1) for line in path.read_text().splitlines() if line.startswith('stat:'))
         elf=path.parent/'public.elf'
+        if path.parent.name=='645-stacked':
+            elf=path.parent/'645-stacked.elf'
         static.append(dict(variant=path.parent.name,**{k:stats[k] for k in (
             'Instructions','Copies','Branches','VGPRs','SGPRs','Spilled SGPRs','Spilled VGPRs',
             'LDS size','Scratch size','Subgroups per SIMD','Latency','Code size','VMEM','SMEM')},

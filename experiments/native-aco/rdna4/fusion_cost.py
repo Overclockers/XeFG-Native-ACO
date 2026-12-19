@@ -47,7 +47,12 @@ def costs(out_w,out_h):
             ('E19','4+5',4,3,'up',128,64,1,False)]:
         sw,sh=dims[src]
         dw,dh=dims[dst]
-        for x,y in [(8,4),(16,4),(16,8),(32,8),(32,16),(64,16)]:
+        tiles=[(8,4),(16,4),(16,8),(32,8),(32,16),(64,16)]
+        if name in ('0+1','9+10'):
+            tiles.append((15,7) if name=='0+1' else (30,14))
+        if name=='3+4':
+            tiles.append((14,6))
+        for x,y in tiles:
             a,ax=axis(sw,dw,x,op)
             b,by=axis(sh,dh,y,op)
             n=a*b-sw*sh

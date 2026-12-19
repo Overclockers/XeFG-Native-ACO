@@ -15,18 +15,24 @@ BASELINE = '2e8290e048cbb691be1ff251614fe93f1c1642a5'
 # Frozen E25 control plus probe-only projection readback. The original
 # slot-replacement studies must not accidentally exercise a newer product route.
 CONTROL = 'c1606c16b4936dfcd170ff956dc2248f6690a8a6'
+E45D = '0df999f7ed3537711f7753368eca47344bea4f9c'
 ELF = {540:'flow-cells', 644:'column-unet-10', 645:'column-window-0', 734:'sdk-7456', 745:'feature-jitter-sdk-rounding',
-       671:'decoder-padded-9', 736:'sdk-7475', 758:'tail-compose', 759:'tail-compose-1440', 783:'feature-wide-fullframe'}
+       648:'column-window-3', 671:'decoder-padded-9', 736:'sdk-7475', 758:'tail-compose', 759:'tail-compose-1440', 783:'feature-wide-fullframe'}
 
 
 def digest(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
 
-def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, baseline=False, paired=False, specialized=False, control=False):
+def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, baseline=False, paired=False, specialized=False, control=False, extents=None):
     if not name.isalnum():
         raise ValueError(name)
     paired=paired or specialized
+    extent_faults={'missing787':1920,'missing788':3440}
+    if fault in extent_faults and (not extents or extent_faults[fault] not in extents):
+        raise ValueError('Inject a failure only for an enabled extent')
+    if extents and (paired or (fault and fault not in extent_faults) or graph or variants or control or baseline):
+        raise ValueError('Use dedicated 508 routes separately')
     pair_faults={'missing784':'FEATURE_PAIR','missing785':'TAIL_PAIR','missing786':'COMPOSE_PAIR'}
     if fault in (*pair_faults,'decline785') and not paired:
         raise ValueError('Use a paired build for projection failure injection')
@@ -43,16 +49,21 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
     dual={'783-dual','758-dual','736-dual'}
     if dual.intersection(variants) and set(variants)!=dual:
         raise ValueError('Dual projection certificates require both consumers')
+    camera={'783-camera','758-camera','736-camera'}
+    if camera.intersection(variants) and set(variants)!=camera:
+        raise ValueError('Camera projection certificates require both consumers')
     for mode in ('omit1','omit2'):
         producer=('783-'+mode in variants) or (mode=='omit1' and bool({'783-compact','783-sparse'} & set(variants)))
-        if producer!=('758-'+mode in variants):
+        if producer!=('758-'+mode in variants or (mode=='omit1' and '758-packed' in variants)):
             raise ValueError('Partial projection storage needs both matching kernels')
+    if '758-packed' in variants and set(variants)!={'783-sparse','758-packed','736-omit1'}:
+        raise ValueError('Packed interpolation is a guarded sparse-projection trial')
     build_dir = OUT/name
     source = build_dir/'srcroot'
     source.mkdir(parents=True, exist_ok=False)
     aco = Path('experiments/native-aco')
     projects=('dlssg-to-xefg.sln','dlssg-to-xefg.vcxproj')
-    revision=BASELINE if baseline else CONTROL if control or variants or graph or fault else None
+    revision=BASELINE if baseline else E45D if extents else CONTROL if control or variants or graph or fault else None
     if revision:
         if baseline and (variants or fault or graph or control):
             raise ValueError('The frozen source cannot be combined with candidate edits')
@@ -69,6 +80,10 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
     replaced = {}
     if paired:
         compact.overlay(source,specialized)
+    if extents:
+        import extent_routes
+        resources=extent_routes.overlay(source,extents)
+        variants=list(resources)
     if graph:
         if fault or variants:
             raise ValueError('Test each graph edit independently')
@@ -89,7 +104,13 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
                  'UavBarrier(list, i<3 && !reuseSkips && r.nativeImages && !NativeAco::ReducedSet() ? dst.buffer.Get() : nullptr);'),1)
         target.write_text(text,encoding='utf-8')
     if fault:
-        if fault in pair_faults:
+        if fault in extent_faults:
+            target=source/'src/NativeAco.rc'
+            text=target.read_text()
+            key=f'ID_ACO_TAIL_COMPOSE_W{extent_faults[fault]} RCDATA'
+            line,=[s for s in text.splitlines(True) if s.startswith(key)]
+            target.write_text(text.replace(line,''))
+        elif fault in pair_faults:
             target=source/'src/NativeAco.rc'
             text=target.read_text()
             line,=[s for s in text.splitlines(True) if s.startswith('ID_ACO_'+pair_faults[fault]+' RCDATA')]
@@ -145,20 +166,28 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
         if variant=='645-fuse1':
             import pool_fusion
             pool_fusion.overlay(source)
-        if variant in ('759-1080','759-ultra'):
+        if variant=='645-strips':
+            import batch_pool
+            batch_pool.overlay(source)
+        if variant=='648-fuse4':
+            import deep_fusion
+            deep_fusion.overlay(source)
+        if variant in ('759-1080','759-ultra') and not extents:
             import tail_extent
             tail_extent.overlay(source,variant)
             if probe:
                 shutil.copyfile(ROOT/aco/'LayerProbe.h',source/aco/'LayerProbe.h')
-        if not paired and variant in ('783-geometry','783-compact','783-offsets','783-sparse','783-dual'):
+        if not paired and variant in ('783-geometry','783-compact','783-offsets','783-sparse','783-dual','783-camera'):
             import projection
             projection.guard(source)
-        if paired:
+        if paired or extents:
             rid,_,stem=resources[variant]
         else:
             stem=ELF[rid]
         shutil.copyfile(src, source/aco/'elf'/(stem+'.elf'))
         replaced[rid] = info
+    if extents and probe:
+        shutil.copyfile(ROOT/aco/'LayerProbe.h',source/aco/'LayerProbe.h')
     flags = ['/I'+str(ROOT/'third_party'/s) for s in ['Vulkan-Headers/include','dxil-spirv']]
     if probe:
         flags.append('/DXEFG_LAYER_PROBE')
@@ -170,7 +199,7 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
     with (build_dir/'msbuild.log').open('wb') as log:
         subprocess.run(cmd, cwd=source, env=dict(os.environ,CL=' '.join(flags)), stdout=log,
                        stderr=subprocess.STDOUT, check=True)
-    info = dict(plugin=digest(build_dir/'bin'/DLL), probe=probe, variants=replaced, fault=fault, graph=graph, paired=paired,
+    info = dict(plugin=digest(build_dir/'bin'/DLL), probe=probe, variants=replaced, fault=fault, graph=graph, paired=paired,extents=extents,
                 revision=revision or subprocess.check_output(
                     ['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip())
     (build_dir/'build.json').write_text(json.dumps(info, indent=2))
@@ -188,6 +217,7 @@ if __name__ == '__main__':
     p.add_argument('--control',action='store_true',help='E25 control before paired projections')
     p.add_argument('--paired',action='store_true')
     p.add_argument('--specialized',action='store_true',help='Build E45d with an explicit guarded 4K route')
-    p.add_argument('--fault',choices=['missing','copy','split','missing784','missing785','missing786','decline785'])
+    p.add_argument('--extents',type=int,choices=[1920,3440],nargs='+')
+    p.add_argument('--fault',choices=['missing','copy','split','missing784','missing785','missing786','decline785','missing787','missing788'])
     p.add_argument('--graph',choices=['reuse','barriers'])
     build(**vars(p.parse_args()))

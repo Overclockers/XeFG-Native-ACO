@@ -14,8 +14,10 @@ def resource_ids():
                                                        (src/'NativeAco.rc').read_text())}
 
 
-def read(path, n, count, paired=False):
+def read(path, n, count, paired=False, expect=None):
     valid=resource_ids()
+    if expect in ('fused-787-plain','fused-788-plain'):
+        valid.add(int(expect.split('-')[1]))
     if paired:
         valid.update((784,785,786))
     stages = defaultdict(list)
@@ -83,17 +85,22 @@ def projections(run, phases):
                 omitted=sum(r['omitted'] for r in records),records=records)
 
 
-def check(run, n, count, mode, expect, forward=False, paired=False, fusion=None):
+def check(run, n, count, mode, expect, forward=False, paired=False, fusion=None, *, write=True):
     base,ta,ca=read(run/'check-A.txt',n,count)
-    test,tb,cb=read(run/'check-B.txt',n,count,paired)
-    if mode=='tensors' and (not ta or ta!=tb):
+    test,tb,cb=read(run/'check-B.txt',n,count,paired,expect)
+    if mode in ('tensors','combined') and (not ta or ta!=tb):
         raise ValueError(('Intermediate tensor differences',len(ta),len(tb)))
+    if mode=='combined' and len(ta)!=58*count:
+        raise ValueError(('Incomplete 4K tensor coverage',len(ta),58*count))
     if mode=='tail':
+        width,height={'fused-759-plain':(1280,720),'fused-759-1920':(960,540),
+                      'fused-759-3440':(1720,720),'fused-787-plain':(960,540),
+                      'fused-788-plain':(1720,720)}[expect]
         def tails(arm):
             with (run/f'check-{arm}.txt').open(errors='replace') as f:
                 entries=[r[1:] for r in csv.reader(f) if r and r[0]=='tail']
             if [(int(b),int(p)) for b,p,_,_ in entries] != sorted(base) or not all(
-                    int(size)==1280*720*16 and re.fullmatch('[0-9a-f]{64}',h)
+                    int(size)==width*height*16 and re.fullmatch('[0-9a-f]{64}',h)
                     for _,_,size,h in entries):
                 raise ValueError('Incomplete tail readback')
             return entries
@@ -104,15 +111,17 @@ def check(run, n, count, mode, expect, forward=False, paired=False, fusion=None)
             before,after={
                 'E17':([(645,60,135,1),(646,30,135,1)],(645,32,39,1)),
                 'E18':([(671,60,34,1),(644,60,34,1)],(671,32,39,1)),
+                'E19':([(648,8,68,1),(641,8,17,1)],(648,9,12,1)),
+                'E30':([(645,60,135,1)],(645,60,45,1)),
             }[fusion]
-            start,=[i for i in range(len(seq)) if seq[i:i+2]==before]
-            seq=seq[:start]+[after]+seq[start+2:]
+            start,=[i for i in range(len(seq)) if seq[i:i+len(before)]==before]
+            seq=seq[:start]+[after]+seq[start+len(before):]
         if paired:
             # The feature pass always changes. Tensor instrumentation can
             # split the tail and must then exercise the paired 736 consumer.
             if seq.count((783,240,68,1))!=1 or seq[-1] not in ((758,120,135,1),(736,480,270,1)):
                 raise ValueError(('unexpected 4K control trace',key,seq))
-            if mode in ('physical','projections') and seq[-1]!=(758,120,135,1):
+            if mode in ('physical','projections','combined') and seq[-1]!=(758,120,135,1):
                 raise ValueError('4K fused control required')
             replace={783:784,758:785,736:786}
             seq=[(replace.get(rid,rid),x,y,z) for rid,x,y,z in seq]
@@ -122,17 +131,18 @@ def check(run, n, count, mode, expect, forward=False, paired=False, fusion=None)
             if seq[-2:]!=[(681,40,45,1),(736,320,180,1)]:
                 raise ValueError(('Unexpected QHD baseline',key,seq[-2:]))
             seq=seq[:-2]+[(759,80,90,1)]
-        elif expect in ('fused-759-1920','fused-759-3440'):
-            w,h=(960,540) if expect=='fused-759-1920' else (1720,720)
+        elif expect in ('fused-759-1920','fused-759-3440','fused-787-plain','fused-788-plain'):
+            w,h=(960,540) if expect in ('fused-759-1920','fused-787-plain') else (1720,720)
             if seq[-2:]!=[(508,(w+15)//16,(h+15)//16,1),(736,w//4,h//4,1)]:
                 raise ValueError(('Unexpected E26 baseline',key,seq[-2:]))
-            seq=seq[:-2]+[(759,(w+15)//16,(h+7)//8,1)]
+            seq=seq[:-2]+[(int(expect.split('-')[1]),(w+15)//16,(h+7)//8,1)]
         if seq!=test[key]:
             raise ValueError(('Unexpected physical dispatch',key,seq,test[key]))
     report=dict(physical_phases=len(base),intermediate_tensors=len(ta),baseline=ca,candidate=cb)
-    if mode=='projections':
+    if mode in ('projections','combined'):
         report['projections']=projections(run,base)
     if mode=='tail':
         report['packed_tails']=len(base)
-    (run/'profile.json').write_text(json.dumps(report,indent=2))
+    if write:
+        (run/'profile.json').write_text(json.dumps(report,indent=2))
     return report

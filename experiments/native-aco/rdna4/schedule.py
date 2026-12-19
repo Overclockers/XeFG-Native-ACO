@@ -13,9 +13,14 @@ from search_pool import BASE, TOOLS, OUT, HERE, pal
 BUILD=TOOLS.parent
 SRC=BASE/'mesa-26.3.1/src/amd/compiler'
 HASHES={'aco_scheduler.cpp':'ca7d3650de880f5186be23ce392d1ffa278d323bf121ceb2b18f66286ede44fc',
+        'aco_optimizer.cpp':'f9dab2e34e31acb7e6484cf04ec9d2178d73e2faff9b93e69e2f1cf948bbc07b',
         'aco_scheduler_ilp.cpp':'23b65c0692695ccb634fa383b56fd0413a407103528ca4d21c6e4099a607a57e'}
 PATCHES={
     'control':('aco_scheduler_ilp.cpp',[]),
+    'ssa-control':('aco_optimizer.cpp',[]),
+    'ssa-reuse':('aco_optimizer.cpp',[
+        ('   validate_opt_ctx(ctx, true);\n}\n\n} // namespace aco',
+         '   validate_opt_ctx(ctx, true);\n'+(HERE/'wmma_pass.cpp.inc').read_text()+'\n}\n\n} // namespace aco')]),
     # E36. Influence placement before wait insertion. Leave ACO's wait
     # generation and hazard checks untouched, including LDS and VMEM hazards.
     'wait':('aco_scheduler_ilp.cpp',[
@@ -86,7 +91,7 @@ def main(names):
         folder=elf.parent
         cfg=json.loads((folder/(label+'-manifest.json')).read_text())
         identical=elf.read_bytes()==control.read_bytes()
-        if name=='control' and not identical:
+        if name in ('control','ssa-control') and not identical:
             raise ValueError('control compiler changed 645')
         rec=dict(id=645,variant=label,sha256=cfg['elf'],config=cfg,identical=identical)
         shutil.copyfile(elf,folder/'public.elf')
