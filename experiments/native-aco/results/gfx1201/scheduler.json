@@ -1,0 +1,114 @@
+[
+  {
+    "id": 645,
+    "variant": "645-aco-control",
+    "sha256": "d3d61798d90a08734096193640ab791bf23f323d80ded1887a9a778de2cd9d14",
+    "config": {
+      "target": "gfx1201",
+      "mesa": "26.3.1",
+      "wave": 32,
+      "threads": [
+        128,
+        1,
+        1
+      ],
+      "lds": 6144,
+      "vgprs": 96,
+      "sgprs": 108,
+      "entry": "\t s1: %817:s[0],  s1: %818:s[1],  s1: %819:s[2],  s1: %820:s[3],  s1: %821:s[4],  s1: %822:s[5],  v1: %823:v[0] = p_startpgm",
+      "sets": [
+        0,
+        1
+      ],
+      "elf": "d3d61798d90a08734096193640ab791bf23f323d80ded1887a9a778de2cd9d14",
+      "spv": "ce240c0f66e504ef129611968e9421c3e7d9531017df0a9eccd31ddb1883fd94",
+      "body": "b0535690a7c2d93e3b4ccb02d1d56bb9120beaab87ce7371a18d4440684d355d",
+      "compiler": "e36b24b3004c83876ec91328736f7dfa6ea7994fe5a5934e93cbf30fca79e1f4"
+    },
+    "identical": true
+  },
+  {
+    "id": 645,
+    "variant": "645-aco-wmma",
+    "sha256": "d3d61798d90a08734096193640ab791bf23f323d80ded1887a9a778de2cd9d14",
+    "config": {
+      "target": "gfx1201",
+      "mesa": "26.3.1",
+      "wave": 32,
+      "threads": [
+        128,
+        1,
+        1
+      ],
+      "lds": 6144,
+      "vgprs": 96,
+      "sgprs": 108,
+      "entry": "\t s1: %817:s[0],  s1: %818:s[1],  s1: %819:s[2],  s1: %820:s[3],  s1: %821:s[4],  s1: %822:s[5],  v1: %823:v[0] = p_startpgm",
+      "sets": [
+        0,
+        1
+      ],
+      "elf": "d3d61798d90a08734096193640ab791bf23f323d80ded1887a9a778de2cd9d14",
+      "spv": "ce240c0f66e504ef129611968e9421c3e7d9531017df0a9eccd31ddb1883fd94",
+      "body": "b0535690a7c2d93e3b4ccb02d1d56bb9120beaab87ce7371a18d4440684d355d",
+      "compiler": "f5eb73f5ef884e69f95ef288344a6033f77bffc39d6f82cf0461311a48398223"
+    },
+    "identical": true
+  },
+  {
+    "id": 645,
+    "variant": "645-aco-lds",
+    "sha256": "412367d48fb838ef05a823ee78cd5b1f96692120c71ce2f6445e933b51919708",
+    "config": {
+      "target": "gfx1201",
+      "mesa": "26.3.1",
+      "wave": 32,
+      "threads": [
+        128,
+        1,
+        1
+      ],
+      "lds": 6144,
+      "vgprs": 96,
+      "sgprs": 108,
+      "entry": "\t s1: %817:s[0],  s1: %818:s[1],  s1: %819:s[2],  s1: %820:s[3],  s1: %821:s[4],  s1: %822:s[5],  v1: %823:v[0] = p_startpgm",
+      "sets": [
+        0,
+        1
+      ],
+      "elf": "412367d48fb838ef05a823ee78cd5b1f96692120c71ce2f6445e933b51919708",
+      "spv": "ce240c0f66e504ef129611968e9421c3e7d9531017df0a9eccd31ddb1883fd94",
+      "body": "dfb28eb67a6fc546f0f84b9a5d12ffabe3914ca937b95b3b7cf136e7a4af5376",
+      "compiler": "4a683775e27fdfd0fd459844a8affc1e68efc3a6432914d16f16f5761e830dfd"
+    },
+    "identical": false
+  },
+  {
+    "id": 645,
+    "variant": "645-aco-compact",
+    "sha256": "2f1ae482a74f0d6b85d17b7df7360efbf3ee46c46b76b859921a02518f19e172",
+    "config": {
+      "target": "gfx1201",
+      "mesa": "26.3.1",
+      "wave": 32,
+      "threads": [
+        128,
+        1,
+        1
+      ],
+      "lds": 6144,
+      "vgprs": 96,
+      "sgprs": 108,
+      "entry": "\t s1: %817:s[0],  s1: %818:s[1],  s1: %819:s[2],  s1: %820:s[3],  s1: %821:s[4],  s1: %822:s[5],  v1: %823:v[0] = p_startpgm",
+      "sets": [
+        0,
+        1
+      ],
+      "elf": "2f1ae482a74f0d6b85d17b7df7360efbf3ee46c46b76b859921a02518f19e172",
+      "spv": "ce240c0f66e504ef129611968e9421c3e7d9531017df0a9eccd31ddb1883fd94",
+      "body": "a5d6a7173ae322c9e3910a41021b8e6b1f69358d33017d6629f5497716d20f1f",
+      "compiler": "8cfcc5f882a6f4d4517b17e213050766dccbffbfd31b61e93f90b61070c7f115"
+    },
+    "identical": false
+  }
+]

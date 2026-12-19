@@ -1,0 +1,69 @@
+diff --git a/experiments/native-aco/kernels/tail_compose.comp b/experiments/native-aco/kernels/tail_compose.comp
+index a93c661..ce7914f 100644
+--- a/experiments/native-aco/kernels/tail_compose.comp
++++ b/experiments/native-aco/kernels/tail_compose.comp
+@@ -41,6 +41,16 @@ shared uvec4 tailTile[128];
+
+ vec3 color(ivec2 p,uint phase,uvec4 value) {
+     vec4 c=texelFetch(projectedC,p,0);
++#ifdef EAGER_COLOR
++    vec3 d=texelFetch(projectedD,p,0).rgb;
++    vec3 a=texelFetch(projectedA,p,0).rgb;
++    vec3 b=texelFetch(projectedB,p,0).rgb;
++    vec3 old=texelFetch(camera0,p,0).rgb;
++    vec3 next=texelFetch(camera1,p,0).rgb;
++    if(c.a>0.5 && c.a<1.)return c.rgb;
++    if(c.a==1.) { d=c.rgb; a=c.rgb; b=c.rgb; }
++    if(c.a>0. && c.a<0.5) { old=c.rgb; next=d; }
++#else
+     if(c.a>0.5 && c.a<1.)return c.rgb;
+     vec3 d=c.rgb,a=c.rgb,b=c.rgb;
+     if(c.a!=1.) {
+@@ -53,6 +63,7 @@ vec3 color(ivec2 p,uint phase,uvec4 value) {
+         old=texelFetch(camera0,p,0).rgb;
+         next=texelFetch(camera1,p,0).rgb;
+     }
++#endif
+     if(all(equal(c.rgb,d)) && all(equal(c.rgb,a)) && all(equal(c.rgb,b)) && all(equal(c.rgb,old)) && all(equal(c.rgb,next)))return c.rgb;
+     float factor[5];
+     [[unroll]] for(uint i=0;i<5;i++) {
+@@ -222,7 +233,7 @@ void main() {
+         }
+     }
+ #endif
+-#ifdef PAIR_OUTPUT
++#if defined(PAIR_OUTPUT) || defined(LOCAL_MIX)
+     [[unroll]] for(int r=0;r<outputRows;r+=2) {
+         uvec2 part[2];
+         [[unroll]] for(int j=0;j<2;++j) {
+@@ -239,7 +250,16 @@ void main() {
+         bool upper=halfWave!=0;
+         uvec2 other=subgroupShuffleXor(upper ? part[0] : part[1],16);
+         uvec4 pixel=uvec4(upper ? other : part[0],upper ? part[1] : other);
++#ifdef LOCAL_MIX
++        ivec2 xy=base+ivec2(col,row+r+int(upper));
++        if(keepTail!=0u) imageStore(tailOutput,xy,pixel);
++        for(uint q=0;q<4;q++) {
++            ivec2 dst=2*xy+ivec2(q&1u,q>>1);
++            imageStore(destination,dst,vec4(color(dst,q,pixel),1.0));
++        }
++#else
+         imageStore(destination,base+ivec2(col,row+r+int(upper)),pixel);
++#endif
+     }
+ #else
+     [[unroll]] for(int r=0;r<outputRows;++r) {
+@@ -254,6 +274,7 @@ void main() {
+         if(halfWave==0){uvec4 pixel=uvec4(bytes,other);tailTile[(row+r)*columns+col]=pixel;if(keepTail!=0u && xy.y<int(height))imageStore(tailOutput,xy,pixel);}
+     }
+ #endif
++#ifndef LOCAL_MIX
+     barrier();
+     uint phase=gl_SubgroupID;
+     {
+@@ -263,4 +284,5 @@ void main() {
+             if(xy.y<int(2*height))imageStore(destination,xy,vec4(color(xy,phase,tailTile[at]),1.0));
+         }
+     }
++#endif
+ }

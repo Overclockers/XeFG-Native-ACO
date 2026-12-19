@@ -1,0 +1,117 @@
+{
+  "734": {
+    "id": 734,
+    "variant": "734",
+    "sha256": "9cb083ddc9655465ab84ade3fb8d5c30488ea03ab8aae8ba06c9d172fb756e03",
+    "expected": "9cb083ddc9655465ab84ade3fb8d5c30488ea03ab8aae8ba06c9d172fb756e03",
+    "config": {
+      "offset": 776,
+      "bytes": 2512,
+      "sgpr": 108,
+      "vgpr": 24,
+      "lds": 2048,
+      "float_mode": 192,
+      "wgp": 0,
+      "ordered": 0
+    },
+    "spv": "b03fa1ac2d6d89fe51dfde371b0064403150c43fcd5c7e7daf9cdfcf09572883",
+    "body": "62cd74fd474bf6c3df07ed8ef0f08789565fc7b35e712c9948e4d1a03e693ce9",
+    "driver": "fcd2f157356c62d6a5ccab0a52cb5aa9157cf348da32f00bc61dbb7575ff7ea3",
+    "exporter": "4a701314ab9d2987ce1861d72601b3d495d6ebfcaceed3db89eb05e5d988bb0a",
+    "entry": "390a52ecc2505e29694b5170961646e7da2acbdd33b8b6c8699f204dbf22ab7c",
+    "pal": "fbe4e6e49602f819a3ff7d0929450c44ff1810b79bdcc47a74a6b2364cc9d104",
+    "source": "b03fa1ac2d6d89fe51dfde371b0064403150c43fcd5c7e7daf9cdfcf09572883"
+  },
+  "745": {
+    "id": 745,
+    "variant": "745",
+    "sha256": "22861f62e313e552896544319292ed76292bec2276751e3ab3900d7fe5ccc965",
+    "expected": "22861f62e313e552896544319292ed76292bec2276751e3ab3900d7fe5ccc965",
+    "config": {
+      "offset": 776,
+      "bytes": 20248,
+      "sgpr": 108,
+      "vgpr": 96,
+      "lds": 0,
+      "float_mode": 192,
+      "wgp": 1,
+      "ordered": 0
+    },
+    "spv": "78cd9ecaa1fba21e2f27588dec84b85f1dd05549307fb8d8182ea0ea16043c6a",
+    "body": "b90f7caf2c4eab54fff34c977482bcead7990df5ebae2ca7496019369d210eaf",
+    "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320",
+    "exporter": "4a701314ab9d2987ce1861d72601b3d495d6ebfcaceed3db89eb05e5d988bb0a",
+    "entry": "390a52ecc2505e29694b5170961646e7da2acbdd33b8b6c8699f204dbf22ab7c",
+    "pal": "81daf96929a72f1c272b402a7e4b8ace82b8ce403ec089fca7a60e510d64c133",
+    "source": "78cd9ecaa1fba21e2f27588dec84b85f1dd05549307fb8d8182ea0ea16043c6a"
+  },
+  "758": {
+    "id": 758,
+    "variant": "758",
+    "sha256": "6c912f8d08ac51d62e3654d1146d0cd45e70d79cd075a0ec70508d9fc956de03",
+    "expected": "6c912f8d08ac51d62e3654d1146d0cd45e70d79cd075a0ec70508d9fc956de03",
+    "config": {
+      "offset": 776,
+      "bytes": 15172,
+      "sgpr": 108,
+      "vgpr": 96,
+      "lds": 5888,
+      "float_mode": 192,
+      "wgp": 0,
+      "ordered": 0
+    },
+    "spv": "be61aef1e22ecf5955b05675ebf90987b37ba0b0d0fd7e1b6c6726b47ce8e381",
+    "body": "f34884199941ba8e8dd8d762e37c05a1bb3869a1ab5ca4186cdb2ad141ce4e0c",
+    "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320",
+    "exporter": "4a701314ab9d2987ce1861d72601b3d495d6ebfcaceed3db89eb05e5d988bb0a",
+    "entry": "390a52ecc2505e29694b5170961646e7da2acbdd33b8b6c8699f204dbf22ab7c",
+    "pal": "4601b1db98bfc4f3463873d2c43e9a192b05e24d0f7c31df6517b1d9b4598b91",
+    "source": "e83775c2bcb48aa67f667d20fe53f637d3cbf1e2b583b2ada26a77cb43130fd5"
+  },
+  "759": {
+    "id": 759,
+    "variant": "759",
+    "sha256": "a0129dd0a48dda6a5473e494dcc3206b4cf357a7f32ef2891b69cec3c3c56f16",
+    "expected": "a0129dd0a48dda6a5473e494dcc3206b4cf357a7f32ef2891b69cec3c3c56f16",
+    "config": {
+      "offset": 776,
+      "bytes": 15172,
+      "sgpr": 108,
+      "vgpr": 96,
+      "lds": 5888,
+      "float_mode": 192,
+      "wgp": 0,
+      "ordered": 0
+    },
+    "spv": "311770495e3edf8d75d60c1e73dad193aa564eef5f11fab489ea6d99722ec4b9",
+    "body": "9b785a739165e01fc52974d93c81804d10cfa462a9b4d76b862138dd0ef247c6",
+    "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320",
+    "exporter": "4a701314ab9d2987ce1861d72601b3d495d6ebfcaceed3db89eb05e5d988bb0a",
+    "entry": "390a52ecc2505e29694b5170961646e7da2acbdd33b8b6c8699f204dbf22ab7c",
+    "pal": "4601b1db98bfc4f3463873d2c43e9a192b05e24d0f7c31df6517b1d9b4598b91",
+    "source": "e83775c2bcb48aa67f667d20fe53f637d3cbf1e2b583b2ada26a77cb43130fd5"
+  },
+  "783": {
+    "id": 783,
+    "variant": "783",
+    "sha256": "567b9823710689d1ac5acb6e23254453a89354add068e56fb82c9ff4f86ec4e7",
+    "expected": "567b9823710689d1ac5acb6e23254453a89354add068e56fb82c9ff4f86ec4e7",
+    "config": {
+      "offset": 776,
+      "bytes": 18688,
+      "sgpr": 108,
+      "vgpr": 120,
+      "lds": 0,
+      "float_mode": 192,
+      "wgp": 1,
+      "ordered": 0
+    },
+    "spv": "9b7f2d5a426bda572e926709ba288b7363f0d4ffdf8cf919059732109015dbfb",
+    "body": "bdd1445cdf3f3878f1222d70b3e510aaa5ebac4040ff934d1d852f018b706627",
+    "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320",
+    "exporter": "4a701314ab9d2987ce1861d72601b3d495d6ebfcaceed3db89eb05e5d988bb0a",
+    "entry": "390a52ecc2505e29694b5170961646e7da2acbdd33b8b6c8699f204dbf22ab7c",
+    "pal": "9bcb455ddceda7a6dbb1cfb3379bf37db5a4cb1a5e49ad68056323a4a17862f5",
+    "source": "9b7f2d5a426bda572e926709ba288b7363f0d4ffdf8cf919059732109015dbfb"
+  }
+}

@@ -10,6 +10,11 @@ struct View { Vec4 cam,prev,timing; UINT base,sphere,taps,pad; Vec4 dims; };
 constexpr unsigned period=480;
 inline float angle(unsigned f) { return (f%period)*(6.28318530718f/period); }
 inline Vec4 camera(float t,bool moving) {
+#ifdef GFX1201_REPLAY
+    static const std::string scene = getenv("GFX12_SCENE") ? getenv("GFX12_SCENE") : "walk";
+    if(scene=="pan") return {5.0f*sinf(t),4.0f,-13.25f,0};
+    if(scene=="canopy") return {2.0f,6.0f,-8.0f,.8f*sinf(5*t)};
+#endif
     float orbit=moving ? .30f+.62f*sinf(t) : .36f;
     float radius=moving ? 13.25f+1.6f*cosf(t) : 13.25f;
     static const bool close=_wgetenv(L"R578_CLOSE")!=nullptr;

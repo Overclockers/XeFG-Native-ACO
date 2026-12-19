@@ -1,0 +1,182 @@
+"""Rebuild native GFX1201 image kernels with the offline Mesa 26.3.1 fixture."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import zipfile
+
+import msgpack
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / 'rdna3'))
+import build as b
+
+NAMES = {734: 'sdk-7456', 745: 'feature-jitter-sdk-rounding',
+         758: 'tail-compose', 759: 'tail-compose-1440', 783: 'feature-wide-fullframe'}
+E01 = '7fd353521c5d9a5a6d95817694bd241f62c48044d4e4421328806cbacbab76d5'
+
+
+def uid(tag, data):
+    return list(struct.unpack('<QQ', hashlib.sha256(tag + b'\0' + data).digest()[:16]))
+
+
+def reorder(src, order):
+    lines = src.splitlines(True)
+    ids = [i for i, s in enumerate(lines) if re.search(r'OpImageWrite %(53|54|55|56) ', s)]
+    if len(ids) != 16 or sorted(order) != [0, 1, 2, 3]:
+        raise ValueError('Unexpected projection stores')
+    stores = [lines[i] for i in ids]
+    if [int(t.split()[1][1:]) for t in stores] != [56, 55, 54, 53] * 4:
+        raise ValueError('Unexpected texture order')
+    if any(re.search(r'Op(Label|Branch|ControlBarrier|MemoryBarrier|Return)', line)
+           for line in lines[ids[0]:ids[-1]]):
+        raise ValueError('Stores must be in a single block')
+    for i in reversed(ids):
+        del lines[i]
+    at = ids[-1] - 15
+    lines[at:at] = [s for surface in order for s in stores[surface::4]]
+    return ''.join(lines)
+
+
+def package(folder, note, assembly, spv, config):
+    size = struct.unpack_from('<I', note, 4)[0]
+    meta = msgpack.unpackb(note[20:20+size], strict_map_key=False)
+    pipe, = meta['amdpal.pipelines']
+    cs = pipe['.hardware_stages']['.cs']
+    if config['float_mode'] != cs['.float_mode'] or cs['.wavefront_size'] != 32:
+        raise ValueError('incompatible math mode or wave')
+    cs.update({'.sgpr_count': config['sgpr'], '.vgpr_count': config['vgpr'],
+               '.vgpr_count_max': config['vgpr'], '.lds_size': config['lds'],
+               '.mem_ordered': bool(config['ordered']), '.wgp_mode': bool(config['wgp'])})
+    pre = assembly.split('_amdgpu_cs_main:')[1].split('.incbin')[0].strip().splitlines()
+    del pipe['.internal_pipeline_hash']
+    pipe['.shaders']['.compute']['.api_shader_hash'] = uid(b'public-inline', spv.read_bytes())
+    body = (folder/'body.bin').read_bytes()
+    pipe['.internal_pipeline_hash'] = uid(b'public-inline-pal',
+        msgpack.packb(meta) + ';'.join(pre).encode() + body)
+    packed = msgpack.packb(meta, use_bin_type=True)
+    (folder/'pal.note').write_bytes(struct.pack('<III', 7, len(packed), 32) +
+                                    b'AMDGPU\0\0' + packed + bytes(-len(packed) % 4))
+    (folder/'entry.s').write_text(assembly)
+    subprocess.run(['clang', '-target', 'amdgcn-amd-amdpal', '-mcpu=gfx1201',
+                    '-x', 'assembler', '-c', 'entry.s', '-o', 'public.elf'], cwd=folder, check=True)
+    return folder/'public.elf'
+
+
+def build(fixtures, out, labels):
+    pins=json.loads((HERE/'images.json').read_bytes())
+    archives = fixtures/'experiments/native-aco/results'
+    objects = fixtures/'obj'
+    out.mkdir(parents=True, exist_ok=True)
+
+    def read(tag, path):
+        with zipfile.ZipFile(archives/f'round{tag}.zip') as z:
+            return z.read('materials/' + path)
+
+    code = read('168-image-kernels', 'compile.c').decode()
+    code = b.change(code, 'ep.pNext=&bf;', '''VkPhysicalDeviceCooperativeMatrixFeaturesKHR cm={
+        .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
+        .pNext=&bf,.cooperativeMatrix=VK_TRUE};ep.pNext=&cm;''')
+    code = b.change(code, 'VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME,VK_KHR_PUSH',
+                    'VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME,VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME,VK_KHR_PUSH')
+    if b.sha(code.encode())!=pins['758']['exporter']:
+        raise ValueError('unexpected image exporter')
+    (out/'export.c').write_text(code)
+    b.exporter(out/'export.c', out/'export', True)
+    for label in labels:
+        if not re.fullmatch(r'734(?:-fast|-center)?|745|758(?:-plain|-mix16|-EAGER_COLOR|-LOCAL_MIX)?|759|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch)?',label):
+            raise ValueError(label)
+        rid = int(label.split('-')[0])
+        folder = out/label
+        folder.mkdir(exist_ok=True)
+        spv = folder/'mapped.spv'
+        if rid == 734:
+            push, tables = 40, ['2','2','00']
+            def get(name):
+                return read('228-scatter', '734/' + name)
+        elif rid in (758,759):
+            push, tables = 192, ['22222','00','3','2','3','0000','2','2']
+            def get(name):
+                return read('382-evidence', name)
+        else:
+            push, tables = 204, ['000033333','2','2','2','2','111111112','4']
+            source = objects/('r529/fullframe' if rid == 783 else 'r623/variants/bias')
+            def get(name):
+                return (source/name).read_bytes()
+        if rid in (758,759):
+            defs = ['-DCACHE_COLUMNS=16','-DTILE_HEIGHT=8','-DCOLUMN_LOAD=1',
+                    '-DBLEND_SHIFT=1','-DPADDED_READS=1','-DINTERIOR_TILES=1']
+            shader = HERE.parent/'kernels/tail_compose.comp'
+            if rid==759:
+                defs.append('-DTAIL_1440P=1')
+            if '-' in label:
+                from tail_trials import generate
+                shader=generate(shader,folder,label.split('-')[1])
+            spv = b.glsl(folder, shader, defs, False, True)
+        elif rid == 734 and '-' in label:
+            import scatter
+            scatter.assemble(read('228-scatter', 'scatter.spvasm'), folder, label)
+        elif rid == 783 and '-' in label:
+            raw = get('mapped.spv')
+            (folder/'base.spv').write_bytes(raw)
+            subprocess.run(['spirv-dis','--raw-id',folder/'base.spv','-o',folder/'base.s'],check=True)
+            from projection import transform
+            mode=label.split('-')[1]
+            asm=(folder/'base.s').read_text()
+            (folder/'changed.s').write_text(reorder(asm,list(map(int,mode))) if mode.isdigit()
+                                            else transform(asm,mode))
+            subprocess.run(['spirv-as','--preserve-numeric-ids','--target-env','vulkan1.3',
+                            folder/'changed.s','-o',spv],check=True)
+        else:
+            spv.write_bytes(get('mapped.spv'))
+        driver = objects/('r362' if rid == 734 else 'r238')/'driver'
+        pinned=pins[str(rid)]
+        for name,data in [('entry',get('entry.s')),('pal',get('pal.note')),
+                          ('driver',(driver/'libvulkan_radeon.so').read_bytes()),
+                          ('source',(HERE.parent/'kernels/tail_compose.comp').read_text().encode()
+                              if rid in (758,759) else get('mapped.spv'))]:
+            if b.sha(data)!=pinned[name]:
+                raise ValueError(f'{label} changed {name}')
+        cfg = json.loads((driver/'compile-only.json').read_bytes())
+        cfg['ICD']['library_path'] = str(driver/'libvulkan_radeon.so')
+        (folder/'icd.json').write_text(json.dumps(cfg))
+        config, _ = b.compile_body(folder, spv, out/'export', push, tables, folder/'icd.json', True)
+        # The statistics report rounds LDS up to 1 KiB. PAL uses the encoded
+        # hardware allocation (256 B units), as in the original image build.
+        raw_cfg = json.loads(subprocess.check_output([b.TOOLS/'read-config', folder/'radv.blob']))
+        if 'lds' in raw_cfg:
+            config['lds'] = raw_cfg['lds']
+        elf = package(folder, get('pal.note'), get('entry.s').decode(), spv, config)
+        digest = b.sha(elf.read_bytes())
+        expected = None
+        if '-' not in label:
+            expected = b.sha((HERE.parent/'elf'/(NAMES[rid]+'.elf')).read_bytes())
+            if expected!=pinned['sha256']:
+                raise ValueError(f'Unexpected reference ELF for {rid}')
+        elif label == '783-0123':
+            expected = E01
+        info = dict(id=rid, variant=label, sha256=digest, expected=expected, config=config,
+                    spv=b.sha(spv.read_bytes()), body=b.sha((folder/'body.bin').read_bytes()),
+                    driver=b.sha((driver/'libvulkan_radeon.so').read_bytes()),
+                    exporter=b.sha((out/'export.c').read_bytes()),
+                    entry=b.sha(get('entry.s')), pal=b.sha(get('pal.note')),
+                    source=b.sha(shader.read_bytes()) if rid in (758,759) else b.sha(get('mapped.spv')))
+        (folder/'manifest.json').write_text(json.dumps(info, indent=2))
+        print(label, digest, config['vgpr'], flush=True)
+        if expected and digest != expected:
+            raise ValueError(f'ELF mismatch for {label}, expected {expected}')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--fixtures', type=Path, required=True)
+    parser.add_argument('--out', type=Path, default=b.ROOT/'obj/gfx12/images')
+    parser.add_argument('variants', nargs='*', default=['734','745','758','759','783','783-0123'])
+    args = parser.parse_args()
+    if not __debug__:
+        raise RuntimeError('Compiler checks require Python assertions')
+    build(args.fixtures.resolve(), args.out.resolve(), args.variants)

@@ -49,6 +49,9 @@ static bool flag(const char* name) {return getenv(name)!=nullptr;}
 static const bool hud=flag("LAB_HUD"),forwardZ=flag("LAB_FORWARD"),zeroJ=flag("LAB_ZERO"),mvJ=flag("LAB_JITTER");
 #include "street.h"
 #include "audit.h"
+#ifdef GFX1201_REPLAY
+#include "../../rdna4/traffic.h"
+#endif
 template<class Fn> Fn symbol(HMODULE dll, const char* name) {
     auto proc=GetProcAddress(dll,name);
     if (!proc) throw std::runtime_error(name);
@@ -74,12 +77,22 @@ int wmain(int argc,wchar_t** argv) {
         const bool walk=std::wstring(argv[4])==L"walk", verify=std::wstring(argv[7])==L"verify";
         if((!walk && std::wstring(argv[4])!=L"fixed") || (!verify && std::wstring(argv[7])!=L"time")) throw std::runtime_error("invalid mode");
         const unsigned taps=number(argv[5],1,96);
-        number(argv[6],0,0); // Reserved for the original host CLI.
+#ifdef GFX1201_REPLAY
+        const unsigned passes = number(argv[6],0,12);
+#else
+        number(argv[6],0,0);
+#endif
         const wchar_t* extraArg=_wgetenv(L"STREET_EXTRA_VIEWS");
         const unsigned extra=extraArg?number(extraArg,0,64):0;
         constexpr unsigned warmup=64, depth=3;
         const unsigned frames=warmup+samples, stride=2+phases*2+1;
         Queue gpu;
+#ifdef GFX1201_REPLAY
+        Traffic traffic;
+        if(passes) traffic.init(gpu, passes, phases+1);
+        const std::string scene = getenv("GFX12_SCENE") ? getenv("GFX12_SCENE") : "walk";
+        fprintf(harnessLog,"scene,%s\n",scene.c_str());
+#endif
         const bool shared=flag("LAB_SHARED"),noReal=flag("LAB_NOREAL");
         fprintf(harnessLog,"config,%u,%u,%u,%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",W,H,RW,RH,multi,0,shared,noReal,hud,forwardZ,zeroJ,mvJ,flag("LAB_UNSHARED"),flag("LAB_HALF"),flag("LAB_RAW"));
         Street street(gpu,path.parent_path()/L"tokyo.mesh");
@@ -159,6 +172,15 @@ int wmain(int argc,wchar_t** argv) {
             HR(gpu.device->GetDeviceRemovedReason());
         };
         LARGE_INTEGER start{},end{},freq{}; QueryPerformanceFrequency(&freq);
+#ifdef GFX1201_REPLAY
+        const bool profile = flag("GFX12_PROFILE");
+        auto begin = profile ? symbol<void(*)(ID3D12Device*)>(dll,"PortProfileBegin") : nullptr;
+        auto resolve = profile ? symbol<void(*)(ID3D12GraphicsCommandList*)>(dll,"PortProfileResolve") : nullptr;
+        auto report = profile ? symbol<void(*)(UINT64,int,int)>(dll,"PortProfilePrint") : nullptr;
+        const bool tensors = flag("GFX12_TENSORS");
+        auto startAudit = tensors ? symbol<void(*)()>(dll,"PortAuditBegin") : nullptr;
+        auto endAudit = tensors ? symbol<void(*)()>(dll,"PortAuditEnd") : nullptr;
+#endif
         for(unsigned f=0;f<frames;++f){
             if(f==2) Sleep(settingU("TEST_SETTLE_MS",1800));
             const unsigned base=(f%frames)*stride;
@@ -167,6 +189,11 @@ int wmain(int argc,wchar_t** argv) {
             auto view=makeView(f,walk,taps);
             if(zeroJ)view.timing.z=view.timing.w=0;
             view.pad=64*unsigned(flag("LAB_PIXEL_MV"))+unsigned(forwardZ)+4*unsigned(mvJ)+8*(f%8);
+#ifdef GFX1201_REPLAY
+            if(scene=="dense") view.pad|=128;
+            if(scene=="cross") view.pad|=256;
+            if(passes) traffic.begin(gpu,f,0);
+#endif
             auto draw=gpu.open(0); stamp(draw,base);
             for(unsigned j=0;j<extra;++j){
                 auto auxiliary=view; auxiliary.cam.w+=(float(j%7)-3.f)*.065f;
@@ -177,6 +204,9 @@ int wmain(int argc,wchar_t** argv) {
 
             auto& in=street.input[f%2];
             params.Set("DLSSG.Reset",unsigned(f==0)); params.Set("DLSSG.Backbuffer",in.color.Get());
+#ifdef GFX1201_REPLAY
+            if(flag("GFX12_RESET") && f==68) params.Set("DLSSG.Reset",1u);
+#endif
             if(hud)params.Set("DLSSG.HUDLess",in.clean.Get());params.Set("DLSSG.Depth",padded?street.zbuffer.Get():in.depth.Get());
             unsigned dx=flag("LAB_DRS") && f%4>=2?RW-16:RW,dy=flag("LAB_DRS") && f%4>=2?RH-9:RH;
             params.Set("DLSSG.DepthSubrectWidth",dx); params.Set("DLSSG.DepthSubrectHeight",dy);
@@ -188,15 +218,32 @@ int wmain(int argc,wchar_t** argv) {
             params.Set("DLSSG.CameraFwdX",sinf(view.cam.w)); params.Set("DLSSG.CameraFwdZ",cosf(view.cam.w));
             params.Set("DLSSG.CameraPosX",view.cam.x); params.Set("DLSSG.CameraPosY",view.cam.y); params.Set("DLSSG.CameraPosZ",view.cam.z);
             for(unsigned k=0;k<phases;++k){
+#ifdef GFX1201_REPLAY
+                if(passes) traffic.begin(gpu,f,k+1);
+#endif
                 auto cmd=gpu.open(k+1); unsigned idx=base+2+k*2; stamp(cmd,idx);
                 params.Set("DLSSG.MultiFrameIndex",k+1); params.Set("DLSSG.OutputReal",shared?generated[slot][k].Get():((!noReal && k==0)?real[slot].Get():nullptr));
                 params.Set("DLSSG.OutputInterpolated",generated[slot][k].Get());
+#ifdef GFX1201_REPLAY
+                if(profile && f>=warmup) begin(gpu.device.Get());
+                if(tensors && f>=warmup) startAudit();
+#endif
                 LARGE_INTEGER a,b;QueryPerformanceCounter(&a);
                 ngx(evaluate(cmd,handle,&params,nullptr));
                 QueryPerformanceCounter(&b);stamp(cmd,idx+1);
                 fprintf(harnessLog,"cpu,%u,%u,%lld,%lld\n",f,k+1,a.QuadPart,b.QuadPart);
+#ifdef GFX1201_REPLAY
+                if(profile && f>=warmup) resolve(cmd);
+#endif
                 gpu.submit(k+1);
+#ifdef GFX1201_REPLAY
+                if(profile && f>=warmup) { gpu.drain(); report(rate,f,k+1); }
+                if(tensors && f>=warmup) { if(!profile) gpu.drain(); endAudit(); }
+#endif
             }
+#ifdef GFX1201_REPLAY
+            if(passes) traffic.join(gpu,f);
+#endif
             auto finish=gpu.open(6); stamp(finish,base+stride-1);
             finish->ResolveQueryData(stamps.Get(),D3D12_QUERY_TYPE_TIMESTAMP,base,stride,times.Get(),UINT64(base)*8);
             gpu.submit(6);

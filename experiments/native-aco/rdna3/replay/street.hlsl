@@ -41,6 +41,13 @@ Vertex meshVS(uint id:SV_VertexID) {
         prev+=v.weights[i]*applyMatrix(bones[sphereMesh+joint],float4(v.pos,1));
         n+=v.weights[i]*applyMatrix(m,float4(v.normal,0));
     }
+#ifdef GFX1201_REPLAY
+    if(unused & 256) {
+        float direction=(v.material & 1)?1:-1;
+        cur.x+=direction*1.5*sin(2*timing.x);
+        prev.x+=direction*1.5*sin(2*timing.y);
+    }
+#endif
     r.current=project(cur,cam);r.previous=project(prev,prevCam);
     r.pos=r.current;r.pos.xy+=2*timing.zw/resolution*float2(1,-1)*r.pos.w;
     r.normal=n;r.uv=v.uv;r.ao=v.ao;r.material=v.material;return r;
@@ -49,6 +56,9 @@ struct GBuffer { float4 color:SV_Target0; float depth:SV_Target1; float2 motion:
 GBuffer meshPS(Vertex v) {
     uint image=v.material&15;
     float4 tex=atlas.Sample(wrapSampler,float3(v.uv,image));
+#ifdef GFX1201_REPLAY
+    if(unused & 128) tex.rgb*=.65+.35*cos(200*v.uv.x)*cos(200*v.uv.y);
+#endif
     if(image==0) clip(tex.a-.48);
     float ao=(v.material&16)?atlas.Sample(wrapSampler,float3(v.ao,1)).r:1;
     float3 n=normalize(v.normal);
