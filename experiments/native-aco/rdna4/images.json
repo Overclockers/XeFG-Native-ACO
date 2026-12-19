@@ -123,5 +123,74 @@
     "entry": "390a52ecc2505e29694b5170961646e7da2acbdd33b8b6c8699f204dbf22ab7c",
     "pal": "9bcb455ddceda7a6dbb1cfb3379bf37db5a4cb1a5e49ad68056323a4a17862f5",
     "source": "9b7f2d5a426bda572e926709ba288b7363f0d4ffdf8cf919059732109015dbfb"
+  },
+  "783-sparse": {
+    "id": 783,
+    "variant": "783-sparse",
+    "sha256": "889510fc642f9dda5012b9bb52cf6d7457b1601a9c533774816778af1065fe8f",
+    "expected": "889510fc642f9dda5012b9bb52cf6d7457b1601a9c533774816778af1065fe8f",
+    "config": {
+      "offset": 776,
+      "bytes": 13672,
+      "sgpr": 108,
+      "vgpr": 120,
+      "lds": 0,
+      "float_mode": 192,
+      "wgp": 1,
+      "ordered": 0
+    },
+    "spv": "70dc8da312c729e46d1ebed9e61fbd1a898888fe7074a204c22eab60ee89cc32",
+    "body": "becce097db367dae12b8120921ca4465a895d618469c19fae807157ed8070113",
+    "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320",
+    "exporter": "4a701314ab9d2987ce1861d72601b3d495d6ebfcaceed3db89eb05e5d988bb0a",
+    "entry": "390a52ecc2505e29694b5170961646e7da2acbdd33b8b6c8699f204dbf22ab7c",
+    "pal": "9bcb455ddceda7a6dbb1cfb3379bf37db5a4cb1a5e49ad68056323a4a17862f5",
+    "source": "9b7f2d5a426bda572e926709ba288b7363f0d4ffdf8cf919059732109015dbfb"
+  },
+  "758-omit1": {
+    "id": 758,
+    "variant": "758-omit1",
+    "sha256": "42cd2e13619487933c287e1e227af040e11b4621f98da9d2fd10ff8f6068a60c",
+    "expected": "42cd2e13619487933c287e1e227af040e11b4621f98da9d2fd10ff8f6068a60c",
+    "config": {
+      "offset": 776,
+      "bytes": 14648,
+      "sgpr": 108,
+      "vgpr": 96,
+      "lds": 5888,
+      "float_mode": 192,
+      "wgp": 0,
+      "ordered": 0
+    },
+    "spv": "e60694991fa5214406a068aa2594dcc44378dfd70f1fd562ccd8c83db70b9c9f",
+    "body": "c147444c45e445fccc0b067f642a8ac65bec0b0a3a60df2f406d1a8a05540e07",
+    "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320",
+    "exporter": "4a701314ab9d2987ce1861d72601b3d495d6ebfcaceed3db89eb05e5d988bb0a",
+    "entry": "390a52ecc2505e29694b5170961646e7da2acbdd33b8b6c8699f204dbf22ab7c",
+    "pal": "4601b1db98bfc4f3463873d2c43e9a192b05e24d0f7c31df6517b1d9b4598b91",
+    "source": "c8cfa3b616778311651fe80671adc25f3d22dea8e732b264f70d35bb83983006"
+  },
+  "736-omit1": {
+    "id": 736,
+    "variant": "736-omit1",
+    "sha256": "0ff1a34663dfbc28609737b6fd5872f82b05501e2fceffa2e691e0c6a09d338b",
+    "expected": "0ff1a34663dfbc28609737b6fd5872f82b05501e2fceffa2e691e0c6a09d338b",
+    "config": {
+      "offset": 776,
+      "bytes": 2080,
+      "sgpr": 108,
+      "vgpr": 72,
+      "lds": 0,
+      "float_mode": 192,
+      "wgp": 1,
+      "ordered": 0
+    },
+    "spv": "43b7499e3812056e4d5f8f387e07c12d2d78adcae077fb1e1f172f6b39b190c9",
+    "body": "6a60309cb05714e197bb1b2e59fd3a3bb75f72306e46c6a8d68f02e3fd6ae699",
+    "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320",
+    "exporter": "4a701314ab9d2987ce1861d72601b3d495d6ebfcaceed3db89eb05e5d988bb0a",
+    "entry": "390a52ecc2505e29694b5170961646e7da2acbdd33b8b6c8699f204dbf22ab7c",
+    "pal": "ba0a38f1df204d61e9800a273504952eaf0e6fadb1840537caf6a80a97f238dc",
+    "source": "78bf5edd531cab128b55a7a6719524ddbe26e0c887bb74d41948ba7f0d6f2848"
   }
 }

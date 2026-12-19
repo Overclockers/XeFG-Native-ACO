@@ -23,6 +23,7 @@ d3d61798d90a08734096193640ab791bf23f323d80ded1887a9a778de2cd9d14  experiments/na
 ade8f97af082f859a7b57d4ed28324d4d360d2b4c14b29bd2d1eec4864c0912c  experiments/native-aco/elf/column-window-9.elf
 10c7eb92bfac675f7ecbfa78322af4b33ee9b6569404bf4c917355b12a74c001  experiments/native-aco/elf/compose-8bit.elf
 290bcc7a341c11de00feea95fc4df231d30dc5ac48daef14632bb43fe2e1c270  experiments/native-aco/elf/compose-full-camera.elf
+0ff1a34663dfbc28609737b6fd5872f82b05501e2fceffa2e691e0c6a09d338b  experiments/native-aco/elf/compose-pair.elf
 8472377b3ee5bfc471ffdc635ebfa9a2c2f6dbe91c6678d72809637255fc3818  experiments/native-aco/elf/decode5-conv.elf
 99d2984775c79044e1d4a193671d6881417d257029f00235243419703adfffd4  experiments/native-aco/elf/decode5-up.elf
 2119f576b80f653b89d0efea8060aef49bf22b862ecade404e78d7d0ced9d1f9  experiments/native-aco/elf/decoder-cells-5.elf
@@ -46,6 +47,7 @@ c55b9c1c6b60cc0240f54217f2bf78f5d46972c87421192bec6ce9d07094c5bf  experiments/na
 160ad43a896890b126674172194a2c953f9558fb78bc6467b9557215fbad31aa  experiments/native-aco/elf/feature-forward.elf
 916fa2e3a1cfd835aed81a5882c30417db542bbbea2d9928df764d46242b0a50  experiments/native-aco/elf/feature-hudless-sdk-rounding.elf
 22861f62e313e552896544319292ed76292bec2276751e3ab3900d7fe5ccc965  experiments/native-aco/elf/feature-jitter-sdk-rounding.elf
+889510fc642f9dda5012b9bb52cf6d7457b1601a9c533774816778af1065fe8f  experiments/native-aco/elf/feature-pair.elf
 db5de358accb8387fb22e24f4ce57d45f1b603192258a530697e5b04368beca5  experiments/native-aco/elf/feature-wide-4k.elf
 567b9823710689d1ac5acb6e23254453a89354add068e56fb82c9ff4f86ec4e7  experiments/native-aco/elf/feature-wide-fullframe.elf
 0e44aafd13bf3fb53cbf1d9003bfd829c822664da7caa9eca79ecb98e173e2d5  experiments/native-aco/elf/flow-cells.elf
@@ -119,6 +121,7 @@ c1401bbb8e56d47b2d93ac5b9cd8e4c20fbe6b0d5f9fa8b022bac87a3afd17e6  experiments/na
 41a3e35155b308102dd4b6c953040c7b675461bbf4a57326782cef98eeb6c0c2  experiments/native-aco/elf/tail-padded.elf
 7531c50dd248158a0ae73b2ab513165d17f9ef8167f216dda37b3f228de5b534  experiments/native-aco/elf/tail-pair-16.elf
 ef490b5149399e4ac12c5813ea225b5838cf79fed2897791b63b13fe77619608  experiments/native-aco/elf/tail-pair-8.elf
+42cd2e13619487933c287e1e227af040e11b4621f98da9d2fd10ff8f6068a60c  experiments/native-aco/elf/tail-pair.elf
 ac4707e87116ddac5f97ddc4997d948172a7feadcbb6c79240d2ac9a900ecc57  experiments/native-aco/elf/tail-reuse-rows.elf
 814e9bab52fd34846178186a8a4021a8f40a954785fd04ef455a9b18ac56d9a1  experiments/native-aco/elf/tail-separable.elf
 e20ca6a9118a901de66f7ec172e2190dbe93fbcb64f27dabb11512952817233e  experiments/native-aco/elf/tail-shift.elf

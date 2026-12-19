@@ -62,6 +62,10 @@ def physical(path):
     return sorted(result,key=lambda r:-r['us_per_batch'])
 
 
+def label(folder):
+    return 'matrix45/'+folder.name if folder.parent.name=='matrix45' else folder.name
+
+
 def verify(folder,cfg):
     reference=None
     for arm in 'UAB':
@@ -73,7 +77,7 @@ def verify(folder,cfg):
             check_route(data,(folder/f'check-{arm}.log').read_text(errors='replace'),cfg['n'])
             require(frame==reference,folder)
     canonical=json.dumps(sorted(reference.items()),separators=(',',':')).encode()
-    return dict(run=folder.name,records=len(reference),sha256=hashlib.sha256(canonical).hexdigest(),
+    return dict(run=label(folder),records=len(reference),sha256=hashlib.sha256(canonical).hexdigest(),
                 host=cfg['host'],**cfg['plugins'])
 
 
@@ -95,13 +99,13 @@ def collect(dest,folders,trace=OUT/'probe/long/profile.txt'):
             values=metrics(data,cfg['n'],cfg['samples'])
             require(all(values[k]==r[k] for k in values),path)
             measured.append(r)
-            runs.append(dict(run=folder.name,load=r['load'],index=r['index'],arm=r['arm'],
+            runs.append(dict(run=label(folder),load=r['load'],index=r['index'],arm=r['arm'],
                   **{k+'_'+q:round(v,7) for k,d in values.items() for q,v in d.items()},sha256=r['raw']))
         report=compare(measured)
         require(set(report)==set(cfg['loads']),folder)
         for load,stats in report.items():
             pairs=[r for r in measured if r['load']==load and r['index']>=4]
-            item=dict(run=folder.name,output=cfg['dimensions'][0],x=cfg['n'],scene=cfg['scene'],
+            item=dict(run=label(folder),output=cfg['dimensions'][0],x=cfg['n'],scene=cfg['scene'],
                       load=load,batches=cfg['samples'])
             for name,d in stats.items():
                 field,q=name.split('_')

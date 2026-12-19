@@ -47,11 +47,26 @@ def guard(source):
     target.write_text(text,encoding='utf-8')
 
 
-def decode_split(src):
+def decode_split(src,dual=False):
     """Paired E11a fallback. Never load the missing D texel on a C=D hit."""
     old='%391 = OpImageFetch %195 %390 %384 Lod %152'
     if src.count(old)!=1:
         raise ValueError('unexpected 736 projected D load')
+    if dual:
+        key='%401 = OpImageFetch %195 %400 %384 Lod %152'
+        if src.count(key)!=1:
+            raise ValueError('unexpected 736 projected B load')
+        src=src.replace(key,'''%alphaAB = OpCompositeExtract %167 %396 3
+%matchB = OpFOrdEqual %155 %alphaAB %168
+OpSelectionMerge %completeAB None
+OpBranchConditional %matchB %copyA %readB
+%copyA = OpLabel
+OpBranch %completeAB
+%readB = OpLabel
+%texelB = OpImageFetch %195 %400 %384 Lod %152
+OpBranch %completeAB
+%completeAB = OpLabel
+%401 = OpPhi %195 %396 %copyA %texelB %readB''')
     return src.replace(old,'''%alphaCert = OpCompositeExtract %167 %386 3
 %matchD = OpFOrdEqual %155 %alphaCert %168
 OpSelectionMerge %complete None
@@ -128,6 +143,28 @@ def prefetch(src):
 
 
 def transform(src, mode):
+    if mode=='dual':
+        # E46. Independent B=A and D=C certificates. The older E11b
+        # requires both equalities before it is allowed to omit either.
+        src=transform(src,'sparse')
+        for i in range(4):
+            a,b,pos=2280+8*i,2282+8*i,2279+8*i
+            pattern=rf'OpImageWrite %56 %{pos} %{a} NonPrivateTexel\s+OpImageWrite %55 %{pos} %{b} NonPrivateTexel'
+            tag=f'%ab{i}_'
+            src,n=re.subn(pattern,f'''{tag}test = OpFOrdEqual %rgbEqual %{a} %{b}
+{tag}eq = OpAll %100 {tag}test
+{tag}mark = OpSelect %18 {tag}eq %208 %666
+{tag}color = OpCompositeInsert %36 {tag}mark %{a} 3
+OpImageWrite %56 %{pos} {tag}color NonPrivateTexel
+OpSelectionMerge {tag}join None
+OpBranchConditional {tag}eq {tag}join {tag}write
+{tag}write = OpLabel
+OpImageWrite %55 %{pos} %{b} NonPrivateTexel
+OpBranch {tag}join
+{tag}join = OpLabel''',src)
+            if n!=1:
+                raise ValueError('unexpected A/B projection pair')
+        return src
     if mode in ('offsets','sparse'):
         # E45c/d leave flow-grid arithmetic dynamic, including the FDivs.
         limited={i:GEOMETRY[i] for i in (0,1,4,5,28,29,34,35,48)}

@@ -394,6 +394,7 @@ namespace
 		bool nativeImages = false;
 		bool recordedFeature = false, recordedCompose = false, fused = false;
 		ID3D12DescriptorHeap* activeHeap = nullptr;
+		bool pairProjection = false;
 		UINT markedWidth = 0;
 		UINT plainTailWidth = 0; // Full output width confirmed by the generic feature pass.
 		PendingTail tail;
@@ -530,6 +531,8 @@ namespace
 		ComPtr<ID3D12PipelineState> fullCameraCompose;
 		ComPtr<ID3D12PipelineState> wideFeature, fullFrameFeature;
 		NativeAco::Pipeline tailCompose, tailCompose1440;
+		NativeAco::Pipeline pairFeature, pairTail, pairCompose;
+		bool triedPair = false;
 		NativeAco::Pipeline flow;
 		NativeAco::Pipeline flowCells, scatterClear, lumaSeed, lumaReuse;
 		ComPtr<ID3D12PipelineState> imagePasses[ID_FEATURE_CAMERA_NEIGHBORHOOD_1440 - ID_FEATURE_PACK + 1];
@@ -3186,7 +3189,9 @@ namespace
 #else
 		constexpr UINT keepTail = 0;
 #endif
-		auto& pipe = qhd ? CurrentPort().tailCompose1440 : CurrentPort().tailCompose;
+		auto& pipe = r.pairProjection ? CurrentPort().pairTail :
+			qhd ? CurrentPort().tailCompose1440 : CurrentPort().tailCompose;
+		if (r.pairProjection && (!pipe.pso || qhd)) return false;
 		if (!pipe.pso)
 		{
 			ComPtr<ID3D12Device> device;
@@ -3208,7 +3213,8 @@ namespace
 		setConstants(r.list, 8, 6, t.addresses.data(), 0);
 		const UINT layout[] = {t.words[2], keepTail};
 		setConstants(r.list, 8, 2, layout, 6);
-		r.diagTailReason = qhd ? "fused-759-plain" : r.plainTailWidth ? "fused-758-plain" : "fused-758";
+		r.diagTailReason = r.pairProjection ? "fused-785-pair" :
+			qhd ? "fused-759-plain" : r.plainTailWidth ? "fused-758-plain" : "fused-758";
 		// Both specializations cover 16x8 half-resolution texels per group.
 		dispatch(r.list, t.words[0] / 16, t.words[1] / 8, 1);
 #ifdef XEFG_LAYER_PROBE
@@ -3261,7 +3267,32 @@ namespace
         const auto* featureConstants = wide ? Constants(r, 6) : nullptr;
         const bool fullFrame = featureConstants && featureConstants->size() == 51 && (*featureConstants)[8] == 3840 &&
             (*featureConstants)[9] == 2160 && (*featureConstants)[28] == 1920 && (*featureConstants)[29] == 1080;
-        auto& pipeline = fullFrame ? port.fullFrameFeature : wide ? port.wideFeature : full && !plain ? port.fullCameraCompose : port.sdkImages[id - ID_ACO_LUMA];
+		// 784 specializes only zero offsets, half-resolution extent and SDR.
+		// In this SDK the plain feature pass always feeds the plain 736 compose.
+		// C.a == 1 means D is exactly C. Import both decoders before omitting
+		// any writes, since a later barrier can still force the split path.
+		if (fullFrame && fusionScope && fusionScope->pairProjection && r.plainTailWidth == 3840 &&
+			r.shader->sdkElf == ID_ACO_FEATURE && (*featureConstants)[48] == 0 &&
+			!(*featureConstants)[0] && !(*featureConstants)[1] && !(*featureConstants)[4] && !(*featureConstants)[5] &&
+			!(*featureConstants)[34] && !(*featureConstants)[35] &&
+			(*featureConstants)[12] == 2560 && (*featureConstants)[13] == 1440 &&
+			(*featureConstants)[16] == 2560 && (*featureConstants)[17] == 1440)
+		{
+			if (!std::exchange(port.triedPair, true))
+			{
+				ComPtr<ID3D12Device> device;
+				if (SUCCEEDED(r.list->GetDevice(IID_PPV_ARGS(&device))) && Prepare(device.Get()))
+				{
+					port.pairCompose = NativeAco::Import(device.Get(), 0, ID_ACO_COMPOSE_PAIR, 8, 8);
+					port.pairTail = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_PAIR, 128, 1);
+					port.pairFeature = NativeAco::Import(device.Get(), 0, ID_ACO_FEATURE_PAIR, 16, 8);
+				}
+			}
+			r.pairProjection = port.pairCompose.pso && port.pairTail.pso && port.pairTail.root && port.pairFeature.pso;
+		}
+		auto& pipeline = r.pairProjection && fullFrame ? port.pairFeature.pso :
+			r.pairProjection && id == ID_ACO_COMPOSE ? port.pairCompose.pso :
+			fullFrame ? port.fullFrameFeature : wide ? port.wideFeature : full && !plain ? port.fullCameraCompose : port.sdkImages[id - ID_ACO_LUMA];
 		const bool tallFeature = id == ID_ACO_FEATURE_8BIT || id == ID_ACO_FEATURE_FORWARD_SDK_ROUNDING ||
 			id == ID_ACO_FEATURE_JITTER_SDK_ROUNDING || id == ID_ACO_FEATURE_HUDLESS_SDK_ROUNDING;
 		if (!pipeline)
@@ -3322,6 +3353,7 @@ namespace
         const bool feature = r.shader->layer == Layer::FeaturePack || sdkMotionFeature;
 		if (feature)
 		{
+			r.pairProjection = false;
 			r.markedWidth = 0;
 			r.plainTailWidth = 0;
 			r.camera[0] = r.camera[1] = {};

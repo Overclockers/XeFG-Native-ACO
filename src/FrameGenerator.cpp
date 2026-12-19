@@ -1196,6 +1196,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		settings.uiMode == XEFGD_UI_MODE_AUTO && mark == NetworkPort::ColorMark::WithCamera && !debugLines;
 	DirectOutput::Scope direct(useOutputHooks || fuseTail, useOutputHooks && canRedirect ? output : nullptr);
 	direct.fuseTail = fuseTail;
+	direct.pairProjection = fuseTail && uhd && !navi31 && frameCount == 3 && timedShare && time == 0.0f &&
+		inverted && tenBit && rw == 2560 && rh == 1440 && prevSize.x == rw && prevSize.y == rh;
 		direct.outputIndex = frameIndex - 1;
 	if (frameIndex == 1 && mark == NetworkPort::ColorMark::WithCamera && useOutputHooks && !navi31)
 	{

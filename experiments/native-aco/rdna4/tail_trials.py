@@ -52,7 +52,7 @@ def generate(original,folder,mode):
         src=src.replace('neighborhood[span*extent]',f'neighborhood[{pitch}*extent]')
         src=src.replace('int n=span*offset.y',f'int n={pitch}*offset.y')
         src=src.replace('neighborhood,span*(row+r+t/3)',f'neighborhood,{pitch}*(row+r+t/3)')
-    elif mode in ('omit1','omit2'):
+    elif mode in ('omit1','omit2','dual'):
         left=src.index('    if(c.a>0.5')
         right=src.index('    if(all(equal(c.rgb,d))',left)
         b='texelFetch(projectedB,p,0).rgb'
@@ -64,6 +64,11 @@ def generate(original,folder,mode):
     vec3 old=texelFetch(camera0,p,0).rgb;
     vec3 next=texelFetch(camera1,p,0).rgb;
 '''+src[right:]
+        if mode=='dual':
+            src=src.replace('vec3 a=texelFetch(projectedA,p,0).rgb;',
+                            'vec4 pa=texelFetch(projectedA,p,0); vec3 a=pa.rgb;')
+            src=src.replace('vec3 b=texelFetch(projectedB,p,0).rgb;',
+                            'vec3 b=pa.a==1. ? a : texelFetch(projectedB,p,0).rgb;')
     elif mode=='plain':
         # Only valid with the four zero-alpha stores from 783.
         left=src.index('    if(c.a>0.5')

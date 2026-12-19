@@ -18,6 +18,7 @@ import build as b
 NAMES = {734: 'sdk-7456', 736: 'sdk-7475', 745: 'feature-jitter-sdk-rounding',
          758: 'tail-compose', 759: 'tail-compose-1440', 783: 'feature-wide-fullframe'}
 E01 = '7fd353521c5d9a5a6d95817694bd241f62c48044d4e4421328806cbacbab76d5'
+PAIRED = {'783-sparse':'feature-pair','758-omit1':'tail-pair','736-omit1':'compose-pair'}
 
 
 def uid(tag, data):
@@ -88,7 +89,7 @@ def build(fixtures, out, labels):
     (out/'export.c').write_text(code)
     b.exporter(out/'export.c', out/'export', True)
     for label in labels:
-        if not re.fullmatch(r'734(?:-fast|-center)?|736(?:-omit1)?|745|'
+        if not re.fullmatch(r'(?:736|758|783)-dual|734(?:-fast|-center)?|736(?:-omit1)?|745|'
                             r'758(?:-plain|-mix16|-EAGER_COLOR|-LOCAL_MIX|-omit[12]|-octets|-equal|-rows|-block|-pitch(19|20|24))?|'
                             r'759(?:-1080|-ultra)?|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch|-neighbors|-omit[12]|-block|-geometry|-compact|-offsets|-sparse)?',label):
             raise ValueError(label)
@@ -133,7 +134,7 @@ def build(fixtures, out, labels):
             from projection import transform, decode_split
             mode=label.split('-')[1]
             asm=(folder/'base.s').read_text()
-            (folder/'changed.s').write_text(decode_split(asm) if rid==736 else
+            (folder/'changed.s').write_text(decode_split(asm,mode=='dual') if rid==736 else
                                             reorder(asm,list(map(int,mode))) if mode.isdigit()
                                             else transform(asm,mode))
             subprocess.run(['spirv-as','--preserve-numeric-ids','--target-env','vulkan1.3',
@@ -166,6 +167,10 @@ def build(fixtures, out, labels):
                 raise ValueError(f'Unexpected reference ELF for {rid}')
         elif label == '783-0123':
             expected = E01
+        elif label in PAIRED:
+            expected = b.sha((HERE.parent/'elf'/(PAIRED[label]+'.elf')).read_bytes())
+            if expected!=pins[label]['sha256']:
+                raise ValueError(f'Unexpected paired ELF for {label}')
         info = dict(id=rid, variant=label, sha256=digest, expected=expected, config=config,
                     spv=b.sha(spv.read_bytes()), body=b.sha((folder/'body.bin').read_bytes()),
                     driver=b.sha((driver/'libvulkan_radeon.so').read_bytes()),
@@ -182,7 +187,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fixtures', type=Path, required=True)
     parser.add_argument('--out', type=Path, default=b.ROOT/'obj/gfx12/images')
-    parser.add_argument('variants', nargs='*', default=['734','745','758','759','783','783-0123'])
+    parser.add_argument('variants', nargs='*', default=['734','736','745','758','759','783','783-0123',*PAIRED])
     args = parser.parse_args()
     if not __debug__:
         raise RuntimeError('Compiler checks require Python assertions')

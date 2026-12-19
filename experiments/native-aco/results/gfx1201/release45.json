@@ -1,0 +1,135 @@
+{
+  "host": "10c0bf8e21fc7c62965fcf753794212609f75949f19e2b61a55a3e016fb81c5b",
+  "plugins": {
+    "A": "7d2e9bc570539f0270ae4b2fd6edc7fe217410a89426e6b359c90d993d2ab69c",
+    "B": "2c9dceb4c974e79a52b5a73a794ce2e1ffdf26e20c44239dab7a120e2eacb024",
+    "U": "fb1456f84f08294e83a4d96011d0a39940f8943a3f77c5a4fbc1509d4c88271c"
+  },
+  "inputs": {
+    "master.dll": "fb1456f84f08294e83a4d96011d0a39940f8943a3f77c5a4fbc1509d4c88271c",
+    "libxell.dll": "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7",
+    "libxess_fg.dll": "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27",
+    "tokyo.mesh": "3d8c87acdab8574108592e595a173838cb84ec3a47a82b8eb83fac509790fa28",
+    "OptiScaler.ini": "eed966f6d88af977b3ae810c53cd68938cb5e3c5d75fd0ea935896c6178a28e7"
+  },
+  "dimensions": [
+    3840,
+    2160,
+    2560,
+    1440
+  ],
+  "n": 4,
+  "fmt": 24,
+  "flags": [],
+  "samples": 480,
+  "verify": 480,
+  "loads": [
+    "idle",
+    "light",
+    "heavy",
+    "async"
+  ],
+  "scene": "walk",
+  "profile": null,
+  "reset": false,
+  "switch": false,
+  "fail_test": false,
+  "fixed_phases": false,
+  "paired": false,
+  "fusion": null,
+  "verified_pins": "5e73eb40e53080d41c2c065443508f701a9a0c64d554c0bf3e5a47231ffcef99",
+  "source_control": "c1606c16b4936dfcd170ff956dc2248f6690a8a6",
+  "baseline_source": "2e8290e048cbb691be1ff251614fe93f1c1642a5",
+  "release": "E45safe",
+  "archive_sha256": "4d317efe6794bd2e17e9c72d914cd067e231336e7468c4c2d0d31d004c90816f",
+  "build": {
+    "plugin": "2c9dceb4c974e79a52b5a73a794ce2e1ffdf26e20c44239dab7a120e2eacb024",
+    "probe": false,
+    "variants": {
+      "785": {
+        "id": 758,
+        "variant": "758-omit1",
+        "sha256": "42cd2e13619487933c287e1e227af040e11b4621f98da9d2fd10ff8f6068a60c",
+        "expected": null,
+        "config": {
+          "offset": 776,
+          "bytes": 14648,
+          "sgpr": 108,
+          "vgpr": 96,
+          "lds": 5888,
+          "float_mode": 192,
+          "wgp": 0,
+          "ordered": 0
+        },
+        "spv": "e60694991fa5214406a068aa2594dcc44378dfd70f1fd562ccd8c83db70b9c9f",
+        "body": "c147444c45e445fccc0b067f642a8ac65bec0b0a3a60df2f406d1a8a05540e07",
+        "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320",
+        "exporter": "4a701314ab9d2987ce1861d72601b3d495d6ebfcaceed3db89eb05e5d988bb0a",
+        "entry": "390a52ecc2505e29694b5170961646e7da2acbdd33b8b6c8699f204dbf22ab7c",
+        "pal": "4601b1db98bfc4f3463873d2c43e9a192b05e24d0f7c31df6517b1d9b4598b91",
+        "source": "c8cfa3b616778311651fe80671adc25f3d22dea8e732b264f70d35bb83983006"
+      },
+      "786": {
+        "id": 736,
+        "variant": "736-omit1",
+        "sha256": "0ff1a34663dfbc28609737b6fd5872f82b05501e2fceffa2e691e0c6a09d338b",
+        "expected": null,
+        "config": {
+          "offset": 776,
+          "bytes": 2080,
+          "sgpr": 108,
+          "vgpr": 72,
+          "lds": 0,
+          "float_mode": 192,
+          "wgp": 1,
+          "ordered": 0
+        },
+        "spv": "43b7499e3812056e4d5f8f387e07c12d2d78adcae077fb1e1f172f6b39b190c9",
+        "body": "6a60309cb05714e197bb1b2e59fd3a3bb75f72306e46c6a8d68f02e3fd6ae699",
+        "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320",
+        "exporter": "4a701314ab9d2987ce1861d72601b3d495d6ebfcaceed3db89eb05e5d988bb0a",
+        "entry": "390a52ecc2505e29694b5170961646e7da2acbdd33b8b6c8699f204dbf22ab7c",
+        "pal": "ba0a38f1df204d61e9800a273504952eaf0e6fadb1840537caf6a80a97f238dc",
+        "source": "78bf5edd531cab128b55a7a6719524ddbe26e0c887bb74d41948ba7f0d6f2848"
+      },
+      "784": {
+        "id": 783,
+        "variant": "783-sparse",
+        "sha256": "889510fc642f9dda5012b9bb52cf6d7457b1601a9c533774816778af1065fe8f",
+        "expected": null,
+        "config": {
+          "offset": 776,
+          "bytes": 13672,
+          "sgpr": 108,
+          "vgpr": 120,
+          "lds": 0,
+          "float_mode": 192,
+          "wgp": 1,
+          "ordered": 0
+        },
+        "spv": "70dc8da312c729e46d1ebed9e61fbd1a898888fe7074a204c22eab60ee89cc32",
+        "body": "becce097db367dae12b8120921ca4465a895d618469c19fae807157ed8070113",
+        "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320",
+        "exporter": "4a701314ab9d2987ce1861d72601b3d495d6ebfcaceed3db89eb05e5d988bb0a",
+        "entry": "390a52ecc2505e29694b5170961646e7da2acbdd33b8b6c8699f204dbf22ab7c",
+        "pal": "9bcb455ddceda7a6dbb1cfb3379bf37db5a4cb1a5e49ad68056323a4a17862f5",
+        "source": "9b7f2d5a426bda572e926709ba288b7363f0d4ffdf8cf919059732109015dbfb"
+      }
+    },
+    "fault": null,
+    "graph": null,
+    "paired": true,
+    "revision": "dcb7705c9883a0ee7cadf8c0d339f4e741a90140"
+  },
+  "telemetry": {
+    "temperature": null,
+    "power": null,
+    "clocks": null,
+    "cache": null,
+    "bandwidth": null,
+    "resident_memory": null,
+    "LDS_conflicts": null,
+    "WMMA_utilization": null,
+    "measured_occupancy": null
+  }
+}

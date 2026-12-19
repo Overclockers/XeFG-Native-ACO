@@ -202,3 +202,7 @@ ID_ACO_COMPOSE_8BIT RCDATA "../experiments/native-aco/elf/compose-8bit.elf"
 ID_ACO_TAIL_COMPOSE_ROOT RCDATA "../experiments/native-aco/elf/tail-compose-root.dxil"
 ID_ACO_TAIL_COMPOSE RCDATA "../experiments/native-aco/elf/tail-compose.elf"
 ID_ACO_TAIL_COMPOSE_1440 RCDATA "../experiments/native-aco/elf/tail-compose-1440.elf"
+
+ID_ACO_FEATURE_PAIR RCDATA "../experiments/native-aco/elf/feature-pair.elf"
+ID_ACO_TAIL_PAIR RCDATA "../experiments/native-aco/elf/tail-pair.elf"
+ID_ACO_COMPOSE_PAIR RCDATA "../experiments/native-aco/elf/compose-pair.elf"

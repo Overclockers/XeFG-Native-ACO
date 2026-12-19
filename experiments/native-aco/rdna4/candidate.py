@@ -12,6 +12,9 @@ ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT/'obj/gfx12'
 DLL = 'dlssg_to_xefg_intel_is_better.dll'
 BASELINE = '2e8290e048cbb691be1ff251614fe93f1c1642a5'
+# Frozen E25 control plus probe-only projection readback. The original
+# slot-replacement studies must not accidentally exercise a newer product route.
+CONTROL = 'c1606c16b4936dfcd170ff956dc2248f6690a8a6'
 ELF = {540:'flow-cells', 644:'column-unet-10', 645:'column-window-0', 734:'sdk-7456', 745:'feature-jitter-sdk-rounding',
        671:'decoder-padded-9', 736:'sdk-7475', 758:'tail-compose', 759:'tail-compose-1440', 783:'feature-wide-fullframe'}
 
@@ -20,7 +23,7 @@ def digest(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
 
-def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, baseline=False, paired=False, specialized=False):
+def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, baseline=False, paired=False, specialized=False, control=False):
     if not name.isalnum():
         raise ValueError(name)
     paired=paired or specialized
@@ -37,6 +40,9 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
         variants=list(resources)
     if ('644-octets' in variants)!=('758-octets' in variants):
         raise ValueError('The layer 10 octet layout requires both the producer and the fused tail')
+    dual={'783-dual','758-dual','736-dual'}
+    if dual.intersection(variants) and set(variants)!=dual:
+        raise ValueError('Dual projection certificates require both consumers')
     for mode in ('omit1','omit2'):
         producer=('783-'+mode in variants) or (mode=='omit1' and bool({'783-compact','783-sparse'} & set(variants)))
         if producer!=('758-'+mode in variants):
@@ -46,11 +52,12 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
     source.mkdir(parents=True, exist_ok=False)
     aco = Path('experiments/native-aco')
     projects=('dlssg-to-xefg.sln','dlssg-to-xefg.vcxproj')
-    if baseline:
-        if variants or fault or graph:
+    revision=BASELINE if baseline else CONTROL if control or variants or graph or fault else None
+    if revision:
+        if baseline and (variants or fault or graph or control):
             raise ValueError('The frozen source cannot be combined with candidate edits')
         archive=build_dir/'baseline.zip'
-        subprocess.run(['git','archive','--format=zip','-o',archive,BASELINE,'--',
+        subprocess.run(['git','archive','--format=zip','-o',archive,revision,'--',
                         *projects,'src',aco.as_posix()],cwd=ROOT,check=True)
         with zipfile.ZipFile(archive) as z:
             z.extractall(source)
@@ -141,7 +148,9 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
         if variant in ('759-1080','759-ultra'):
             import tail_extent
             tail_extent.overlay(source,variant)
-        if not paired and variant in ('783-geometry','783-compact','783-offsets','783-sparse'):
+            if probe:
+                shutil.copyfile(ROOT/aco/'LayerProbe.h',source/aco/'LayerProbe.h')
+        if not paired and variant in ('783-geometry','783-compact','783-offsets','783-sparse','783-dual'):
             import projection
             projection.guard(source)
         if paired:
@@ -162,7 +171,7 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
         subprocess.run(cmd, cwd=source, env=dict(os.environ,CL=' '.join(flags)), stdout=log,
                        stderr=subprocess.STDOUT, check=True)
     info = dict(plugin=digest(build_dir/'bin'/DLL), probe=probe, variants=replaced, fault=fault, graph=graph, paired=paired,
-                revision=BASELINE if baseline else subprocess.check_output(
+                revision=revision or subprocess.check_output(
                     ['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip())
     (build_dir/'build.json').write_text(json.dumps(info, indent=2))
     print(name, info['plugin'])
@@ -176,6 +185,7 @@ if __name__ == '__main__':
     p.add_argument('--msbuild',default='MSBuild.exe')
     p.add_argument('--probe',action='store_true')
     p.add_argument('--baseline',action='store_true')
+    p.add_argument('--control',action='store_true',help='E25 control before paired projections')
     p.add_argument('--paired',action='store_true')
     p.add_argument('--specialized',action='store_true',help='Build E45d with an explicit guarded 4K route')
     p.add_argument('--fault',choices=['missing','copy','split','missing784','missing785','missing786','decline785'])
