@@ -201,3 +201,4 @@ ID_ACO_COMPOSE_8BIT RCDATA "../experiments/native-aco/elf/compose-8bit.elf"
 
 ID_ACO_TAIL_COMPOSE_ROOT RCDATA "../experiments/native-aco/elf/tail-compose-root.dxil"
 ID_ACO_TAIL_COMPOSE RCDATA "../experiments/native-aco/elf/tail-compose.elf"
+ID_ACO_TAIL_COMPOSE_1440 RCDATA "../experiments/native-aco/elf/tail-compose-1440.elf"

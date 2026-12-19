@@ -14,6 +14,44 @@ namespace LayerProbe
 	thread_local ComPtr<ID3D12Resource> readback;
 	thread_local std::vector<Span> spans;
 	thread_local bool active = false;
+	// Compare the exact four packed words per texel before the SDK transitions
+	// the tail to SRV. The host fences each phase before PortProfilePrint.
+	thread_local ComPtr<ID3D12Resource> tail;
+	thread_local UINT tailBytes = 0;
+	inline bool AuditTail()
+	{
+		return active && GetEnvironmentVariableW(L"XEFG_AUDIT_TAIL", nullptr, 0);
+	}
+	template<class Barrier>
+	void CaptureTail(ID3D12GraphicsCommandList* list, ID3D12Resource* src, Barrier issue)
+	{
+		if (!AuditTail()) return;
+		if (!src || tailBytes) throw std::runtime_error("missing or repeated tail");
+		ComPtr<ID3D12Device> device;
+		TensorAudit::Check(src->GetDevice(IID_PPV_ARGS(&device)));
+		const auto desc = src->GetDesc();
+		if (desc.Width != 1280 || desc.Height != 720) throw std::runtime_error("unexpected tail extent");
+		D3D12_TEXTURE_COPY_LOCATION dst{nullptr, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+		device->GetCopyableFootprints(&desc, 0, 1, 0, &dst.PlacedFootprint, nullptr, nullptr, nullptr);
+		if (dst.PlacedFootprint.Footprint.RowPitch != 1280 * 16) throw std::runtime_error("unexpected tail pitch");
+		tailBytes = 1280 * 720 * 16;
+		if (!tail)
+		{
+			D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_READBACK};
+			D3D12_RESOURCE_DESC buffer{D3D12_RESOURCE_DIMENSION_BUFFER, 0, tailBytes, 1, 1, 1,
+				DXGI_FORMAT_UNKNOWN, {1,0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+			TensorAudit::Check(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &buffer,
+				D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&tail)));
+		}
+		dst.pResource = tail.Get();
+		D3D12_RESOURCE_BARRIER t{D3D12_RESOURCE_BARRIER_TYPE_TRANSITION};
+		t.Transition = {src, 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE};
+		issue(list, 1, &t);
+		D3D12_TEXTURE_COPY_LOCATION from{src, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+		list->CopyTextureRegion(&dst, 0, 0, 0, &from, nullptr);
+		std::swap(t.Transition.StateBefore, t.Transition.StateAfter);
+		issue(list, 1, &t);
+	}
 
 	inline void Begin(ID3D12GraphicsCommandList* list, const char* stage, unsigned layer)
 	{
@@ -68,6 +106,18 @@ extern "C" __declspec(dllexport) void PortProfilePrint(UINT64 hz, int batch, int
 				s.grid[0], s.grid[1], s.grid[2], (times[2*i+1] - times[2*i]) * 1e6 / hz);
 		}
 	readback->Unmap(0, nullptr);
+	if (tailBytes)
+	{
+		uint8_t* src;
+		uint8_t hash[32]{};
+		TensorAudit::Check(tail->Map(0, nullptr, reinterpret_cast<void**>(&src)));
+		TensorAudit::Check(BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, src, tailBytes, hash, 32));
+		std::printf("tail,%d,%d,%u,", batch, phase, tailBytes);
+		for (auto byte : hash) std::printf("%02x", byte);
+		std::puts("");
+		tail->Unmap(0, nullptr);
+		tailBytes = 0;
+	}
 	std::fflush(stdout);
 }
 #define PROBE_BEGIN(list, stage, i) do { if (!LayerProbe::Physical()) LayerProbe::Begin(list, stage, i); } while (false)

@@ -1,0 +1,46 @@
+{
+  "commit": "2e8290e048cbb691be1ff251614fe93f1c1642a5",
+  "resource_manifest_sha256": "7d5d6832688608350fa852d77827036c24f2fa96dc76f0b40936b6a81b82d140",
+  "gpu": "AMD Radeon RX 9070 XT",
+  "pci": "1002:7550",
+  "driver": "32.0.32031.5009",
+  "sdk": "10.0.26100.0",
+  "msvc": "14.51.36231",
+  "artifacts": {
+    "A": "7d2e9bc570539f0270ae4b2fd6edc7fe217410a89426e6b359c90d993d2ab69c",
+    "B": "dfa4d938a37cb9b9feb93828e1d678e4011a06518cd034f5b4f09d5b453ef8ef",
+    "U": "fb1456f84f08294e83a4d96011d0a39940f8943a3f77c5a4fbc1509d4c88271c"
+  },
+  "inputs": {
+    "master.dll": "fb1456f84f08294e83a4d96011d0a39940f8943a3f77c5a4fbc1509d4c88271c",
+    "libxell.dll": "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7",
+    "libxess_fg.dll": "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27",
+    "tokyo.mesh": "3d8c87acdab8574108592e595a173838cb84ec3a47a82b8eb83fac509790fa28",
+    "OptiScaler.ini": "eed966f6d88af977b3ae810c53cd68938cb5e3c5d75fd0ea935896c6178a28e7"
+  },
+  "host": "500a212aee89870bb20deef8c71ae645ff0950415f351fa28047b86ea49bb2f4",
+  "tools": {
+    "AmdExtD3D.h": "a24f92ace5375edbe84bb164feafe8f8169b153b0671372f1ad9f5ac18c7bbe5",
+    "AmdExtD3DDeviceApi.h": "b2116011b6a4bc8d4a89db3a84b99f96b827651545595bccee1c135cc9a20878",
+    "AmdExtD3DCommandListMarkerApi.h": "00153a350fd952b38724c0b349a9457da48e839154c366685cc46a7dffb16792",
+    "fxc.exe": "3c1d8f3aa0d1c970732f14d61d3a4b5dfa8ca4b7c81d567643f39f6cef412010",
+    "rc.exe": "9e2ee68da28b3318f50a9f1008d64567a9b402bda384a007a9b71a3f16bd011b",
+    "cl.exe": "b0a1818ebae6da7f18230a84e76ce839212584ac4c2ab55b97a0d5268085da57",
+    "link.exe": "a8c42e25c91ca2453e1110540ac08f0fc12d7539454a11b9af8baeecb469837d",
+    "MSBuild.exe": "fc55d2743dbbb20708b2ca6084fc5b036a2ce72291ff989eae94ad8220ae2f74"
+  },
+  "mesa": "26.3.1",
+  "read_config": "932c9f88286e34be4661c9f2937a2062f631c9e2995d1176c353ca27c9be1d9d",
+  "drm_shim": "d378d985936fb1abb76ef2a9914c88d5eff723aa50c1863be9326dfb3ea2c056",
+  "telemetry": {
+    "temperature": null,
+    "power": null,
+    "clocks": null,
+    "cache": null,
+    "bandwidth": null,
+    "resident_memory": null,
+    "LDS_conflicts": null,
+    "WMMA_utilization": null,
+    "measured_occupancy": null
+  }
+}

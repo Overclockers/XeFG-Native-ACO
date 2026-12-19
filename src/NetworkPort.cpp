@@ -2265,8 +2265,9 @@ namespace
 					const bool compatibleTail =
 						(W == 1920 && H == 1080 && (r.markedWidth == 3840 || r.plainTailWidth == 3840)) ||
 						(W == 1280 && H == 720 && r.plainTailWidth == 2560);
+					const bool qhdTail = !NativeAco::ReducedSet() && W == 1280 && H == 720 && tail.resource == 681;
 					if (scope && scope->fuseTail && r.activeHeap && compatibleTail && !audit &&
-						tail.resource == 680 && columns == 32 && rows == 16)
+						(tail.resource == 680 || qhdTail) && columns == 32 && rows == 16)
 					{
 						auto& pending = r.tail;
 						r.diagTailReason = "pending-compose";
@@ -2569,6 +2570,9 @@ namespace
 		setTable(r.list, 4, t.output);
 		dispatch(r.list, (t.words[0] + 31) / 32, (t.words[1] + 15) / 16, 1);
 		UavBarrier(r.list);
+#ifdef XEFG_LAYER_PROBE
+		LayerProbe::CaptureTail(r.list, t.transition.Transition.pResource, barrier);
+#endif
 		if (t.transition.Transition.pResource)
 			barrier(r.list, 1, &t.transition);
 		t = {};
@@ -3172,6 +3176,13 @@ namespace
 		if (!scales.ptr) return false;
 
 		const bool qhd = t.words[0] == 1280;
+#ifdef XEFG_LAYER_PROBE
+		// Exercise the real fallback and preserve its tail as an independent reference.
+		if (qhd && GetEnvironmentVariableW(L"XEFG_REFERENCE_TAIL", nullptr, 0)) return false;
+		const UINT keepTail = LayerProbe::AuditTail();
+#else
+		constexpr UINT keepTail = 0;
+#endif
 		auto& pipe = qhd ? CurrentPort().tailCompose1440 : CurrentPort().tailCompose;
 		if (!pipe.pso)
 		{
@@ -3192,11 +3203,14 @@ namespace
 		setTable(r.list, 6, {r.args[6].value});
 		setTable(r.list, 7, {r.args[7].value});
 		setConstants(r.list, 8, 6, t.addresses.data(), 0);
-		const UINT layout[] = {t.words[2], 0}; // Input pitch and disabled intermediate store.
+		const UINT layout[] = {t.words[2], keepTail};
 		setConstants(r.list, 8, 2, layout, 6);
 		r.diagTailReason = qhd ? "fused-759-plain" : r.plainTailWidth ? "fused-758-plain" : "fused-758";
 		// Both specializations cover 16x8 half-resolution texels per group.
 		dispatch(r.list, t.words[0] / 16, t.words[1] / 8, 1);
+#ifdef XEFG_LAYER_PROBE
+		LayerProbe::CaptureTail(r.list, t.transition.Transition.pResource, barrier);
+#endif
 		r.fused = true;
 		barrier(r.list, 1, &t.transition);
 		t = {};
@@ -3235,7 +3249,7 @@ namespace
 		const bool full = (id == ID_ACO_COMPOSE_CAMERA || plain) && words && words->size() == 18 &&
 			x == fullWidth / 8 && y == fullHeight / 8 && z == 1 &&
 			(*words)[12] == fullWidth && (*words)[13] == fullHeight && (*words)[14] <= 1 && (*words)[15] == 0 &&
-			(!NativeAco::ReducedSet() || ((*words)[10] == fullWidth / 2 && (*words)[11] == fullHeight / 2 &&
+			((!NativeAco::ReducedSet() && fullWidth != 2560) || ((*words)[10] == fullWidth / 2 && (*words)[11] == fullHeight / 2 &&
 				(*words)[17] == fullWidth / 2 && fusionScope && (*words)[16] == fusionScope->outputIndex)) &&
 			std::all_of(words->begin(), words->begin() + 10, [](UINT offset) { return offset == 0; });
 		if (!full && r.tail.pso) FinishTail(r, "different-compose");
@@ -3401,6 +3415,17 @@ namespace
 			const bool fullOutput = alignedBase && x == 240 && y == 68 && c[38] == 3840 && c[39] == 2160 &&
 				c[10] == 965249161u && c[11] == 972208598u && c[36] == 960 && c[37] == 540 &&
 				c[28] == 1920 && c[29] == 1080 && c.size() >= 47 && c[46] >= 960;
+			// Generic 735 uses unmarked projections. Check the producer geometry
+			// independently of the frame gate and the subsequent compose arguments.
+			if (r.nativeImages && r.shader->sdkElf == ID_ACO_FEATURE &&
+				r.colorMark == NetworkPort::ColorMark::WithCamera && c.size() == 51 &&
+				alignedBase && x == 160 && y == 45 && c[8] == 2560 && c[9] == 1440 &&
+				!c[0] && !c[1] && !c[4] && !c[5] &&
+				c[12] == 1706 && c[13] == 960 && c[16] == 1706 && c[17] == 960 &&
+				c[28] == 1280 && c[29] == 720 && c[30] >= 1280 && c[31] >= 720 &&
+				c[36] == 640 && c[37] == 360 && c[38] == 2560 && c[39] == 1440 &&
+				c[46] >= 640 && c[48] == 0)
+				r.plainTailWidth = 2560;
 			const bool fullGeometry = fullOutput && c[12] == 2560 && c[13] == 1440 && c[16] == 2560 && c[17] == 1440;
 			const bool tiled = fullGeometry && zeroJitter;
 			// PQ conversion belongs to the generic feature kernel. Its projected colors
@@ -3558,7 +3583,11 @@ namespace
 						}
 				}
 				if (scatter)
+				{
+					// Classified by the SDK scatter PSO registry, not the layer registry.
+					--r->diagUnknown;
 					return NativeImagePass(*r, scatter, x, y, z);
+				}
 				r->failed = true;
 				Log::Error("Unidentified compute dispatch on the native image path");
 				return;

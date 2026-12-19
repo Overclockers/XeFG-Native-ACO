@@ -107,6 +107,7 @@ bfc35c8dabbb31fbf7e5f23f144357e5bf944d1a8b76286ed83940d2185c1145  experiments/na
 62b32df05ac38ee6ddde09cff22a18a3c124333e4b295f78cda3f6a18536813b  experiments/native-aco/elf/stripe-unet-8.elf
 391ae25da7b129c1ac1d2146c9dcc08af155da1781fd3c0c372dc742519d300e  experiments/native-aco/elf/tail-cells.elf
 b5d18d1ea80d2574548c88c821d12147aa1fb68324b0944e19795e84c3ffaabf  experiments/native-aco/elf/tail-column.elf
+a0129dd0a48dda6a5473e494dcc3206b4cf357a7f32ef2891b69cec3c3c56f16  experiments/native-aco/elf/tail-compose-1440.elf
 ebfcb142f594f10bb12c3cf4f5ffef871078798cf99f0f98c4bb3039ca134557  experiments/native-aco/elf/tail-compose-root.dxil
 6c912f8d08ac51d62e3654d1146d0cd45e70d79cd075a0ec70508d9fc956de03  experiments/native-aco/elf/tail-compose.elf
 18d02f03ebbce91313632b8794ef7df25d2e5dd9a15c8926b4e0627f731bd940  experiments/native-aco/elf/tail-direct.elf

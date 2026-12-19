@@ -1,0 +1,1182 @@
+{
+  "tail480": {
+    "physical_phases": 1440,
+    "intermediate_tensors": 0,
+    "baseline": {
+      "730": {
+        "dispatches": 480,
+        "median_us": 44.0,
+        "total_us_per_pair": 46.274166666666666
+      },
+      "541": {
+        "dispatches": 480,
+        "median_us": 5.96,
+        "total_us_per_pair": 6.3933333333333335
+      },
+      "505": {
+        "dispatches": 480,
+        "median_us": 13.12,
+        "total_us_per_pair": 13.835166666666668
+      },
+      "679": {
+        "dispatches": 2880,
+        "median_us": 15.28,
+        "total_us_per_pair": 93.34866666666667
+      },
+      "542": {
+        "dispatches": 480,
+        "median_us": 2.88,
+        "total_us_per_pair": 3.1245833333333333
+      },
+      "731": {
+        "dispatches": 480,
+        "median_us": 1.24,
+        "total_us_per_pair": 1.2930833333333331
+      },
+      "732": {
+        "dispatches": 480,
+        "median_us": 8.96,
+        "total_us_per_pair": 9.408583333333333
+      },
+      "733": {
+        "dispatches": 480,
+        "median_us": 9.44,
+        "total_us_per_pair": 9.526583333333333
+      },
+      "543": {
+        "dispatches": 480,
+        "median_us": 20.56,
+        "total_us_per_pair": 21.596083333333336
+      },
+      "592": {
+        "dispatches": 480,
+        "median_us": 13.48,
+        "total_us_per_pair": 13.893333333333334
+      },
+      "654": {
+        "dispatches": 2400,
+        "median_us": 16.72,
+        "total_us_per_pair": 85.11200000000001
+      },
+      "618": {
+        "dispatches": 480,
+        "median_us": 21.4,
+        "total_us_per_pair": 22.257749999999998
+      },
+      "540": {
+        "dispatches": 1440,
+        "median_us": 9.64,
+        "total_us_per_pair": 27.171666666666667
+      },
+      "734": {
+        "dispatches": 1440,
+        "median_us": 56.4,
+        "total_us_per_pair": 172.69083333333336
+      },
+      "746": {
+        "dispatches": 1440,
+        "median_us": 291.12,
+        "total_us_per_pair": 893.9029166666667
+      },
+      "672": {
+        "dispatches": 1440,
+        "median_us": 46.96,
+        "total_us_per_pair": 144.06066666666666
+      },
+      "676": {
+        "dispatches": 1440,
+        "median_us": 23.04,
+        "total_us_per_pair": 70.18374999999999
+      },
+      "677": {
+        "dispatches": 1440,
+        "median_us": 19.56,
+        "total_us_per_pair": 58.29316666666667
+      },
+      "678": {
+        "dispatches": 1440,
+        "median_us": 20.2,
+        "total_us_per_pair": 61.45308333333333
+      },
+      "641": {
+        "dispatches": 1440,
+        "median_us": 8.8,
+        "total_us_per_pair": 26.4615
+      },
+      "669": {
+        "dispatches": 1440,
+        "median_us": 14.04,
+        "total_us_per_pair": 43.02191666666667
+      },
+      "642": {
+        "dispatches": 1440,
+        "median_us": 6.76,
+        "total_us_per_pair": 22.204749999999997
+      },
+      "670": {
+        "dispatches": 1440,
+        "median_us": 17.24,
+        "total_us_per_pair": 52.83658333333334
+      },
+      "643": {
+        "dispatches": 1440,
+        "median_us": 8.36,
+        "total_us_per_pair": 24.028666666666666
+      },
+      "671": {
+        "dispatches": 1440,
+        "median_us": 24.0,
+        "total_us_per_pair": 73.53150000000001
+      },
+      "644": {
+        "dispatches": 1440,
+        "median_us": 15.8,
+        "total_us_per_pair": 47.47508333333334
+      },
+      "681": {
+        "dispatches": 1440,
+        "median_us": 79.08,
+        "total_us_per_pair": 244.56708333333333
+      },
+      "736": {
+        "dispatches": 1440,
+        "median_us": 234.76,
+        "total_us_per_pair": 692.3850833333333
+      }
+    },
+    "candidate": {
+      "730": {
+        "dispatches": 480,
+        "median_us": 46.96,
+        "total_us_per_pair": 48.21516666666666
+      },
+      "541": {
+        "dispatches": 480,
+        "median_us": 6.2,
+        "total_us_per_pair": 6.339083333333334
+      },
+      "505": {
+        "dispatches": 480,
+        "median_us": 13.84,
+        "total_us_per_pair": 14.20825
+      },
+      "679": {
+        "dispatches": 2880,
+        "median_us": 15.96,
+        "total_us_per_pair": 95.99525
+      },
+      "542": {
+        "dispatches": 480,
+        "median_us": 3.04,
+        "total_us_per_pair": 3.2137499999999997
+      },
+      "731": {
+        "dispatches": 480,
+        "median_us": 1.4,
+        "total_us_per_pair": 1.4255
+      },
+      "732": {
+        "dispatches": 480,
+        "median_us": 9.52,
+        "total_us_per_pair": 9.741083333333334
+      },
+      "733": {
+        "dispatches": 480,
+        "median_us": 9.64,
+        "total_us_per_pair": 9.70225
+      },
+      "543": {
+        "dispatches": 480,
+        "median_us": 21.84,
+        "total_us_per_pair": 22.34075
+      },
+      "592": {
+        "dispatches": 480,
+        "median_us": 14.08,
+        "total_us_per_pair": 14.265583333333332
+      },
+      "654": {
+        "dispatches": 2400,
+        "median_us": 17.52,
+        "total_us_per_pair": 87.56083333333332
+      },
+      "618": {
+        "dispatches": 480,
+        "median_us": 22.52,
+        "total_us_per_pair": 22.913083333333336
+      },
+      "540": {
+        "dispatches": 1440,
+        "median_us": 9.92,
+        "total_us_per_pair": 28.25
+      },
+      "734": {
+        "dispatches": 1440,
+        "median_us": 59.48,
+        "total_us_per_pair": 180.13625
+      },
+      "746": {
+        "dispatches": 1440,
+        "median_us": 308.68,
+        "total_us_per_pair": 935.4732499999999
+      },
+      "672": {
+        "dispatches": 1440,
+        "median_us": 49.6,
+        "total_us_per_pair": 150.13549999999998
+      },
+      "676": {
+        "dispatches": 1440,
+        "median_us": 24.28,
+        "total_us_per_pair": 73.18858333333333
+      },
+      "677": {
+        "dispatches": 1440,
+        "median_us": 20.52,
+        "total_us_per_pair": 60.722166666666666
+      },
+      "678": {
+        "dispatches": 1440,
+        "median_us": 21.28,
+        "total_us_per_pair": 63.996583333333334
+      },
+      "641": {
+        "dispatches": 1440,
+        "median_us": 9.04,
+        "total_us_per_pair": 27.18825
+      },
+      "669": {
+        "dispatches": 1440,
+        "median_us": 15.04,
+        "total_us_per_pair": 45.407000000000004
+      },
+      "642": {
+        "dispatches": 1440,
+        "median_us": 7.2,
+        "total_us_per_pair": 23.2685
+      },
+      "670": {
+        "dispatches": 1440,
+        "median_us": 18.28,
+        "total_us_per_pair": 55.21683333333333
+      },
+      "643": {
+        "dispatches": 1440,
+        "median_us": 8.64,
+        "total_us_per_pair": 24.769333333333336
+      },
+      "671": {
+        "dispatches": 1440,
+        "median_us": 25.44,
+        "total_us_per_pair": 76.857
+      },
+      "644": {
+        "dispatches": 1440,
+        "median_us": 16.72,
+        "total_us_per_pair": 49.794333333333334
+      },
+      "759": {
+        "dispatches": 1440,
+        "median_us": 177.76,
+        "total_us_per_pair": 537.964
+      }
+    },
+    "packed_tails": 1440,
+    "plugins": {
+      "A": "b0875f29d07243e6247f24cade2dccacf342477f9776b8920cd7ada3aa8489fa",
+      "B": "b0875f29d07243e6247f24cade2dccacf342477f9776b8920cd7ada3aa8489fa",
+      "U": "fb1456f84f08294e83a4d96011d0a39940f8943a3f77c5a4fbc1509d4c88271c"
+    },
+    "trace_sha256": {
+      "A": "b40339e856549e886c6c678192dc36100739d39f06f7cdcea7bf8882f23696cc",
+      "B": "604f8736199a07b72b4ea17f1307f16a7fd16f3418572bf21df3e3eb2e837e5a"
+    },
+    "packed_tail_hashes_sha256": "562d3f7e8af5df55a7355dc9ff62b305ca87794fe71b4409d31c99fc7321ae41"
+  },
+  "physical25": {
+    "physical_phases": 24,
+    "intermediate_tensors": 0,
+    "baseline": {
+      "730": {
+        "dispatches": 8,
+        "median_us": 28.3,
+        "total_us_per_pair": 34.795
+      },
+      "541": {
+        "dispatches": 8,
+        "median_us": 4.1,
+        "total_us_per_pair": 4.78
+      },
+      "505": {
+        "dispatches": 8,
+        "median_us": 8.780000000000001,
+        "total_us_per_pair": 10.625
+      },
+      "679": {
+        "dispatches": 48,
+        "median_us": 9.64,
+        "total_us_per_pair": 70.825
+      },
+      "542": {
+        "dispatches": 8,
+        "median_us": 2.18,
+        "total_us_per_pair": 2.615
+      },
+      "731": {
+        "dispatches": 8,
+        "median_us": 0.68,
+        "total_us_per_pair": 0.91
+      },
+      "732": {
+        "dispatches": 8,
+        "median_us": 5.66,
+        "total_us_per_pair": 7.029999999999999
+      },
+      "733": {
+        "dispatches": 8,
+        "median_us": 8.7,
+        "total_us_per_pair": 8.975
+      },
+      "543": {
+        "dispatches": 8,
+        "median_us": 12.4,
+        "total_us_per_pair": 15.84
+      },
+      "592": {
+        "dispatches": 8,
+        "median_us": 9.8,
+        "total_us_per_pair": 11.3
+      },
+      "654": {
+        "dispatches": 40,
+        "median_us": 12.34,
+        "total_us_per_pair": 67.07
+      },
+      "618": {
+        "dispatches": 8,
+        "median_us": 13.86,
+        "total_us_per_pair": 17.775
+      },
+      "540": {
+        "dispatches": 24,
+        "median_us": 8.9,
+        "total_us_per_pair": 26.185
+      },
+      "734": {
+        "dispatches": 24,
+        "median_us": 37.540000000000006,
+        "total_us_per_pair": 123.645
+      },
+      "746": {
+        "dispatches": 24,
+        "median_us": 175.74,
+        "total_us_per_pair": 594.3
+      },
+      "672": {
+        "dispatches": 24,
+        "median_us": 28.32,
+        "total_us_per_pair": 95.76
+      },
+      "676": {
+        "dispatches": 24,
+        "median_us": 14.88,
+        "total_us_per_pair": 49.315
+      },
+      "677": {
+        "dispatches": 24,
+        "median_us": 12.7,
+        "total_us_per_pair": 40.245
+      },
+      "678": {
+        "dispatches": 24,
+        "median_us": 12.920000000000002,
+        "total_us_per_pair": 41.845
+      },
+      "641": {
+        "dispatches": 24,
+        "median_us": 6.779999999999999,
+        "total_us_per_pair": 20.985
+      },
+      "669": {
+        "dispatches": 24,
+        "median_us": 9.52,
+        "total_us_per_pair": 30.815
+      },
+      "642": {
+        "dispatches": 24,
+        "median_us": 5.1,
+        "total_us_per_pair": 16.47
+      },
+      "670": {
+        "dispatches": 24,
+        "median_us": 10.54,
+        "total_us_per_pair": 35.63
+      },
+      "643": {
+        "dispatches": 24,
+        "median_us": 5.18,
+        "total_us_per_pair": 17.13
+      },
+      "671": {
+        "dispatches": 24,
+        "median_us": 15.02,
+        "total_us_per_pair": 50.425
+      },
+      "644": {
+        "dispatches": 24,
+        "median_us": 11.26,
+        "total_us_per_pair": 35.78
+      },
+      "681": {
+        "dispatches": 24,
+        "median_us": 47.24,
+        "total_us_per_pair": 161.28
+      },
+      "736": {
+        "dispatches": 24,
+        "median_us": 103.28,
+        "total_us_per_pair": 318.725
+      }
+    },
+    "candidate": {
+      "730": {
+        "dispatches": 8,
+        "median_us": 28.5,
+        "total_us_per_pair": 36.76
+      },
+      "541": {
+        "dispatches": 8,
+        "median_us": 4.2,
+        "total_us_per_pair": 5.0
+      },
+      "505": {
+        "dispatches": 8,
+        "median_us": 8.620000000000001,
+        "total_us_per_pair": 11.13
+      },
+      "679": {
+        "dispatches": 48,
+        "median_us": 9.68,
+        "total_us_per_pair": 74.51
+      },
+      "542": {
+        "dispatches": 8,
+        "median_us": 2.24,
+        "total_us_per_pair": 2.75
+      },
+      "731": {
+        "dispatches": 8,
+        "median_us": 0.76,
+        "total_us_per_pair": 0.95
+      },
+      "732": {
+        "dispatches": 8,
+        "median_us": 5.68,
+        "total_us_per_pair": 7.17
+      },
+      "733": {
+        "dispatches": 8,
+        "median_us": 8.74,
+        "total_us_per_pair": 9.08
+      },
+      "543": {
+        "dispatches": 8,
+        "median_us": 12.5,
+        "total_us_per_pair": 13.485
+      },
+      "592": {
+        "dispatches": 8,
+        "median_us": 9.2,
+        "total_us_per_pair": 9.71
+      },
+      "654": {
+        "dispatches": 40,
+        "median_us": 10.76,
+        "total_us_per_pair": 57.425
+      },
+      "618": {
+        "dispatches": 8,
+        "median_us": 12.620000000000001,
+        "total_us_per_pair": 13.51
+      },
+      "540": {
+        "dispatches": 24,
+        "median_us": 9.04,
+        "total_us_per_pair": 26.34
+      },
+      "734": {
+        "dispatches": 24,
+        "median_us": 37.46,
+        "total_us_per_pair": 118.415
+      },
+      "746": {
+        "dispatches": 24,
+        "median_us": 174.7,
+        "total_us_per_pair": 557.82
+      },
+      "672": {
+        "dispatches": 24,
+        "median_us": 27.96,
+        "total_us_per_pair": 90.11
+      },
+      "676": {
+        "dispatches": 24,
+        "median_us": 14.780000000000001,
+        "total_us_per_pair": 46.55
+      },
+      "677": {
+        "dispatches": 24,
+        "median_us": 12.48,
+        "total_us_per_pair": 38.105000000000004
+      },
+      "678": {
+        "dispatches": 24,
+        "median_us": 12.8,
+        "total_us_per_pair": 39.57
+      },
+      "641": {
+        "dispatches": 24,
+        "median_us": 6.72,
+        "total_us_per_pair": 20.215
+      },
+      "669": {
+        "dispatches": 24,
+        "median_us": 9.379999999999999,
+        "total_us_per_pair": 29.18
+      },
+      "642": {
+        "dispatches": 24,
+        "median_us": 4.699999999999999,
+        "total_us_per_pair": 15.52
+      },
+      "670": {
+        "dispatches": 24,
+        "median_us": 10.48,
+        "total_us_per_pair": 33.545
+      },
+      "643": {
+        "dispatches": 24,
+        "median_us": 5.18,
+        "total_us_per_pair": 17.725
+      },
+      "671": {
+        "dispatches": 24,
+        "median_us": 15.059999999999999,
+        "total_us_per_pair": 49.05
+      },
+      "644": {
+        "dispatches": 24,
+        "median_us": 11.16,
+        "total_us_per_pair": 34.44
+      },
+      "759": {
+        "dispatches": 24,
+        "median_us": 116.66,
+        "total_us_per_pair": 371.75
+      }
+    },
+    "plugins": {
+      "A": "0f576a73863babd7fc07e98a633a9623a3f4dbf88b310493c1fe97d233dda681",
+      "B": "5123cf30d842bb0413611b8019312e98fb3340c6b5e234f7392957327e1ae255",
+      "U": "fb1456f84f08294e83a4d96011d0a39940f8943a3f77c5a4fbc1509d4c88271c"
+    },
+    "trace_sha256": {
+      "A": "89bd898d276a2129fc8815593c62e1ee801d6adf06953b1e834a8bf4308381b2",
+      "B": "d007b5105ab3c22429a3a66461731624b5a8fd0ecedbb9db9839a6db05315a1b"
+    }
+  },
+  "probe25": {
+    "physical_phases": 24,
+    "intermediate_tensors": 488,
+    "baseline": {
+      "730": {
+        "dispatches": 8,
+        "median_us": 47.31999999999999,
+        "total_us_per_pair": 45.64
+      },
+      "541": {
+        "dispatches": 8,
+        "median_us": 6.220000000000001,
+        "total_us_per_pair": 6.03
+      },
+      "505": {
+        "dispatches": 8,
+        "median_us": 13.219999999999999,
+        "total_us_per_pair": 12.86
+      },
+      "679": {
+        "dispatches": 48,
+        "median_us": 14.940000000000001,
+        "total_us_per_pair": 87.36
+      },
+      "542": {
+        "dispatches": 8,
+        "median_us": 4.04,
+        "total_us_per_pair": 3.955
+      },
+      "731": {
+        "dispatches": 8,
+        "median_us": 1.44,
+        "total_us_per_pair": 1.3699999999999999
+      },
+      "732": {
+        "dispatches": 8,
+        "median_us": 8.92,
+        "total_us_per_pair": 8.64
+      },
+      "733": {
+        "dispatches": 8,
+        "median_us": 10.260000000000002,
+        "total_us_per_pair": 10.175
+      },
+      "543": {
+        "dispatches": 8,
+        "median_us": 21.759999999999998,
+        "total_us_per_pair": 20.97
+      },
+      "592": {
+        "dispatches": 8,
+        "median_us": 13.94,
+        "total_us_per_pair": 13.515
+      },
+      "654": {
+        "dispatches": 40,
+        "median_us": 16.72,
+        "total_us_per_pair": 80.855
+      },
+      "618": {
+        "dispatches": 8,
+        "median_us": 22.34,
+        "total_us_per_pair": 21.6
+      },
+      "540": {
+        "dispatches": 24,
+        "median_us": 11.7,
+        "total_us_per_pair": 52.465
+      },
+      "734": {
+        "dispatches": 24,
+        "median_us": 59.480000000000004,
+        "total_us_per_pair": 181.385
+      },
+      "746": {
+        "dispatches": 24,
+        "median_us": 310.0,
+        "total_us_per_pair": 940.73
+      },
+      "672": {
+        "dispatches": 24,
+        "median_us": 49.0,
+        "total_us_per_pair": 149.19
+      },
+      "676": {
+        "dispatches": 24,
+        "median_us": 87.84,
+        "total_us_per_pair": 263.095
+      },
+      "677": {
+        "dispatches": 24,
+        "median_us": 20.24,
+        "total_us_per_pair": 61.07
+      },
+      "678": {
+        "dispatches": 24,
+        "median_us": 20.56,
+        "total_us_per_pair": 62.410000000000004
+      },
+      "641": {
+        "dispatches": 24,
+        "median_us": 7.9399999999999995,
+        "total_us_per_pair": 24.525
+      },
+      "669": {
+        "dispatches": 24,
+        "median_us": 15.28,
+        "total_us_per_pair": 46.09
+      },
+      "642": {
+        "dispatches": 24,
+        "median_us": 7.72,
+        "total_us_per_pair": 24.125
+      },
+      "670": {
+        "dispatches": 24,
+        "median_us": 38.019999999999996,
+        "total_us_per_pair": 111.04
+      },
+      "643": {
+        "dispatches": 24,
+        "median_us": 7.4,
+        "total_us_per_pair": 23.05
+      },
+      "671": {
+        "dispatches": 24,
+        "median_us": 84.92,
+        "total_us_per_pair": 254.365
+      },
+      "644": {
+        "dispatches": 24,
+        "median_us": 111.94,
+        "total_us_per_pair": 337.83
+      },
+      "681": {
+        "dispatches": 24,
+        "median_us": 183.82,
+        "total_us_per_pair": 554.62
+      },
+      "736": {
+        "dispatches": 24,
+        "median_us": 230.06,
+        "total_us_per_pair": 692.5699999999999
+      }
+    },
+    "candidate": {
+      "730": {
+        "dispatches": 8,
+        "median_us": 47.019999999999996,
+        "total_us_per_pair": 43.6
+      },
+      "541": {
+        "dispatches": 8,
+        "median_us": 6.220000000000001,
+        "total_us_per_pair": 5.755
+      },
+      "505": {
+        "dispatches": 8,
+        "median_us": 13.02,
+        "total_us_per_pair": 12.174999999999999
+      },
+      "679": {
+        "dispatches": 48,
+        "median_us": 14.52,
+        "total_us_per_pair": 83.635
+      },
+      "542": {
+        "dispatches": 8,
+        "median_us": 3.84,
+        "total_us_per_pair": 3.705
+      },
+      "731": {
+        "dispatches": 8,
+        "median_us": 1.3,
+        "total_us_per_pair": 1.22
+      },
+      "732": {
+        "dispatches": 8,
+        "median_us": 8.920000000000002,
+        "total_us_per_pair": 8.21
+      },
+      "733": {
+        "dispatches": 8,
+        "median_us": 10.559999999999999,
+        "total_us_per_pair": 10.254999999999999
+      },
+      "543": {
+        "dispatches": 8,
+        "median_us": 21.560000000000002,
+        "total_us_per_pair": 19.825
+      },
+      "592": {
+        "dispatches": 8,
+        "median_us": 13.66,
+        "total_us_per_pair": 12.86
+      },
+      "654": {
+        "dispatches": 40,
+        "median_us": 16.28,
+        "total_us_per_pair": 77.38
+      },
+      "618": {
+        "dispatches": 8,
+        "median_us": 21.9,
+        "total_us_per_pair": 20.405
+      },
+      "540": {
+        "dispatches": 24,
+        "median_us": 11.440000000000001,
+        "total_us_per_pair": 50.175
+      },
+      "734": {
+        "dispatches": 24,
+        "median_us": 59.4,
+        "total_us_per_pair": 171.75
+      },
+      "746": {
+        "dispatches": 24,
+        "median_us": 308.02,
+        "total_us_per_pair": 879.575
+      },
+      "672": {
+        "dispatches": 24,
+        "median_us": 48.980000000000004,
+        "total_us_per_pair": 140.52
+      },
+      "676": {
+        "dispatches": 24,
+        "median_us": 90.18,
+        "total_us_per_pair": 270.35
+      },
+      "677": {
+        "dispatches": 24,
+        "median_us": 20.08,
+        "total_us_per_pair": 57.365
+      },
+      "678": {
+        "dispatches": 24,
+        "median_us": 20.48,
+        "total_us_per_pair": 59.01
+      },
+      "641": {
+        "dispatches": 24,
+        "median_us": 8.0,
+        "total_us_per_pair": 23.77
+      },
+      "669": {
+        "dispatches": 24,
+        "median_us": 15.16,
+        "total_us_per_pair": 43.605000000000004
+      },
+      "642": {
+        "dispatches": 24,
+        "median_us": 7.68,
+        "total_us_per_pair": 23.03
+      },
+      "670": {
+        "dispatches": 24,
+        "median_us": 36.06,
+        "total_us_per_pair": 109.46000000000001
+      },
+      "643": {
+        "dispatches": 24,
+        "median_us": 7.380000000000001,
+        "total_us_per_pair": 22.175
+      },
+      "671": {
+        "dispatches": 24,
+        "median_us": 84.25999999999999,
+        "total_us_per_pair": 251.175
+      },
+      "644": {
+        "dispatches": 24,
+        "median_us": 113.74000000000001,
+        "total_us_per_pair": 328.11
+      },
+      "681": {
+        "dispatches": 24,
+        "median_us": 184.22,
+        "total_us_per_pair": 546.82
+      },
+      "736": {
+        "dispatches": 24,
+        "median_us": 234.10000000000002,
+        "total_us_per_pair": 692.355
+      }
+    },
+    "plugins": {
+      "A": "0f576a73863babd7fc07e98a633a9623a3f4dbf88b310493c1fe97d233dda681",
+      "B": "5123cf30d842bb0413611b8019312e98fb3340c6b5e234f7392957327e1ae255",
+      "U": "fb1456f84f08294e83a4d96011d0a39940f8943a3f77c5a4fbc1509d4c88271c"
+    },
+    "trace_sha256": {
+      "A": "589b26634161564e0ba21d5fe84b4579a029a2458be4e2758cebe7365304432f",
+      "B": "e3c000f441c47c8f61faaf7a0a9b11a6813087aa07c3f5179f4732350966e7b0"
+    }
+  },
+  "forwardProbe": {
+    "physical_phases": 24,
+    "intermediate_tensors": 0,
+    "baseline": {
+      "730": {
+        "dispatches": 8,
+        "median_us": 28.119999999999997,
+        "total_us_per_pair": 33.035
+      },
+      "541": {
+        "dispatches": 8,
+        "median_us": 4.26,
+        "total_us_per_pair": 4.72
+      },
+      "505": {
+        "dispatches": 8,
+        "median_us": 8.68,
+        "total_us_per_pair": 10.09
+      },
+      "679": {
+        "dispatches": 48,
+        "median_us": 9.600000000000001,
+        "total_us_per_pair": 65.83
+      },
+      "542": {
+        "dispatches": 8,
+        "median_us": 1.96,
+        "total_us_per_pair": 2.16
+      },
+      "731": {
+        "dispatches": 8,
+        "median_us": 0.72,
+        "total_us_per_pair": 0.85
+      },
+      "732": {
+        "dispatches": 8,
+        "median_us": 5.68,
+        "total_us_per_pair": 6.43
+      },
+      "733": {
+        "dispatches": 8,
+        "median_us": 8.84,
+        "total_us_per_pair": 8.845
+      },
+      "543": {
+        "dispatches": 8,
+        "median_us": 12.48,
+        "total_us_per_pair": 14.44
+      },
+      "592": {
+        "dispatches": 8,
+        "median_us": 9.8,
+        "total_us_per_pair": 10.3
+      },
+      "654": {
+        "dispatches": 40,
+        "median_us": 11.52,
+        "total_us_per_pair": 61.375
+      },
+      "618": {
+        "dispatches": 8,
+        "median_us": 12.76,
+        "total_us_per_pair": 14.725
+      },
+      "540": {
+        "dispatches": 24,
+        "median_us": 9.08,
+        "total_us_per_pair": 25.15
+      },
+      "742": {
+        "dispatches": 24,
+        "median_us": 45.5,
+        "total_us_per_pair": 150.775
+      },
+      "744": {
+        "dispatches": 24,
+        "median_us": 174.52,
+        "total_us_per_pair": 599.015
+      },
+      "672": {
+        "dispatches": 24,
+        "median_us": 28.0,
+        "total_us_per_pair": 96.345
+      },
+      "676": {
+        "dispatches": 24,
+        "median_us": 14.66,
+        "total_us_per_pair": 49.275
+      },
+      "677": {
+        "dispatches": 24,
+        "median_us": 12.58,
+        "total_us_per_pair": 44.755
+      },
+      "678": {
+        "dispatches": 24,
+        "median_us": 12.92,
+        "total_us_per_pair": 42.714999999999996
+      },
+      "641": {
+        "dispatches": 24,
+        "median_us": 6.72,
+        "total_us_per_pair": 20.86
+      },
+      "669": {
+        "dispatches": 24,
+        "median_us": 9.26,
+        "total_us_per_pair": 31.03
+      },
+      "642": {
+        "dispatches": 24,
+        "median_us": 5.02,
+        "total_us_per_pair": 16.145
+      },
+      "670": {
+        "dispatches": 24,
+        "median_us": 10.66,
+        "total_us_per_pair": 36.445
+      },
+      "643": {
+        "dispatches": 24,
+        "median_us": 5.220000000000001,
+        "total_us_per_pair": 17.17
+      },
+      "671": {
+        "dispatches": 24,
+        "median_us": 14.940000000000001,
+        "total_us_per_pair": 50.775
+      },
+      "644": {
+        "dispatches": 24,
+        "median_us": 11.1,
+        "total_us_per_pair": 35.525
+      },
+      "681": {
+        "dispatches": 24,
+        "median_us": 47.42,
+        "total_us_per_pair": 163.23499999999999
+      },
+      "736": {
+        "dispatches": 24,
+        "median_us": 104.86,
+        "total_us_per_pair": 320.52
+      }
+    },
+    "candidate": {
+      "730": {
+        "dispatches": 8,
+        "median_us": 28.38,
+        "total_us_per_pair": 34.97
+      },
+      "541": {
+        "dispatches": 8,
+        "median_us": 4.18,
+        "total_us_per_pair": 4.8950000000000005
+      },
+      "505": {
+        "dispatches": 8,
+        "median_us": 8.86,
+        "total_us_per_pair": 10.785
+      },
+      "679": {
+        "dispatches": 48,
+        "median_us": 9.56,
+        "total_us_per_pair": 70.015
+      },
+      "542": {
+        "dispatches": 8,
+        "median_us": 2.0,
+        "total_us_per_pair": 2.35
+      },
+      "731": {
+        "dispatches": 8,
+        "median_us": 0.74,
+        "total_us_per_pair": 0.97
+      },
+      "732": {
+        "dispatches": 8,
+        "median_us": 5.64,
+        "total_us_per_pair": 7.125
+      },
+      "733": {
+        "dispatches": 8,
+        "median_us": 8.940000000000001,
+        "total_us_per_pair": 9.075
+      },
+      "543": {
+        "dispatches": 8,
+        "median_us": 12.64,
+        "total_us_per_pair": 15.98
+      },
+      "592": {
+        "dispatches": 8,
+        "median_us": 9.86,
+        "total_us_per_pair": 11.305
+      },
+      "654": {
+        "dispatches": 40,
+        "median_us": 12.44,
+        "total_us_per_pair": 67.275
+      },
+      "618": {
+        "dispatches": 8,
+        "median_us": 12.96,
+        "total_us_per_pair": 16.415
+      },
+      "540": {
+        "dispatches": 24,
+        "median_us": 8.940000000000001,
+        "total_us_per_pair": 25.63
+      },
+      "742": {
+        "dispatches": 24,
+        "median_us": 45.620000000000005,
+        "total_us_per_pair": 153.74
+      },
+      "744": {
+        "dispatches": 24,
+        "median_us": 175.44,
+        "total_us_per_pair": 624.555
+      },
+      "672": {
+        "dispatches": 24,
+        "median_us": 28.1,
+        "total_us_per_pair": 113.225
+      },
+      "676": {
+        "dispatches": 24,
+        "median_us": 14.84,
+        "total_us_per_pair": 51.42
+      },
+      "677": {
+        "dispatches": 24,
+        "median_us": 12.58,
+        "total_us_per_pair": 41.97
+      },
+      "678": {
+        "dispatches": 24,
+        "median_us": 12.879999999999999,
+        "total_us_per_pair": 44.26
+      },
+      "641": {
+        "dispatches": 24,
+        "median_us": 6.74,
+        "total_us_per_pair": 21.54
+      },
+      "669": {
+        "dispatches": 24,
+        "median_us": 9.280000000000001,
+        "total_us_per_pair": 31.925
+      },
+      "642": {
+        "dispatches": 24,
+        "median_us": 5.02,
+        "total_us_per_pair": 16.919999999999998
+      },
+      "670": {
+        "dispatches": 24,
+        "median_us": 10.7,
+        "total_us_per_pair": 37.79
+      },
+      "643": {
+        "dispatches": 24,
+        "median_us": 5.24,
+        "total_us_per_pair": 17.68
+      },
+      "671": {
+        "dispatches": 24,
+        "median_us": 15.08,
+        "total_us_per_pair": 52.895
+      },
+      "644": {
+        "dispatches": 24,
+        "median_us": 11.28,
+        "total_us_per_pair": 37.1
+      },
+      "681": {
+        "dispatches": 24,
+        "median_us": 47.52,
+        "total_us_per_pair": 171.345
+      },
+      "736": {
+        "dispatches": 24,
+        "median_us": 103.75999999999999,
+        "total_us_per_pair": 319.63
+      }
+    },
+    "plugins": {
+      "A": "b0875f29d07243e6247f24cade2dccacf342477f9776b8920cd7ada3aa8489fa",
+      "B": "b0875f29d07243e6247f24cade2dccacf342477f9776b8920cd7ada3aa8489fa",
+      "U": "fb1456f84f08294e83a4d96011d0a39940f8943a3f77c5a4fbc1509d4c88271c"
+    },
+    "trace_sha256": {
+      "A": "2ecfa13c95a79c826049bc571c37bbca3c21379b3b4b37082df91a28be2c32e2",
+      "B": "e9f3750690ffa23db7beaba642d97af6564d70a309d8a15bc655ccf06bcfb1a6"
+    }
+  }
+}
