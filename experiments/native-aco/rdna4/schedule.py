@@ -69,6 +69,11 @@ def link(name, objects=TOOLS):
         raise ValueError('unexpected compiler')
     # Strip Ninja dependency outputs. Both temporary objects live in obj/gfx12.
     flags=flags[:flags.index('-MD')]
+    # __FILE__ is embedded in assertion strings. Match the frozen compiler's
+    # logical source name even in a fresh V2 checkout. No input is read there.
+    if name.startswith('image-'):
+        canonical='/mnt/f/code/XeFG-Native-ACO/obj/rdna4-lab/obj/gfx12/images'
+        flags.append(f'-ffile-prefix-map={OUT}={canonical}')
     obj=folder/(filename+'.o')
     pal.checked(*flags,'-I'+str(SRC),'-c',source,'-o',obj,cwd=BUILD)
     target='src/amd/vulkan/libvulkan_radeon.so'

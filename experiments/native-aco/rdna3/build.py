@@ -210,7 +210,7 @@ if __name__ == '__main__':
     mode.add_argument('--rdna4-control',action='store_true')
     mode.add_argument('--tail-spirv', action='store_true',
                       help='Build and validate 758/759 SPIR-V without Mesa or external fixtures')
-    parser.add_argument('--fixtures',type=Path,default=ROOT,
+    parser.add_argument('--fixtures',type=Path,default=ROOT/'obj/gfx12/fixtures',
                         help='Read development archives and obj/ image inputs from this tree')
     args = parser.parse_args()
     if args.tail_spirv:

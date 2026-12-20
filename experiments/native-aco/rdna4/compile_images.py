@@ -95,7 +95,7 @@ def build(fixtures, out, labels):
     (out/'export.c').write_text(code)
     b.exporter(out/'export.c', out/'export', True)
     for label in labels:
-        if not re.fullmatch(r'(?:736|758|783)-(?:dual|camera)|734(?:-fast|-center)?|736(?:-omit1)?|745|'
+        if not re.fullmatch(r'(?:736|758|783)-(?:dual|camera|fixed)|(?:758|783)-capture|734(?:-fast|-center)?|736(?:-omit1)?|745|'
                             r'758(?:-plain|-mix16|-EAGER_COLOR|-LOCAL_MIX|-omit[12]|-octets|-equal|-rows|-block|-packed|-pitch(19|20|24)|-select|-weights|-joint|-loop|-control|-narrow)?|'
                             r'759(?:-1080|-ultra)?|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch|-neighbors|-omit[12]|-block|-geometry|-compact|-offsets|-sparse|-matrix2?|-dot[48]|-trim|-control|-words|-both|-linear|-ahead|-stage|-gather|-stagedgather|-hoist|-quadd|-rowd|-quadflag)?',label):
             raise ValueError(label)
@@ -129,7 +129,13 @@ def build(fixtures, out, labels):
             if '-' in label:
                 from tail_trials import generate
                 mode='omit1' if label in ('758-control','758-narrow') else label.split('-')[1]
-                shader=generate(shader,folder,mode)
+                if mode in ('capture','fixed'):
+                    from v2_shaders import capture_tail, fixed_tail
+                    shader=generate(shader,folder,'omit1')
+                    edit=capture_tail if mode=='capture' else fixed_tail
+                    shader.write_text(edit(shader.read_text()))
+                else:
+                    shader=generate(shader,folder,mode)
             spv = b.glsl(folder, shader, defs, False, True)
         elif rid == 734 and '-' in label:
             import scatter
@@ -141,9 +147,18 @@ def build(fixtures, out, labels):
             from projection import transform, decode_split
             mode=label.split('-')[1]
             asm=(folder/'base.s').read_text()
-            (folder/'changed.s').write_text(decode_split(asm,mode=='dual',mode=='camera') if rid==736 else
-                                            reorder(asm,list(map(int,mode))) if mode.isdigit()
-                                            else transform(asm,mode))
+            if mode in ('capture','fixed'):
+                from v2_shaders import capture_feature, fixed_marker, fixed_split
+                if rid==736:
+                    changed=fixed_split(decode_split(asm))
+                elif mode=='capture':
+                    changed=capture_feature(transform(asm,'stagedgather'))
+                else:
+                    changed=fixed_marker(transform(asm,'quadflag'))
+            else:
+                changed=(decode_split(asm,mode=='dual',mode=='camera') if rid==736 else
+                         reorder(asm,list(map(int,mode))) if mode.isdigit() else transform(asm,mode))
+            (folder/'changed.s').write_text(changed)
             subprocess.run(['spirv-as','--preserve-numeric-ids','--target-env','vulkan1.3',
                             folder/'changed.s','-o',spv],check=True)
         else:
@@ -160,7 +175,7 @@ def build(fixtures, out, labels):
         library=driver/'libvulkan_radeon.so'
         if label in ('783-control','783-words','783-both','783-linear','783-ahead','783-stage',
                      '783-gather','783-stagedgather','783-hoist','783-quadd','783-rowd','783-quadflag',
-                     '758-control','758-narrow'):
+                     '783-capture','783-fixed','758-control','758-narrow'):
             version='image-control' if label.endswith('-control') else 'image-narrow' if rid==758 else 'image-words'
             if label=='783-hoist':
                 if b.sha(spv.read_bytes())!=pins['783-stagedgather']['spv']:
@@ -215,7 +230,7 @@ def build(fixtures, out, labels):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--fixtures', type=Path, required=True)
+    parser.add_argument('--fixtures', type=Path, default=b.ROOT/'obj/gfx12/fixtures')
     parser.add_argument('--out', type=Path, default=b.ROOT/'obj/gfx12/images')
     # E65 also requires image_compiler.py and a known-good 783-control.
     # Keep the original fixture-only invocation usable without that toolchain.

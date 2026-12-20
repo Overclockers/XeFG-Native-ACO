@@ -22,7 +22,7 @@ def build(fixtures, versions):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--fixtures',required=True,type=Path)
+    parser.add_argument('--fixtures',type=Path,default=Path(__file__).resolve().parents[3]/'obj/gfx12/fixtures')
     names=['image-control','image-words','image-narrow']
     parser.add_argument('--versions',choices=names+['image-desc'],default=names,nargs='+')
     args=parser.parse_args()

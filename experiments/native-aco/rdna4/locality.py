@@ -97,7 +97,8 @@ def phases(z,scene):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('archives',type=Path)
+    p.add_argument('archives',type=Path,nargs='?',default=Path(__file__).resolve().parents[3]/
+                   'obj/gfx12/fixtures/experiments/native-aco/results')
     p.add_argument('output',type=Path)
     args=p.parse_args()
     with ZipFile(args.archives/'fg-projection-coverage-evidence.zip') as z:

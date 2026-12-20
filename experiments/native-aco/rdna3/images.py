@@ -31,7 +31,7 @@ def tail_spirv(build, folder, rid, emu=False, control=False):
 
 def images(build, out, emu, control=False, fixtures=None):
     b = build
-    fixtures = fixtures or b.ROOT
+    fixtures = fixtures or b.ROOT/'obj/gfx12/fixtures'
     archives = fixtures/'experiments/native-aco/results'
     objects = fixtures/'obj'
 

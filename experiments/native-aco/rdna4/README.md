@@ -43,10 +43,12 @@ python %R%\replay.py --runtime %U% --test %P% --base %P% --out obj\gfx12\physica
 
 ## 离线编译与搜索
 
-使用原开发环境的 Mesa 26.3.1、编译专用 RADV、drm-shim、GCC 15、Clang 22、glslang、SPIRV-Tools 和 Python msgpack。Mesa 路径为 `/opt/xefg/26.3.1`。与 [RDNA 3 原版流程](../rdna3/images.py) 一样，部分输入需原开发资产。FIX 指向开发树，需有 results 下 round168-image-kernels、round228-scatter、round382-evidence 三个 zip，以及 obj 下的 r238/driver、r362/driver、r529/fullframe、r623/variants/bias。工具检查导出器、ELF 前导、PAL 模板、驱动及 shader 输入，身份见 [images.json](images.json)。基线 734、745、758、759、783 都要求产物逐字节相同。
+使用 XeFG-ACO2 内的 Mesa 26.3.1、编译专用 RADV、drm-shim、GCC 15、Clang 22、glslang、SPIRV-Tools 和 Python msgpack。Mesa 路径为 `/opt/xefg/26.3.1`。RDNA 3 和 RDNA 4 共用[项目内离线输入](../results/gfx1201/v2/inputs/README.md)。首次在空目录使用时运行 `python3 experiments/native-aco/rdna4/v2_assets.py restore`。已解包时仅需校验。驱动及着色器的原始固定值见 [images.json](images.json)。
 
 ```bash
 R=experiments/native-aco/rdna4
+FIX=obj/gfx12/fixtures
+python3 "$R/v2_assets.py" verify
 python3 "$R/compile_images.py" --fixtures "$FIX"
 python3 "$R/compile_images.py" --fixtures "$FIX" 734-fast 734-center 783-prefetch 783-mark 758-plain 758-mix16
 python3 "$R/search_pool.py"
