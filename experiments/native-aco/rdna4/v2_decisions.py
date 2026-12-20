@@ -7,7 +7,7 @@ from v2_e70 import plugin, verify, require, digest, OUT
 from evidence import HERE, dump
 from replay import compare
 
-CASES='E69 E73 E74 E75 E77 E78 E79a E79b E80a E80b E82 E83 E85 E88 E92c E93a E93b E93c E93d'.split()
+CASES='E69 E73 E74 E75 E77 E78 E79a E79b E80a E80b E82 E83 E85 E88 E92c E93d E93e E93f E93g'.split()
 DEST=HERE.parent/'results/gfx1201/v2/E94'
 
 

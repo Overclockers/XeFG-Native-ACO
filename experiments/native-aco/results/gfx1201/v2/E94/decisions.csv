@@ -1,0 +1,20 @@
+case,stages,status
+E69,screen confirm repeat,uncertain
+E73,screen,uncertain
+E74,screen confirm,regression
+E75,screen confirm repeat,uncertain
+E77,screen,regression
+E78,screen,uncertain
+E79a,screen,regression
+E79b,screen,regression
+E80a,screen,uncertain
+E80b,screen,uncertain
+E82,screen,uncertain
+E83,screen,uncertain
+E85,screen,regression
+E88,screen,offline-only
+E92c,screen,uncertain
+E93d,screen,uncertain
+E93e,screen,uncertain
+E93f,screen,uncertain
+E93g,screen,uncertain

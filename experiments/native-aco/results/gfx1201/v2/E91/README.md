@@ -1,6 +1,6 @@
 # E91 · 基准与候选静态核对
 
-[内核表](kernels.csv)记录 43 组双目录复现，包含 SPIR-V、body、ELF、IR、编译器摘要和统计。784 的 28 处 NoContraction 定义及操作数逐项比对，所有候选均无 Scratch 与 SGPR/VGPR 溢出。统计中的 NIR texture 为带纹理句柄的操作，ACO image 为有结果的图像操作。静态位置只计算一次，动态循环次数与分歧另计。Latency 与 Inverse Throughput 为编译器估计。
+[内核表](kernels.csv)记录 46 组双目录复现，包含 SPIR-V、body、ELF、IR、编译器摘要和统计。784 的 28 处 NoContraction 定义及操作数逐项比对，所有候选均无 Scratch 与 SGPR/VGPR 溢出。统计中的 NIR texture 为带纹理句柄的操作，ACO image 为有结果的图像操作。静态位置只计算一次，动态循环次数与分歧另计。Latency 与 Inverse Throughput 为编译器估计。
 
 | 槽位 | NIR 纹理 | ACO WMMA / DOT4 | ISA 指令 | VGPR | PAL LDS | 主要依赖 |
 |---|---:|---:|---:|---:|---:|---|

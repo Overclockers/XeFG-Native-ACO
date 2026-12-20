@@ -73,8 +73,15 @@ PINS.update({
     '758-v2p23':'8d52c7c5eb8e17aad47256990d5c762775209c587daa0cb4569e18a7c8138c49',
     '758-v2loop':'f8faee842dbfef26ee2816ba6c3d4f2b7d38472a1dd23ea8de9eb19d68b996f7',
 })
-CASES.update(E93a={785:'758-v2p21'},E93b={785:'758-v2p22'},
-             E93c={785:'758-v2p23'},E93d={785:'758-v2loop'})
+# Earlier v2p labels used the historical unpaired alpha protocol. Keep the
+# negative artifacts indexed, but forbid building a paired DLL from them.
+CASES.update(E93d={785:'758-v2loop'})
+PINS.update({
+    '758-v2s21':'ce36e7eaefcb4ad93ca392adf3f49148e50bd125875f3b70f14bfe7308c718fb',
+    '758-v2s22':'3532cb0069c9cb31bcdfd1d32947ec12ba9b7b743b2146673751bfc3c60a0058',
+    '758-v2s23':'af0dd872c9f32bdf237e7435ff554dc39a8f0b69d366358dd82bd452abb65b01',
+})
+CASES.update(E93e={785:'758-v2s21'},E93f={785:'758-v2s22'},E93g={785:'758-v2s23'})
 
 
 def resources(case):
@@ -84,6 +91,14 @@ def resources(case):
     for slot, label in CASES[case].items():
         first, second = (OUT/d/label for d in ('images','recheck-v2'))
         info = json.loads((first/'manifest.json').read_bytes())
+        if label.startswith('758-v2s'):
+            original=(OUT/'images/758-omit1/trial.comp').read_text()
+            for key in ('neighborhood[span*extent]', 'int n=span*offset.y',
+                        'neighborhood,span*(row+r+t/3)'):
+                require(original.count(key)==1,'unexpected pitch anchor')
+                original=original.replace(key,key.replace('span',label[-2:]))
+            require(all((folder/'trial.comp').read_text()==original for folder in (first,second)),
+                    'pitch trial changed another expression')
         require(info==json.loads((second/'manifest.json').read_bytes()) and
                 info['id']==TEMPLATE[slot] and info['variant']==label and info['sha256']==PINS[label],
                 ('template, rebuild or pin mismatch', label))

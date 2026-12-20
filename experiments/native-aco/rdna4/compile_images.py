@@ -98,7 +98,7 @@ def build(fixtures, out, labels):
     (out/'export.c').write_text(code)
     b.exporter(out/'export.c', out/'export', True)
     for label in labels:
-        if not re.fullmatch(r'(?:736|758|783)-(?:dual|camera|fixed)|783-(?:dualquad|camquad)|(?:758|783)-capture|758-(?:vote|skip|owned|waveskip|interleave|overlap|counted|v2dot|v2chain|v2ilp|v2p21|v2p22|v2p23|v2loop)|734(?:-fast|-center)?|736(?:-omit1)?|745|'
+        if not re.fullmatch(r'(?:736|758|783)-(?:dual|camera|fixed)|783-(?:dualquad|camquad)|(?:758|783)-capture|758-(?:vote|skip|owned|waveskip|interleave|overlap|counted|v2dot|v2chain|v2ilp|v2p21|v2p22|v2p23|v2s21|v2s22|v2s23|v2loop)|734(?:-fast|-center)?|736(?:-omit1)?|745|'
                             r'758(?:-plain|-mix16|-EAGER_COLOR|-LOCAL_MIX|-omit[12]|-octets|-equal|-rows|-block|-packed|-pitch(19|20|24)|-select|-weights|-joint|-loop|-control|-narrow)?|'
                             r'759(?:-1080|-ultra)?|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch|-neighbors|-omit[12]|-block|-geometry|-compact|-offsets|-sparse|-matrix2?|-dot[48]|-trim|-control|-words|-both|-linear|-ahead|-stage|-gather|-stagedgather|-hoist|-quadd|-rowd|-quadflag)?',label):
             raise ValueError(label)
@@ -134,7 +134,16 @@ def build(fixtures, out, labels):
                 mode='omit1' if label in ('758-control','758-narrow','758-v2dot','758-v2chain','758-v2ilp') else label.split('-')[1]
                 if mode.startswith('v2p'):
                     mode='pitch'+mode[3:]
-                if mode=='v2loop':
+                if mode in ('v2s21','v2s22','v2s23'):
+                    from v2_shaders import once
+                    shader=generate(shader,folder,'omit1')
+                    pitch=mode[-2:]
+                    text=shader.read_text()
+                    for old in ('neighborhood[span*extent]', 'int n=span*offset.y',
+                                'neighborhood,span*(row+r+t/3)'):
+                        text=once(text,old,old.replace('span',pitch))
+                    shader.write_text(text)
+                elif mode=='v2loop':
                     shader=generate(shader,folder,'omit1')
                     from v2_shaders import once
                     shader.write_text(once(shader.read_text(),'for(uint iter=0;iter<4;iter++)',
