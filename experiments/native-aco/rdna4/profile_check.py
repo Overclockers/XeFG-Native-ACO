@@ -14,7 +14,7 @@ def resource_ids():
                                                        (src/'NativeAco.rc').read_text())}
 
 
-def read(path, n, count, paired=False, expect=None):
+def read(path, n, count, paired=False, expect=None, *, reset68=False):
     valid=resource_ids()
     if expect in ('fused-787-plain','fused-788-plain'):
         valid.add(int(expect.split('-')[1]))
@@ -39,13 +39,13 @@ def read(path, n, count, paired=False, expect=None):
                 raise ValueError(r)
             seq.append((rid,x,y,z))
             costs[rid].append(float(r[8]))
-    if set(stages)!={(k,p) for k in range(64,64+count) for p in range(1,n)}:
+    if set(stages)!={(k,p) for k in range(64,64+count) if not (reset68 and k==68) for p in range(1,n)}:
         raise ValueError('Physical trace missing phases')
     return stages,tensors,{rid:dict(dispatches=len(v),median_us=statistics.median(v),
                                     total_us_per_pair=sum(v)/count) for rid,v in costs.items()}
 
 
-def projections(run, phases):
+def projections(run, phases, capture=False):
     def load(arm):
         result=defaultdict(dict)
         with (run/f'check-{arm}.txt').open(errors='replace') as f:
@@ -62,6 +62,12 @@ def projections(run, phases):
         return result
     ref,test=load('A'),load('B')
     raw={(-1,-1,k) for k in range(4)}
+    if capture:
+        if ref!=test or any(set(v)!=raw or any(h for h,_ in v.values()) for v in ref.values()):
+            raise ValueError('capture changed raw R10 colours')
+        records=[dict(frame=f,phase=p,hashes=[ref[f,p][-1,-1,k][1] for k in range(4)])
+                 for f,p in sorted(ref)]
+        return dict(texels=len(records)*3840*2160,omitted=0,records=records)
     possible={(c,d) for c in range(4) for d in range(4) if c!=d}
     records=[]
     for phase in sorted(ref):
@@ -85,13 +91,33 @@ def projections(run, phases):
                 omitted=sum(r['omitted'] for r in records),records=records)
 
 
+def copies(run, phases, case):
+    with (run/'check-B.txt').open(errors='replace') as f:
+        entries=[tuple(map(int,r[1:])) for r in csv.reader(f) if r and r[0]=='v2copies']
+    if [r[:2] for r in entries]!=sorted(phases):
+        raise ValueError('missing, duplicated or out of order quad records')
+    total=3840*2160
+    for frame,phase,b,d,cam in entries:
+        if (any(i%4 or i<0 or i>total for i in (b,d,cam)) or d+cam>total or
+                not d or (case=='E74' and (not b or cam)) or (case=='E75' and b)):
+            raise ValueError(('invalid quad counts',frame,phase,b,d,cam))
+    sums=[sum(r[k] for r in entries) for k in range(2,5)]
+    if case=='E75' and not sums[2]:
+        raise ValueError('camera reference never exercised')
+    return dict(zip(('B_from_A','D_from_C','D_from_camera'),sums))
+
+
 def check(run, n, count, mode, expect, forward=False, paired=False, fusion=None, *, write=True):
-    base,ta,ca=read(run/'check-A.txt',n,count)
-    test,tb,cb=read(run/'check-B.txt',n,count,paired,expect)
+    reset68=False
+    if paired=='v2capture':
+        from v2_capture import reset_case
+        reset68=reset_case(run)
+    base,ta,ca=read(run/'check-A.txt',n,count,reset68=reset68)
+    test,tb,cb=read(run/'check-B.txt',n,count,paired,expect,reset68=reset68)
     if mode in ('tensors','combined') and (not ta or ta!=tb):
         raise ValueError(('Intermediate tensor differences',len(ta),len(tb)))
-    if mode=='combined' and len(ta)!=58*count:
-        raise ValueError(('Incomplete 4K tensor coverage',len(ta),58*count))
+    if mode=='combined' and len(ta)!=58*(count-int(reset68)):
+        raise ValueError(('Incomplete 4K tensor coverage',len(ta),58*(count-int(reset68))))
     if mode=='tail':
         width,height={'fused-759-plain':(1280,720),'fused-759-1920':(960,540),
                       'fused-759-3440':(1720,720),'fused-787-plain':(960,540),
@@ -125,6 +151,10 @@ def check(run, n, count, mode, expect, forward=False, paired=False, fusion=None,
                 raise ValueError('4K fused control required')
             replace={783:784,758:785,736:786}
             seq=[(replace.get(rid,rid),x,y,z) for rid,x,y,z in seq]
+            if paired=='v2split':
+                if seq[-1]!=(785,120,135,1):
+                    raise ValueError(('expected fused RAW control',seq))
+                seq=seq[:-1]+[(680,60,68,1),(786,480,270,1)]
         if forward and sum(rid in (741,742) for rid,*_ in seq)!=1:
             raise ValueError(('Unverified forward scatter',key))
         if expect=='fused-759-plain':
@@ -140,7 +170,41 @@ def check(run, n, count, mode, expect, forward=False, paired=False, fusion=None,
             raise ValueError(('Unexpected physical dispatch',key,seq,test[key]))
     report=dict(physical_phases=len(base),intermediate_tensors=len(ta),baseline=ca,candidate=cb)
     if mode in ('projections','combined'):
-        report['projections']=projections(run,base)
+        case=json.loads((run/'pins.json').read_bytes()).get('v2_case') if paired in ('v2','v2split') else None
+        quad=case in ('E74','E75')
+        report['projections']=projections(run,base,paired=='v2capture' or quad)
+        if quad:
+            hits=copies(run,base,case)
+            report['projections'].update(copies=hits,omitted=sum(hits.values()))
+        if paired=='v2' and json.loads((run/'pins.json').read_bytes()).get('v2_tail'):
+            with (run/'check-B.txt').open(errors='replace') as f:
+                records=[r for r in csv.reader(f) if r and r[0] in ('tail','v2votes')]
+            tails=[(int(b),int(p),int(size),h) for tag,b,p,size,h in
+                   (r for r in records if r[0]=='tail')]
+            if [(b,p) for b,p,_,_ in tails]!=sorted(base) or any(
+                    size!=1920*1080*16 or not re.fullmatch('[a-f0-9]{64}',h) for _,_,size,h in tails):
+                raise ValueError('incomplete UHD tail export')
+            if case=='E78c':
+                votes=[list(map(int,r[1:])) for r in records if r[0]=='v2votes']
+                oracle=json.loads((run.parent/'E71-walk/profile.json').read_bytes())['capture']
+                if votes!=[[e['frame'],e['phase'],e['groups']['tile'][20]] for e in oracle] or (
+                        [tuple(r[:2]) for r in votes]!=sorted(base) or any(not 0<r[2]<16200 for r in votes)):
+                    raise ValueError('shortcut votes disagree with independent six-colour capture')
+                report['votes']=votes
+            else:
+                hashes=[h for _,_,_,h in tails]
+                if case!='v6':
+                    ref=run.parent/'E78-reference'
+                    pins=json.loads((ref/'pins.json').read_bytes())
+                    current=json.loads((run/'pins.json').read_bytes())
+                    if (pins['v2_case']!='v6' or any(pins[k]!=v for k,v in current.items()
+                            if k not in ('v2_case','plugins')) or
+                            hashes!=json.loads((ref/'profile.json').read_bytes())['tail_hashes']):
+                        raise ValueError('UHD shadow tail mismatch')
+                report['tail_hashes']=hashes
+        if paired=='v2capture':
+            from v2_capture import validate
+            report['capture']=validate(run,base)
     if mode=='tail':
         report['packed_tails']=len(base)
     if write:

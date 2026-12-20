@@ -132,13 +132,33 @@ def execute(args):
                 args.size==[3840,2160,2560,1440] and not args.flags,'paired audit mode')
         build=json.loads((args.test.resolve().parents[1]/'build.json').read_bytes())
         require(build['probe'] and build['plugin']==digest(args.test),'paired probe identity')
-        if args.paired=='trial':
+        if args.paired in ('v2','v2split','v2capture'):
+            from v2_build import verify, RAW
+            require(digest(args.base)==RAW and not args.loads and args.fmt==24
+                    and args.profile in ('physical','combined','projections','tensors'),
+                    'V2 diagnostics require the frozen raw control and 4K R10')
+            info=verify(args.test.resolve(),True)
+            if args.v2_tail:
+                require(info.get('audit') and args.profile=='combined' and args.paired=='v2'
+                        and info['case'] in ('v6','E78','E78c','E79a','E79b','E80a','E80b'),
+                        'tail export requires V2 UHD probe')
+            require(info['case']!='E78c' or args.v2_tail,'missing counter export')
+            if info['case'] in ('E74','E75'):
+                require(info.get('audit') and args.profile=='combined','quad decoder requires combined audit')
+            require((info['case']=='E71')==(args.paired=='v2capture'),'wrong capture identity')
+            if args.paired!='v2' or info['case']=='E73':
+                require(info.get('audit') and args.profile in ('physical','combined'),
+                        'V2 readback overlay required')
+            if args.paired=='v2capture':
+                require(args.profile=='combined','capture requires complete projection readback')
+        elif args.paired=='trial':
             from verify_dll import verify_trial
             verify_trial(build,args.test)
         else:
             producer='783-sparse' if args.paired=='offsets' else '783-omit1'
             require(build['paired'] and {k:v['variant'] for k,v in build['variants'].items()}==
                         {'784':producer,'785':'758-omit1','786':'736-omit1'},'paired build identity')
+    require(not args.v2_tail or args.paired=='v2','tail export needs paired control')
     require(not args.fixed_phases or (args.n==4 and args.size==[3840,2160,2560,1440]
             and not args.flags and args.scene=='walk' and args.fmt==24 and not args.reset
             and not args.switch and not args.fail_test and not args.fallback), 'fixed 4x schedule required')
@@ -146,7 +166,8 @@ def execute(args):
     require(not args.fail_test or (not args.loads and not args.profile and not args.expect
             and not args.switch and not args.fallback), 'self-test failure is verification only')
     require(args.profile != 'tensors' or not args.expect, 'Tensor instrumentation splits the tail')
-    require(args.profile not in ('projections','combined') or (args.paired and args.expect=='fused-785-pair'),
+    required_path='replay=combined-dispatch-declined' if args.paired=='v2split' else 'fused-785-pair'
+    require(args.profile not in ('projections','combined') or (args.paired and args.expect==required_path),
             'Projection readback requires the guarded UHD candidate')
     tails={'fused-759-plain':[2560,1440,1706,960],'fused-759-1920':[1920,1080,1280,720],
            'fused-759-3440':[3440,1440,2293,960],'fused-787-plain':[1920,1080,1280,720],
@@ -176,6 +197,10 @@ def execute(args):
                   samples=args.samples, verify=args.verify, loads=args.loads, scene=args.scene,
                   profile=args.profile, reset=args.reset, switch=args.switch, fail_test=args.fail_test,
                   fixed_phases=args.fixed_phases, paired=args.paired, fusion=args.fusion)
+    if args.paired in ('v2','v2split','v2capture'):
+        config['v2_case']=info['case']
+        if args.v2_tail:
+            config['v2_tail']=True
     if args.trace_queues:
         config['queue_trace']=True
     if args.verified:
@@ -233,6 +258,19 @@ def execute(args):
             cfg['DLSSG_TO_XEFG_WMMA_SELFTEST']='fail'
         if args.profile and arm!='U':
             cfg['GFX12_PROFILE']='1'
+            if arm=='B' and args.paired in ('v2','v2capture','v2split'):
+                if args.v2_tail:
+                    cfg['XEFG_AUDIT_TAIL']='1'
+                    if info['case']=='E78c':
+                        cfg['XEFG_V2_COUNT']='1'
+                if info['case']=='E73':
+                    cfg['XEFG_V2_FIXED']='1'
+                if info['case'] in ('E74','E75'):
+                    cfg['XEFG_V2_DUAL' if info['case']=='E74' else 'XEFG_V2_CAM']='1'
+                if args.paired=='v2capture':
+                    cfg.update(XEFG_V2_CAPTURE='1',XEFG_AUDIT_TAIL='1')
+                if args.paired=='v2split':
+                    cfg['XEFG_V2_DECLINE']='1'
             if args.profile=='tail':
                 cfg['XEFG_AUDIT_TAIL']='1'
                 if arm=='A':
@@ -337,6 +375,7 @@ def compare(records):
 
 def parser():
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--v2-tail',action='store_true')
     p.add_argument('--runtime',type=Path,required=True)
     p.add_argument('--host',type=Path,default=OUT/'host/street.exe')
     p.add_argument('--base',type=Path,default=OUT/'base/bin'/DLL)
@@ -353,7 +392,7 @@ def parser():
     p.add_argument('--reset',action='store_true')
     p.add_argument('--switch',action='store_true')
     p.add_argument('--fixed-phases',action='store_true',help='Declare the offline 4x phase sequence for E28')
-    p.add_argument('--paired',nargs='?',const='plain',default=False,choices=['plain','offsets','trial'],
+    p.add_argument('--paired',nargs='?',const='plain',default=False,choices=['plain','offsets','trial','v2','v2capture','v2split'],
                    help='Audit the exact 784 / 785 / 786 dispatch mapping')
     p.add_argument('--fusion',choices=['E17','E18','E19','E30'],help='Audit a specific dispatch substitution')
     p.add_argument('--fail-test',action='store_true')

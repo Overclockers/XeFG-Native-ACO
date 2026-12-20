@@ -95,7 +95,7 @@ def build(fixtures, out, labels):
     (out/'export.c').write_text(code)
     b.exporter(out/'export.c', out/'export', True)
     for label in labels:
-        if not re.fullmatch(r'(?:736|758|783)-(?:dual|camera|fixed)|(?:758|783)-capture|734(?:-fast|-center)?|736(?:-omit1)?|745|'
+        if not re.fullmatch(r'(?:736|758|783)-(?:dual|camera|fixed)|783-(?:dualquad|camquad)|(?:758|783)-capture|758-(?:vote|skip|owned|waveskip|interleave|overlap|counted)|734(?:-fast|-center)?|736(?:-omit1)?|745|'
                             r'758(?:-plain|-mix16|-EAGER_COLOR|-LOCAL_MIX|-omit[12]|-octets|-equal|-rows|-block|-packed|-pitch(19|20|24)|-select|-weights|-joint|-loop|-control|-narrow)?|'
                             r'759(?:-1080|-ultra)?|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch|-neighbors|-omit[12]|-block|-geometry|-compact|-offsets|-sparse|-matrix2?|-dot[48]|-trim|-control|-words|-both|-linear|-ahead|-stage|-gather|-stagedgather|-hoist|-quadd|-rowd|-quadflag)?',label):
             raise ValueError(label)
@@ -129,7 +129,18 @@ def build(fixtures, out, labels):
             if '-' in label:
                 from tail_trials import generate
                 mode='omit1' if label in ('758-control','758-narrow') else label.split('-')[1]
-                if mode in ('capture','fixed'):
+                if mode in ('owned','waveskip','interleave','overlap','counted'):
+                    from v2_shaders import owned_tail, interleave, counted_tail
+                    shader=generate(shader,folder,'omit1')
+                    edit=(counted_tail if mode=='counted' else
+                          (lambda s: owned_tail(s,mode=='waveskip')) if mode in ('owned','waveskip')
+                          else (lambda s: interleave(s,mode)))
+                    shader.write_text(edit(shader.read_text()))
+                elif mode in ('vote','skip'):
+                    from v2_shaders import early_tail
+                    shader=generate(shader,folder,'omit1')
+                    shader.write_text(early_tail(shader.read_text(),mode))
+                elif mode in ('capture','fixed'):
                     from v2_shaders import capture_tail, fixed_tail
                     shader=generate(shader,folder,'omit1')
                     edit=capture_tail if mode=='capture' else fixed_tail
@@ -147,7 +158,10 @@ def build(fixtures, out, labels):
             from projection import transform, decode_split
             mode=label.split('-')[1]
             asm=(folder/'base.s').read_text()
-            if mode in ('capture','fixed'):
+            if mode in ('dualquad','camquad'):
+                from v2_shaders import dual_quad, camera_quad
+                changed=(dual_quad if mode=='dualquad' else camera_quad)(transform(asm,'quadflag'))
+            elif mode in ('capture','fixed'):
                 from v2_shaders import capture_feature, fixed_marker, fixed_split
                 if rid==736:
                     changed=fixed_split(decode_split(asm))
@@ -175,7 +189,7 @@ def build(fixtures, out, labels):
         library=driver/'libvulkan_radeon.so'
         if label in ('783-control','783-words','783-both','783-linear','783-ahead','783-stage',
                      '783-gather','783-stagedgather','783-hoist','783-quadd','783-rowd','783-quadflag',
-                     '783-capture','783-fixed','758-control','758-narrow'):
+                     '783-capture','783-fixed','783-dualquad','783-camquad','758-control','758-narrow'):
             version='image-control' if label.endswith('-control') else 'image-narrow' if rid==758 else 'image-words'
             if label=='783-hoist':
                 if b.sha(spv.read_bytes())!=pins['783-stagedgather']['spv']:
