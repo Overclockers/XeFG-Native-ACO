@@ -31,6 +31,8 @@
     <OutDir>$(SolutionDir)bin\$(Configuration)\</OutDir>
     <IntDir>$(SolutionDir)obj\$(Configuration)\</IntDir>
     <DxilSpirvBuild>$(SolutionDir)obj\dxil-spirv</DxilSpirvBuild>
+    <!-- A saved Navi31TailFusion setting overrides this first-run default. -->
+    <AcoNavi31TailTest Condition="'$(AcoNavi31TailTest)'=='' and '$(AcoSdkInclude)'!='' and '$(AcoP0Dir)'==''">true</AcoNavi31TailTest>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>

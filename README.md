@@ -15,7 +15,7 @@ Dedicated ACO 需要 **Windows x64 和原生 DirectX 12**。
 - **RX 9070 系列**（`1002:7550`）已在 9070 XT 上验证[15 种输出和多种缩放输入](experiments/native-aco/results/aco-hudless.md)。
 - **RX 7900 系列**（`1002:744C`）当前源码实验性支持 2×–6×，包括 2560×1440 输出、1280×720 输入的 2× 和 1707×961 的 HUDless 输入。详见[支持范围和回放结果](experiments/native-aco/results/navi31-layout.md)。上一版的 1440p 3× 已收到 7900 XTX 正常运行的反馈。[可选直接输出](experiments/native-aco/results/navi31-all.md)已扩展到 15 种输出，默认关闭。先前保存的开启设置会沿用，建议先离线验证。新版仍可能出现错帧、黑屏或驱动重置。
 
-7900 的[尾部融合测试包](experiments/native-aco/results/navi31-tail.md)在 2560×1440 和 3840×2160 的兼容 R10 场景默认尝试融合。v6 主包和回滚包默认关闭此功能，已保存的设置优先。它可以独立于 Direct output 切换。
+v6 主包为 RX 7900 默认开启[尾部融合](experiments/native-aco/results/navi31-tail.md)，仅在兼容的 2560×1440 和 3840×2160 R10 场景生效。回滚包默认关闭。已有设置优先。Direct output 仍默认关闭，两项可以独立切换。
 
 **7900 用户使用原版 v5 preview 时请关闭 `Tail fusion`。** 已收到 7900 XTX 闪屏反馈。v6 主包和回滚包均修正了两个融合内核的工作组参数。修复版仍待 7900 真机复测。
 
@@ -63,7 +63,7 @@ git -C third_party/dxil-spirv submodule update --init third_party/spirv-headers 
 msbuild dlssg-to-xefg.sln -m -p:Configuration=Release -p:Platform=x64 "-p:AcoSdkInclude=C:\path\to\amd-headers"
 ```
 
-v6 主包采用上述命令，7900 的尾部融合默认关闭。输出在 `bin\Release`。双架构版保留 `AcoP0Dir` 为空，需有两套原生内核资源。省略 `AcoSdkInclude` 会构建不含专用 ACO 的普通插件。
+v6 主包采用上述命令，7900 的尾部融合默认开启。追加 `-p:AcoNavi31TailTest=false` 可将默认值改为关闭。输出在 `bin\Release`。双架构版保留 `AcoP0Dir` 为空，需有两套原生内核资源。省略 `AcoSdkInclude` 会构建不含专用 ACO 的普通插件。
 
 执行 `python experiments/native-aco/verify_resources.py` 可核对内核文件。详见[GPU 构建范围](NOTICE.md#gpu-resources)和[离线回放工具](experiments/native-aco/rdna3/replay/README.md)。
 
