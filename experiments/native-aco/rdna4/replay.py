@@ -16,6 +16,14 @@ REPLAY = Path(__file__).resolve().parents[1]/'rdna3/replay'
 PINS = {name: h for h, name in (line.split() for line in
         (REPLAY/'runtime.sha256').read_text().splitlines())}
 LOADS = {'idle': (0,0), 'light': (2,0), 'heavy': (24,0), 'async': (2,12), 'variable': (0,12)}
+SCHEDULES = {3:(3,0,0,0),6:(3,1,1,1),9:(3,2,2,2),12:(6,2,2,2)}
+LOADS.update({f'async{n}':(2,n) for n in (3,6,9)})
+
+
+def check_schedule(data,load):
+    passes=LOADS[load][1]
+    expected=[['schedule','cal',*map(str,SCHEDULES[passes])]] if passes else []
+    require([r for r in data if r and r[0]=='schedule']==expected,('unexpected async schedule',load))
 
 
 def require(ok, detail):
@@ -103,6 +111,11 @@ def check_route(data, log, n, fallback=False):
 
 
 def execute(args):
+    if args.trace_queues:
+        require(args.n==4 and args.samples==192 and args.loads and all(
+            load in ('async3','async6','async9','async') for load in args.loads)
+            and not (args.profile or args.verified or args.fallback or args.flags or args.switch
+                     or args.reset or args.fail_test or args.fixed_phases),'invalid queue diagnostic')
     if args.fusion:
         require(args.profile in ('physical','tensors') and args.n==4 and
                 args.size==[3840,2160,2560,1440] and not args.flags and not args.paired,'fusion audit mode')
@@ -166,6 +179,8 @@ def execute(args):
                   samples=args.samples, verify=args.verify, loads=args.loads, scene=args.scene,
                   profile=args.profile, reset=args.reset, switch=args.switch, fail_test=args.fail_test,
                   fixed_phases=args.fixed_phases, paired=args.paired, fusion=args.fusion)
+    if args.trace_queues:
+        config['queue_trace']=True
     if args.verified:
         source=args.verified.resolve()
         old=json.loads((source/'pins.json').read_bytes())
@@ -243,8 +258,9 @@ def execute(args):
         if args.scene=='cut':
             require([r for r in data if r and r[0]=='cut']==[['cut','68']], 'missing cut')
         require(['config',*map(str,[w,h,x,y,args.n])] in [r[:6] for r in data], 'configuration')
-        if passes:
-            require(['schedule','cal','6','2','2','2'] in data, 'missing compute load')
+        check_schedule(data,load)
+        require(any(r and r[0] in ('compute','calibration') for r in data)==bool(passes and args.trace_queues),
+                'instrumented and ordinary hosts cannot be interchanged')
         if load=='variable':
             schedule=[3,5,9,6,4,10,14,8,5,4,7,3]
             require([r for r in data if r and r[0]=='views']==[
@@ -280,6 +296,17 @@ def execute(args):
     if args.profile:
         from profile_check import check
         check(run,args.n,args.verify,args.profile,args.expect,'forward' in args.flags,args.paired,args.fusion)
+    if args.trace_queues:
+        from queue_trace import analyze
+        trace={}
+        for load in args.loads:
+            for arm in 'AB':
+                key=f'{load}-{arm}'
+                data=launch(arm,key,args.samples,False,load)
+                trace[key]=dict(raw=digest(run/(key+'.csv')),**analyze(data,args.samples))
+                print(key,trace[key]['fg_overlap_fraction'],flush=True)
+        (run/'queues.json').write_text(json.dumps(trace,indent=2))
+        return
     result=[]
     for load in args.loads:
         for i,arm in enumerate('AAAAABBABAAB'):
@@ -325,6 +352,7 @@ def parser():
     p.add_argument('--scene',choices=['walk','close','fixed','pan','cross','dense','canopy','cut','traverse'],default='walk')
     p.add_argument('--fallback',action='store_true')
     p.add_argument('--profile',choices=['physical','tensors','tail','projections','combined'])
+    p.add_argument('--trace-queues',action='store_true',help='Compute timestamps only, no performance verdict')
     p.add_argument('--reset',action='store_true')
     p.add_argument('--switch',action='store_true')
     p.add_argument('--fixed-phases',action='store_true',help='Declare the offline 4x phase sequence for E28')

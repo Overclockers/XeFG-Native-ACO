@@ -96,7 +96,7 @@ def build(fixtures, out, labels):
     for label in labels:
         if not re.fullmatch(r'(?:736|758|783)-(?:dual|camera)|734(?:-fast|-center)?|736(?:-omit1)?|745|'
                             r'758(?:-plain|-mix16|-EAGER_COLOR|-LOCAL_MIX|-omit[12]|-octets|-equal|-rows|-block|-packed|-pitch(19|20|24)|-select|-weights|-joint|-loop|-control|-narrow)?|'
-                            r'759(?:-1080|-ultra)?|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch|-neighbors|-omit[12]|-block|-geometry|-compact|-offsets|-sparse|-matrix2?|-dot[48]|-trim|-control|-words|-both)?',label):
+                            r'759(?:-1080|-ultra)?|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch|-neighbors|-omit[12]|-block|-geometry|-compact|-offsets|-sparse|-matrix2?|-dot[48]|-trim|-control|-words|-both|-linear|-ahead|-stage|-gather|-stagedgather)?',label):
             raise ValueError(label)
         rid = int(label.split('-')[0])
         folder = out/label
@@ -157,7 +157,8 @@ def build(fixtures, out, labels):
                 raise ValueError(f'{label} changed {name}')
         cfg = json.loads((driver/'compile-only.json').read_bytes())
         library=driver/'libvulkan_radeon.so'
-        if label in ('783-control','783-words','783-both','758-control','758-narrow'):
+        if label in ('783-control','783-words','783-both','783-linear','783-ahead','783-stage',
+                     '783-gather','783-stagedgather','758-control','758-narrow'):
             version='image-control' if label.endswith('-control') else 'image-narrow' if rid==758 else 'image-words'
             library=b.ROOT/'obj/gfx12/images/compiler'/version/'pool-radv.so'
             if b.sha(library.read_bytes())!=COMPILERS[version]:

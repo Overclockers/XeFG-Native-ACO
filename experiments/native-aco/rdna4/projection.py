@@ -163,6 +163,13 @@ def prefetch(src):
 
 
 def transform(src, mode):
+    if mode in ('gather','stagedgather'):
+        from depth_gather import gather
+        return gather(transform(src,'stage' if mode=='stagedgather' else 'both'))
+    from feature_trials import WEIGHT_TRIALS
+    if mode in WEIGHT_TRIALS:
+        from feature_trials import project, trim
+        return trim(project(transform(src,'sparse'),mode))
     if mode in ('trim','words','both','control'):
         from feature_trials import trim
         shader=transform(src,'sparse' if mode=='trim' else 'matrix')

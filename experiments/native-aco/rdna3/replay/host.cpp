@@ -189,6 +189,10 @@ int wmain(int argc,wchar_t** argv) {
             const unsigned base=(f%frames)*stride;
             if((f==16 || f==40) && flag("LAB_TAB")){gpu.drain();click=flag("LAB_TOGGLE");tab(nullptr);click=false;} if(f==frames-1 || f==32)tab(nullptr); if(f==warmup){gpu.drain();QueryPerformanceCounter(&start);}
             const unsigned slot=f%depth; wait(submitted[slot]); gpu.slot=slot;
+#ifdef GFX1201_TRAFFIC_TRACE
+            if(passes && f==warmup) traffic.calibrate(gpu,"begin");
+            if(passes && f>=depth) traffic.report(f-depth);
+#endif
             auto view=makeView(f,walk,taps);
             unsigned extraDraws=extra;
             if(zeroJ)view.timing.z=view.timing.w=0;
@@ -296,6 +300,12 @@ int wmain(int argc,wchar_t** argv) {
             if(sample){wait(submitted[slot]);audit.report(f,activePhases+unsigned(!noReal&&!shared)); std::fflush(harnessLog);}
         }
         gpu.drain(); QueryPerformanceCounter(&end);
+#ifdef GFX1201_TRAFFIC_TRACE
+        if(passes) {
+            traffic.calibrate(gpu,"end");
+            for(unsigned f=frames-depth;f<frames;++f) traffic.report(f);
+        }
+#endif
         fprintf(harnessLog,"cpurate,%lld\n",freq.QuadPart);
         fprintf(harnessLog,"wall,%u,%.9f\n",samples,double(end.QuadPart-start.QuadPart)/freq.QuadPart);
         UINT64* ticks; HR(times->Map(0,nullptr,reinterpret_cast<void**>(&ticks)));

@@ -18,7 +18,8 @@ CONTROL = 'c1606c16b4936dfcd170ff956dc2248f6690a8a6'
 E45D = '0df999f7ed3537711f7753368eca47344bea4f9c'
 E26B = '8ff4ab1f94fb4dc55b52007c42fc6a931868abbc'
 PAIR_TAILS = ('758-weights','758-select','758-joint','758-loop','758-narrow')
-PAIR_FEATURES = ('783-matrix','783-matrix2','783-dot4','783-dot8','783-trim','783-words','783-both')
+PAIR_FEATURES = ('783-matrix','783-matrix2','783-dot4','783-dot8','783-trim','783-words','783-both',
+                 '783-linear','783-ahead','783-stage','783-gather','783-stagedgather')
 PAIR_TRIALS = {**dict.fromkeys(PAIR_TAILS,(758,785,'tail-pair')),
                **dict.fromkeys(PAIR_FEATURES,(783,784,'feature-pair'))}
 E26B_DLL = '1d632e31d79f082388b8374e3ea01a1de3f4e0ae95209f74ed68f860814f7635'

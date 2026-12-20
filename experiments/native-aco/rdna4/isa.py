@@ -82,7 +82,7 @@ def main():
         table.append(dict(variant=label,code_bytes=len(code),complete=complete,instructions=len(asm),
              wmma=total('v_wmma'),dot4=total('v_dot4'),perm=total('v_perm_b32'),
              cross16=total('v_permlanex16_b32'),image_load=total('image_load'),
-             image_sample=total('image_sample'),image_store=total('image_store'),
+             image_sample=total('image_sample'),image_gather=total('image_gather'),image_store=total('image_store'),
              lds_read=total('ds_(read|load)'),lds_write=total('ds_(write|store)'),
              barrier=total('s_barrier_signal'),wait_load=total('s_wait_loadcnt'),
              wait_ds=total('s_wait_dscnt'),wait_km=total('s_wait_kmcnt'),

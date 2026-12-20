@@ -2,6 +2,8 @@
 import hashlib
 import re
 
+WEIGHT_TRIALS = ('linear','ahead','stage')
+
 
 def trim(src):
     """Drop sign restoration only for the sixteen clamped 0..127 outputs."""
@@ -38,7 +40,7 @@ def project(src, mode):
         order = [4*w+c for group in range(0,4,stripe) for w in range(20)
                  for c in range(group,group+stripe)]
         return src[:first] + '\n'.join(loads[i] for i in order) + '\n' + src[end:]
-    if mode not in ('matrix', 'matrix2'):
+    if mode not in ('matrix', 'matrix2', *WEIGHT_TRIALS):
         raise ValueError(mode)
     words = re.findall(r'OpSDot %5 (%\d+)', block)[::16]
     results = re.findall(r'OpConvertSToF %18 (%\d+)', src[end:])[:16]
@@ -64,8 +66,9 @@ def project(src, mode):
             decl.append(f'%pc{n} = OpConstant %5 {n}')
         return constants[n]
     ops = []
+    early=[]
     def emit(expr):
-        name = f'%proj{len(ops)}'
+        name = f'%proj{len(ops)+len(early)}'
         ops.append(f'{name} = {expr}')
         return name
     def fragment(which, pair):
@@ -91,19 +94,58 @@ def project(src, mode):
         remote = emit(f'OpGroupNonUniformShuffleXor %5 %115 {choose(b,a)} %199')
         return choose(a,remote), choose(remote,b)
     offset = emit(f'OpBitwiseAnd %5 {lane} {const(15)}')
-    half = choose(const(0),const(32))
-    index = emit(f'OpIAdd %5 {offset} {half}')
+    # Change K order from [0,1 | 2,3] to [0,2 | 1,3] for both operands.
+    # The two half-waves then read consecutive groups of 16 dwords.
+    linear = mode in WEIGHT_TRIALS
+    if linear:
+        index = lane
+    else:
+        half = choose(const(0),const(32))
+        index = emit(f'OpIAdd %5 {offset} {half}')
     component = emit(f'OpBitwiseAnd %5 {lane} %115')
     base = emit(f'OpShiftRightLogical %5 {index} %325')
     def weight(w):
         row = emit(f'OpIAdd %5 {base} {const(4*w)}')
+        if mode=='stage':
+            ptr = emit(f'OpAccessChain %localU32 %localWeights {row} {component}')
+            return emit(f'OpLoad %5 {ptr}')
         ptr = emit(f'OpAccessChain %ptrWeight %40 %69 {row} {component}')
         return emit('OpBitcast %5 '+emit(f'OpLoad %18 {ptr}'))
+    if mode=='ahead':
+        prefetched={w:weight(w) for w in range(0,20,2)}
+        early,ops=ops,[]
+    if mode=='stage':
+        # All 128 invocations reach the barrier before any geometry tests.
+        # The first 80 copy one complete vec4 each, including the last word.
+        decl.extend(['%wordArray = OpTypeArray %97 %35',
+                     '%localArray = OpTypePointer Workgroup %wordArray',
+                     '%localVec = OpTypePointer Workgroup %97',
+                     '%localU32 = OpTypePointer Workgroup %5',
+                     '%localWeights = OpVariable %localArray Workgroup'])
+        after='%78 = OpLoad %5 %77'
+        if src.count(after)!=1:
+            raise ValueError('local invocation IDs')
+        stage=f'''
+%stageY = OpShiftLeftLogical %5 %78 %41
+%stageID = OpIAdd %5 %stageY %76
+%stageLive = OpULessThan %100 %stageID %35
+OpSelectionMerge %stageDone None
+OpBranchConditional %stageLive %stageCopy %stageDone
+%stageCopy = OpLabel
+%sourceWeight = OpAccessChain %3773 %40 %69 %stageID
+%floatWeight = OpLoad %36 %sourceWeight
+%uintWeight = OpBitcast %97 %floatWeight
+%targetWeight = OpAccessChain %localVec %localWeights %stageID
+OpStore %targetWeight %uintWeight
+OpBranch %stageDone
+%stageDone = OpLabel
+OpControlBarrier %325 %325 {const(264)}'''
     sums = [emit('OpCompositeConstruct %matC %zero')]*2
     flags = '|'.join('Matrix'+v+'SignedComponentsKHR' for v in ('A','B','C','Result'))
     for k in range(0,20,4):
-        a = fragment('A',[weight(k),weight(k+1)])
-        pixels = [transpose(words[k+j],words[k+j+2]) for j in range(2)]
+        indices=(k,k+2 if linear else k+1)
+        a = fragment('A',[prefetched[w] if early else weight(w) for w in indices])
+        pixels = [transpose(words[w],words[w+(1 if linear else 2)]) for w in indices]
         for i in range(2):
             b = fragment('B',[p[i] for p in pixels])
             sums[i] = emit(f'OpCooperativeMatrixMulAddKHR %matC {a} {b} {sums[i]} {flags}')
@@ -119,6 +161,14 @@ def project(src, mode):
         for i,v in enumerate(transpose(a,b)):
             ops.append(f'{results[j+8*i]} = OpCopyObject %5 {v}')
     src = src[:first] + '\n'.join(ops) + '\n' + src[end:]
+    if early:
+        marker='%5415 = OpLabel\n'
+        if src.count(marker)!=1:
+            raise ValueError('unexpected active 784 block')
+        src=src.replace(marker,marker+'\n'.join(early)+'\n')
+    if mode=='stage':
+        src=src.replace(after,after+stage)
+        src=src.replace('"main" %8','"main" %8 %localWeights')
     for key, text in [
         ('OpCapability Shader', '''OpCapability Shader
 OpCapability Int8

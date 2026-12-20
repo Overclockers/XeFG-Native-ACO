@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from profile_check import read, check, projections
-from replay import images, metrics, compare, check_route, rows
+from replay import images, metrics, compare, check_route, check_schedule, rows
 from matrix import cases
 from fusion_cost import axis, interval
 from projection import decode_split
@@ -15,6 +15,87 @@ from study import trial_route
 
 
 class ReplayTests(unittest.TestCase):
+    def test_direct_intervals(self):
+        from traffic_evidence import phase_times
+        data=[['rate',2000]]+[['ticks',i,0,10,11,15,17,23,26,34,39] for i in range(65)]
+        record={'fg':{'mean':9},'batch':{'mean':19.5}}
+        result=phase_times(data,record,1)
+        self.assertEqual({k:v['mean'] for k,v in result.items()},
+                         dict(draw=5,phase1=2,phase2=3,phase3=4,gaps=3,join=2.5))
+        with self.assertRaises(ValueError):
+            phase_times(data,dict(record,batch={'mean':18.5}),1)
+
+    def test_queue_calibration(self):
+        from queue_trace import analyze
+        data=[['rate','1000'],['cpurate','10000'],
+              ['calibration','begin','100','1000','410','1050','2000'],
+              ['calibration','end','2000','20000','4210','20050','2000']]
+        for i in range(66):
+            t=100+i*20
+            data.append(['ticks',i,*[t+j for j in range(0,18,2)]])
+            data.append(['compute',i,*[2*(t+100)+j for j in (2,4,10,12,18,20,26,28)]])
+        result=analyze(data,2)
+        self.assertAlmostEqual(result['fg_overlap_fraction'],.5)
+        self.assertAlmostEqual(result['calibration_drift_us'],0)
+        self.assertAlmostEqual(result['post_fg_ms'],2)
+        self.assertAlmostEqual(result['fg'][0]['earlier_chunk_ms'],0)
+        # Delay the first compute chunk through the first FG window.
+        delayed=[r.copy() for r in data]
+        for row in delayed:
+            if row[0]=='compute':
+                row[3]=row[4]
+        self.assertAlmostEqual(analyze(delayed,2)['fg'][0]['earlier_chunk_ms'],1)
+        delayed[-1][2]-=40
+        with self.assertRaises(ValueError):
+            analyze(delayed,2)
+        with self.assertRaises(ValueError):
+            analyze(data[:-1],2)
+        with self.assertRaises(ValueError):
+            analyze(data+[data[-1]],2)
+
+    def test_controlled_traffic(self):
+        check_schedule([], 'light')
+        for load,parts in [('async3','3000'),('async6','3111'),('async9','3222'),
+                           ('async','6222'),('variable','6222')]:
+            row=['schedule','cal',*parts]
+            check_schedule([row],load)
+            for invalid in ([],[row,row],[row[:-1]],[row[:2]+list('1111')]):
+                with self.assertRaises(ValueError):
+                    check_schedule(invalid,load)
+            with self.assertRaises(ValueError):
+                check_schedule([row],'light')
+
+    def test_weight_load_permutation(self):
+        for tile in range(5):
+            addresses=[]
+            for lane in range(32):
+                channels=[]
+                for j in (0,2):
+                    word=4*tile+j+lane//16
+                    row=4*(4*tile+j)+lane//4
+                    index=row*4+lane%4
+                    self.assertEqual(index,16*word+lane%16)
+                    channels.append(word)
+                    addresses.append(index)
+                self.assertEqual(channels,[4*tile+lane//16,4*tile+2+lane//16])
+            self.assertEqual(sorted(addresses),list(range(64*tile,64*(tile+1))))
+        writers=[16*y+x for y in range(8) for x in range(16) if 16*y+x<80]
+        self.assertEqual(writers,list(range(80)))
+
+    def test_depth_gather(self):
+        from depth_gather import component, stencil
+        for dx,dy in ((0,0),(1,0),(0,1),(1,1)):
+            taps=[]
+            for i in range(4):
+                x=dx if i%2 else -1
+                y=dy if i//2 else -1
+                taps.append([(x,y+1),(x+1,y+1),(x+1,y),(x,y)])
+            for i in range(4):
+                x,y=i%2,i//2
+                self.assertEqual(taps[i][component(1-x,1-y)],(dx*x,dy*y))
+                for c,(u,v) in enumerate(((-1,-1),(1,-1),(-1,1),(1,1))):
+                    self.assertEqual(taps[c][stencil(x,y,c,dx,dy)],(dx*x+u,dy*y+v))
+
     def test_paired_tail_trials(self):
         cfg={'revision':E26B,'variants':{'785':{'variant':'758-weights','id':758}}}
         self.assertEqual(trial_route(cfg),['--expect','fused-785-pair'])
@@ -30,6 +111,11 @@ class ReplayTests(unittest.TestCase):
         feature={'variant':'783-words','id':783}
         cfg={'revision':E26B,'variants':{'784':feature}}
         self.assertEqual(trial_route(cfg),['--expect','fused-785-pair'])
+        for tag in ('linear','ahead','stage','gather','stagedgather'):
+            trial=dict(cfg,variants={'784':dict(feature,variant='783-'+tag)})
+            self.assertEqual(trial_route(trial),['--expect','fused-785-pair'])
+            with self.assertRaises(ValueError):
+                trial_route(dict(trial,revision='unverified'))
         for bad in (dict(cfg,paired=True),dict(cfg,graph='reuse'),dict(cfg,variants={'785':feature}),
                     dict(cfg,variants={'784':dict(feature,id=758)})):
             with self.assertRaises(ValueError):
