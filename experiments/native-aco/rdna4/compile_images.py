@@ -22,6 +22,7 @@ RETAINED = {'783-stagedgather':'feature-pair','758-omit1':'tail-pair','736-omit1
             '759-ultra':'tail-compose-w3440'}
 COMPILERS = {'image-control':'4576d06ffaf287a20e248d274f067fef5041a74d80551b0668664caa3c5ff311',
              'image-narrow':'ebc7de0923b40d21ffecb734a7ebf38482a630d2cb9666c51511a0de89b2e317',
+             'image-desc':'79b44cc9bd0766bf0ceb3e1c2485d86871ffefe925540f521fcc63b8949ecfa5',
              'image-words':'f851c3f4098a1d57249c5fb24769f424ad51f847506a47575a1389aba5fb4dc6'}
 MATRIX = 'd2feb55261861e9de43ce39c525e74c4345ea151826714703685f8a1b72b5406'
 
@@ -96,7 +97,7 @@ def build(fixtures, out, labels):
     for label in labels:
         if not re.fullmatch(r'(?:736|758|783)-(?:dual|camera)|734(?:-fast|-center)?|736(?:-omit1)?|745|'
                             r'758(?:-plain|-mix16|-EAGER_COLOR|-LOCAL_MIX|-omit[12]|-octets|-equal|-rows|-block|-packed|-pitch(19|20|24)|-select|-weights|-joint|-loop|-control|-narrow)?|'
-                            r'759(?:-1080|-ultra)?|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch|-neighbors|-omit[12]|-block|-geometry|-compact|-offsets|-sparse|-matrix2?|-dot[48]|-trim|-control|-words|-both|-linear|-ahead|-stage|-gather|-stagedgather)?',label):
+                            r'759(?:-1080|-ultra)?|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch|-neighbors|-omit[12]|-block|-geometry|-compact|-offsets|-sparse|-matrix2?|-dot[48]|-trim|-control|-words|-both|-linear|-ahead|-stage|-gather|-stagedgather|-hoist|-quadd|-rowd|-quadflag)?',label):
             raise ValueError(label)
         rid = int(label.split('-')[0])
         folder = out/label
@@ -158,12 +159,17 @@ def build(fixtures, out, labels):
         cfg = json.loads((driver/'compile-only.json').read_bytes())
         library=driver/'libvulkan_radeon.so'
         if label in ('783-control','783-words','783-both','783-linear','783-ahead','783-stage',
-                     '783-gather','783-stagedgather','758-control','758-narrow'):
+                     '783-gather','783-stagedgather','783-hoist','783-quadd','783-rowd','783-quadflag',
+                     '758-control','758-narrow'):
             version='image-control' if label.endswith('-control') else 'image-narrow' if rid==758 else 'image-words'
+            if label=='783-hoist':
+                if b.sha(spv.read_bytes())!=pins['783-stagedgather']['spv']:
+                    raise ValueError('descriptor reuse requires the frozen E65 shader')
+                version='image-desc'
             library=b.ROOT/'obj/gfx12/images/compiler'/version/'pool-radv.so'
             if b.sha(library.read_bytes())!=COMPILERS[version]:
                 raise ValueError('unrecognized experimental image compiler')
-            if version=='image-words' and b.sha((out/'783-control/public.elf').read_bytes())!=MATRIX:
+            if version in ('image-words','image-desc') and b.sha((out/'783-control/public.elf').read_bytes())!=MATRIX:
                 raise ValueError('rebuild and verify the image compiler control first')
             if version=='image-narrow' and b.sha((out/'758-control/public.elf').read_bytes())!=pins['758-omit1']['sha256']:
                 raise ValueError('rebuild and verify the tail compiler control first')

@@ -24,6 +24,6 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fixtures',required=True,type=Path)
     names=['image-control','image-words','image-narrow']
-    parser.add_argument('--versions',choices=names,default=names,nargs='+')
+    parser.add_argument('--versions',choices=names+['image-desc'],default=names,nargs='+')
     args=parser.parse_args()
     build(args.fixtures.resolve(),args.versions)

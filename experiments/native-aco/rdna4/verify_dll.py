@@ -4,8 +4,9 @@ import ctypes as c
 import json
 from pathlib import Path
 import re
+import subprocess
 
-from candidate import ROOT, OUT, E26B_DLL, digest
+from candidate import ROOT, OUT, E26B, E26B_DLL, REBASED, REBASED_DLL, digest, paired_trial
 from replay import require
 
 
@@ -34,11 +35,21 @@ def verify_dll(path, *, experiment=None):
     return _verify(path,entries)
 
 
+def e26b_slots():
+    entries=slots()
+    # main changed both Navi 31 tails after the E26b experiments. Compare
+    # archival DLLs against their original bytes, including these slots.
+    for rid in (1758,1759):
+        name=entries[rid].relative_to(ROOT).as_posix()
+        entries[rid]=subprocess.check_output(['git','show',E26B+':'+name],cwd=ROOT)
+    return entries
+
+
 def verify_e26b(path, *, experiment=None):
     """Historical 785 trials also need the exact pre-E65 producer in 784."""
     if experiment is None:
         require(digest(path)==E26B_DLL,'unrecognized E26b control')
-    entries=slots()
+    entries=e26b_slots()
     if experiment is None or experiment[0]!=784:
         original=OUT/'images/783-sparse/public.elf'
         pin=json.loads(Path(__file__).with_name('images.json').read_bytes())['783-sparse']['sha256']
@@ -52,9 +63,20 @@ def verify_e26b(path, *, experiment=None):
     return _verify(path,entries)
 
 
+def verify_trial(cfg, plugin, base=None):
+    slot,info=paired_trial(cfg)
+    elf=OUT/'images'/info['variant']/'public.elf'
+    require(info['sha256']==digest(elf) and cfg['plugin']==digest(plugin),'trial identity changed')
+    control,check=(REBASED_DLL,verify_dll) if cfg['revision']==REBASED else (E26B_DLL,verify_e26b)
+    if base is not None:
+        require(digest(base)==control,'wrong paired control DLL')
+        check(base)
+    return control,check(plugin,experiment=(slot,elf))
+
+
 def verify_pair_fault(path,elf,missing):
     require(missing in (None,784,785,786),'invalid negative control')
-    entries=slots()
+    entries=e26b_slots()
     entries[784]=elf
     return _verify(path,entries,missing)
 
@@ -84,11 +106,11 @@ def _verify(path,entries,missing=None):
             if rid==missing:
                 require(not entry and c.get_last_error()==1814,(rid,'expected missing RCDATA name'))
                 continue
-            require(entry and size(handle,entry)==file.stat().st_size,(rid,file,'missing or wrong size'))
+            data=file if isinstance(file,bytes) else file.read_bytes()
+            require(entry and size(handle,entry)==len(data),(rid,'missing or wrong size'))
             block=resource(handle,entry)
             address=lock(block) if block else None
-            require(address and c.string_at(address,size(handle,entry))==file.read_bytes(),
-                    (rid,file,'RCDATA mismatch'))
+            require(address and c.string_at(address,len(data))==data,(rid,'RCDATA mismatch'))
     finally:
         free(handle)
     return len(entries)-int(missing is not None)

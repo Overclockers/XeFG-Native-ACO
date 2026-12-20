@@ -162,7 +162,56 @@ def prefetch(src):
     return ''.join(lines)
 
 
+def grouped_d(src, width):
+    """Keep each C.a bit. Only skip D when every pixel in the group can skip."""
+    if width not in (2,4) or src.count('OpImageWrite %53 ')!=4:
+        raise ValueError('unexpected projection group')
+    writes=[]
+    for i in range(4):
+        coord=2279+i*8
+        store=f'               OpImageWrite %53 %{coord} %{coord+7} NonPrivateTexel'
+        old=(f'OpSelectionMerge %p{i}_join None\n'
+             f'OpBranchConditional %p{i}_yes %p{i}_join %p{i}_writes\n'
+             f'%p{i}_writes = OpLabel\n{store}\nOpBranch %p{i}_join\n%p{i}_join = OpLabel\n')
+        if src.count(old)!=1 or src.count(f'%p{i}_join')!=4:
+            raise ValueError(f'changed D block {i}')
+        writes.append(store)
+        new=''
+        if len(writes)==width:
+            condition=f'%p{i-width+1}_yes'
+            for j in range(i-width+2,i+1):
+                new+=f'%skipD{j} = OpLogicalAnd %100 {condition} %p{j}_yes\n'
+                condition=f'%skipD{j}'
+            new+=old.replace(f'%p{i}_yes',condition).replace(store,'\n'.join(writes))
+            writes=[]
+        src=src.replace(old,new)
+    return src
+
+
+def shared_marker(src):
+    """E69: if any pixel needs D, store and consume the original D for all four."""
+    marker='OpSelectionMerge %p3_join None\n'
+    if src.count(marker)!=1 or src.count('OpBranchConditional %skipD3 ')!=1:
+        raise ValueError('expected the single E67 branch')
+    block='%quadAlpha = OpSelect %18 %skipD3 %208 %666\n'
+    for i in range(4):
+        coord=2279+8*i
+        alpha=f'%p{i}_alpha = OpSelect %18 %p{i}_yes %208 %666\n'
+        write=(f'%p{i}_c = OpCompositeInsert %36 %p{i}_alpha %{coord+5} 3\n'
+               f'               OpImageWrite %54 %{coord} %p{i}_c NonPrivateTexel\n')
+        if src.count(alpha+write)!=1:
+            raise ValueError(f'unexpected C writer {i}')
+        src=src.replace(alpha+write,'')
+        block+=write.replace(f'%p{i}_alpha','%quadAlpha')
+    return src.replace(marker,block+marker)
+
+
 def transform(src, mode):
+    if mode=='quadflag':
+        return shared_marker(transform(src,'quadd'))
+    if mode in ('hoist','quadd','rowd'):
+        shader=transform(src,'stagedgather')
+        return shader if mode=='hoist' else grouped_d(shader,4 if mode=='quadd' else 2)
     if mode in ('gather','stagedgather'):
         from depth_gather import gather
         return gather(transform(src,'stage' if mode=='stagedgather' else 'both'))

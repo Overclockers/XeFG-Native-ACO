@@ -12,7 +12,7 @@ from pair_evidence import image
 from replay import PINS, require
 from traffic_evidence import read, rebuild, validate
 from variable import segments
-from verify_dll import verify_dll, verify_e26b, verify_pair_fault
+from verify_dll import verify_e26b, verify_pair_fault
 
 VARIANT='783-stagedgather'
 HOST=OUT/'host60/street.exe'
@@ -181,7 +181,8 @@ def evaluate(base,out,package,original=None,cumulative_repeat=None):
     if package:
         require(not blockers,blockers)
         release=OUT/'E65/bin'/DLL
-        require(verify_dll(release)==info['checked_slots'],'shipping resources differ')
+        elf=Path(__file__).resolve().parents[1]/'elf/feature-pair.elf'
+        require(verify_e26b(release,experiment=(784,elf))==info['checked_slots'],'archival E65 resources differ')
         bundle(package,release,base,'E65')
 
 

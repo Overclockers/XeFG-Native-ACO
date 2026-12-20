@@ -6,7 +6,7 @@ import statistics
 import subprocess
 import sys
 
-from candidate import OUT, DLL, digest, E26B_DLL, PAIR_TRIALS, paired_trial
+from candidate import OUT, DLL, digest, PAIR_TRIALS, paired_trial
 from replay import require
 
 HERE=Path(__file__).resolve().parent
@@ -43,21 +43,17 @@ def trial_route(cfg, width=None):
 
 
 def repeat_uncertain(folder, name, runtime, host, base):
-    """Append at most one independent confirmation of unresolved E26b loads."""
+    """Append at most one independent confirmation of unresolved paired loads."""
     from acceptance import timed, primary
-    from verify_dll import verify_e26b
+    from verify_dll import verify_trial
     full=folder/(name+'-confirm')
     repeat=folder/(name+'-repeat')
     build=OUT/name
     cfg=json.loads((build/'build.json').read_bytes())
-    slot,info=paired_trial(cfg)
     plugin=build/'bin'/DLL
-    elf=OUT/'images'/info['variant']/'public.elf'
-    require(digest(base)==E26B_DLL and cfg['plugin']==digest(plugin) and not cfg['probe']
-            and digest(elf)==info['sha256'],'E26b replay identity changed')
-    verify_e26b(base)
-    verify_e26b(plugin,experiment=(slot,elf))
-    pins,_,report=timed(full,E26B_DLL,cfg['plugin'],3840)
+    require(not cfg['probe'],'probe cannot be timed')
+    control,_=verify_trial(cfg,plugin,base)
+    pins,_,report=timed(full,control,cfg['plugin'],3840)
     require(pins['host']==digest(host) and set(report)=={'idle','light','heavy','async'},
             'wrong host or incomplete first confirmation')
     loads=[k for k in pins['loads'] if not report[k]['fg_mean']['repeatable_gain']]
@@ -72,7 +68,7 @@ def repeat_uncertain(folder, name, runtime, host, base):
     loss=any(v['repeatable_loss'] for s in final.values() for v in s.values())
     status='regression' if loss else 'inconclusive'
     if not loss and all(s['fg_mean']['repeatable_gain'] for s in final.values()):
-        primary(full,E26B_DLL,cfg['plugin'],repeat=repeat)
+        primary(full,control,cfg['plugin'],repeat=repeat)
         status='needs-audit'
     return dict(name=name,dll=cfg['plugin'],repeat={k:v['fg_mean'] for k,v in final.items()},status=status)
 
@@ -85,11 +81,8 @@ def screen(folder, name, runtime, host, base, width=None):
     require(cfg['variants'] or cfg.get('graph') in ('reuse','barriers'),'missing candidate identity')
     route=trial_route(cfg,width)
     if set(cfg['variants']) in ({'784'},{'785'}):
-        from verify_dll import verify_e26b
-        slot,info=paired_trial(cfg)
-        require(digest(base)==E26B_DLL,'wrong E26b control DLL')
-        verify_e26b(base)
-        verify_e26b(plugin,experiment=(slot,OUT/'images'/info['variant']/'public.elf'))
+        from verify_dll import verify_trial
+        verify_trial(cfg,plugin,base)
     for rid,variant in cfg['variants'].items():
         image=OUT/'images'/variant['variant']
         require(variant['sha256']==digest(image/'public.elf'), 'unexpected kernel')
@@ -141,7 +134,7 @@ def main():
     p.add_argument('--host',default=OUT/'host/street.exe',type=Path)
     p.add_argument('--base',default=OUT/'base/bin'/DLL,type=Path)
     p.add_argument('--width',type=int,choices=[1920,3440])
-    p.add_argument('--repeat',action='store_true',help='Recheck unresolved loads in an existing E26b study')
+    p.add_argument('--repeat',action='store_true',help='Recheck unresolved loads in an existing paired study')
     p.add_argument('names',nargs='+')
     a=p.parse_args()
     require(len(a.names)==len(set(a.names)) and all(s.isalnum() for s in a.names),'candidate names')

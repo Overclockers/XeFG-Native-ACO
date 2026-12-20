@@ -19,13 +19,20 @@ VARIANTS={'E61':'783-linear','E62':'783-ahead','E63':'783-stage',
           'E64':'783-gather','E65':'783-stagedgather'}
 
 
-def rebuild(name):
+def rebuild(name, directory='recheck60'):
     src=OUT/'images'/name
-    other=OUT/'recheck60'/name
+    other=OUT/directory/name
     for artifact in ('mapped.spv','body.bin','public.elf'):
         require((src/artifact).read_bytes()==(other/artifact).read_bytes(),(name,artifact))
     info=read(src/'manifest.json')
-    require(info==read(other/'manifest.json') and info['spv']==digest(src/'mapped.spv')
+    rebuilt=read(other/'manifest.json')
+    # E65 became a pinned resource after its original trial. Only its new
+    # expectation field can differ. Check it against the shipping pin.
+    if name=='783-stagedgather' and info['expected'] is None and rebuilt['expected'] is not None:
+        pin=read(Path(__file__).with_name('images.json'))[name]['sha256']
+        require(rebuilt['expected']==info['sha256']==pin,name)
+        rebuilt=dict(rebuilt,expected=None)
+    require(info==rebuilt and info['spv']==digest(src/'mapped.spv')
             and info['body']==digest(src/'body.bin') and info['sha256']==digest(src/'public.elf'),src)
     def rounding_points(path):
         text=path.read_text()
@@ -111,9 +118,9 @@ def sensitivity(trace):
         yield out
 
 
-def validate(folder,host,plugin,loads,trace=False,scene='walk'):
+def validate(folder,host,plugin,loads,trace=False,scene='walk',*,control=E26B_DLL):
     cfg=read(folder/'pins.json')
-    require(cfg['plugins']=={'U':PINS['master.dll'],'A':E26B_DLL,'B':plugin}
+    require(cfg['plugins']=={'U':PINS['master.dll'],'A':control,'B':plugin}
             and cfg['host']==digest(host) and cfg['inputs']==PINS and cfg['n']==4
             and cfg['fmt']==24 and cfg['dimensions']==[3840,2160,2560,1440]
             and not any(cfg[k] for k in ('flags','profile','reset','switch','fail_test',

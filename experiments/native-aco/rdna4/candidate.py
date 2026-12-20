@@ -17,21 +17,26 @@ BASELINE = '2e8290e048cbb691be1ff251614fe93f1c1642a5'
 CONTROL = 'c1606c16b4936dfcd170ff956dc2248f6690a8a6'
 E45D = '0df999f7ed3537711f7753368eca47344bea4f9c'
 E26B = '8ff4ab1f94fb4dc55b52007c42fc6a931868abbc'
+REBASED = '0a618c337d12ea1b06cc7e8834d500de53ebdb33'
+REBASED_DLL = 'd3d71ab222ff97dc89d1069064b604774893549f82b045b9b47a860b92f46579'
+REBASED_FEATURES = ('783-hoist','783-quadd','783-rowd','783-quadflag')
 PAIR_TAILS = ('758-weights','758-select','758-joint','758-loop','758-narrow')
 PAIR_FEATURES = ('783-matrix','783-matrix2','783-dot4','783-dot8','783-trim','783-words','783-both',
                  '783-linear','783-ahead','783-stage','783-gather','783-stagedgather')
 PAIR_TRIALS = {**dict.fromkeys(PAIR_TAILS,(758,785,'tail-pair')),
-               **dict.fromkeys(PAIR_FEATURES,(783,784,'feature-pair'))}
+               **dict.fromkeys(PAIR_FEATURES+REBASED_FEATURES,(783,784,'feature-pair'))}
 E26B_DLL = '1d632e31d79f082388b8374e3ea01a1de3f4e0ae95209f74ed68f860814f7635'
 
 
 def paired_trial(cfg):
     """Validate the template, actual numeric resource and archived product revision."""
-    if (cfg.get('revision')!=E26B or cfg.get('paired') or cfg.get('extents') or cfg.get('graph')
+    if (cfg.get('paired') or cfg.get('extents') or cfg.get('graph')
             or cfg.get('fault') or len(cfg['variants'])!=1):
-        raise ValueError('Expected an isolated E26b build')
+        raise ValueError('Expected an isolated paired build')
     (key,info),=cfg['variants'].items()
     template,slot,_=PAIR_TRIALS[info['variant']]
+    if cfg.get('revision')!=(REBASED if info['variant'] in REBASED_FEATURES else E26B):
+        raise ValueError('Wrong paired trial revision')
     if key!=str(slot) or info['id']!=template:
         raise ValueError('Unexpected paired resource mapping')
     return slot,info
@@ -43,17 +48,19 @@ def digest(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
 
-def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, baseline=False, paired=False, specialized=False, control=False, extents=None, dependencies=None):
+def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, baseline=False, paired=False, specialized=False, control=False, extents=None, dependencies=None, projection_masks=False):
     if not name.isalnum():
         raise ValueError(name)
     paired=paired or specialized
     deps=dependencies.resolve() if dependencies else ROOT
     isolated=bool(set(variants).intersection(PAIR_TRIALS))
+    if projection_masks and not (probe and isolated and variants[0] in REBASED_FEATURES):
+        raise ValueError('Projection masks require a rebased paired probe')
     trial_fault=(len(variants)==1 and variants[0] in PAIR_FEATURES and not probe
                  and fault in ('missing784','missing785','missing786','decline785','copy'))
     if isolated and (len(variants)!=1 or paired or control or (fault and not trial_fault)
                      or baseline or graph or extents):
-        raise ValueError('Use one E26b pair resource in isolation')
+        raise ValueError('Use one paired resource in isolation')
     extent_faults={'missing787':1920,'missing788':3440}
     if fault in extent_faults and (not extents or extent_faults[fault] not in extents):
         raise ValueError('Inject a failure only for an enabled extent')
@@ -89,7 +96,9 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
     source.mkdir(parents=True, exist_ok=False)
     aco = Path('experiments/native-aco')
     projects=('dlssg-to-xefg.sln','dlssg-to-xefg.vcxproj')
-    revision=E26B if isolated else BASELINE if baseline else E45D if extents else CONTROL if control or variants or graph or fault else None
+    revision=BASELINE if baseline else E45D if extents else CONTROL if control or variants or graph or fault else None
+    if isolated:
+        revision=REBASED if variants[0] in REBASED_FEATURES else E26B
     if revision:
         if baseline and (variants or fault or graph or control):
             raise ValueError('The frozen source cannot be combined with candidate edits')
@@ -219,6 +228,13 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
         replaced[rid] = info
     if extents and probe:
         shutil.copyfile(ROOT/aco/'LayerProbe.h',source/aco/'LayerProbe.h')
+    if projection_masks:
+        header=source/aco/'ProjectionAudit.h'
+        text=header.read_text()
+        anchor='if (!hits) continue;'
+        if text.count(anchor)!=1:
+            raise ValueError('Projection audit hook changed')
+        header.write_text(text.replace(anchor,anchor+'\n'+Path(__file__).with_name('projection_masks.cpp.inc').read_text()))
     flags = ['/I"'+str(deps/'third_party'/s)+'"' for s in ['Vulkan-Headers/include','dxil-spirv']]
     if probe:
         flags.append('/DXEFG_LAYER_PROBE')
@@ -233,6 +249,8 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
     info = dict(plugin=digest(build_dir/'bin'/DLL), probe=probe, variants=replaced, fault=fault, graph=graph, paired=paired,extents=extents,
                 revision=revision or subprocess.check_output(
                     ['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip())
+    if projection_masks:
+        info['projection_masks']=digest(header)
     (build_dir/'build.json').write_text(json.dumps(info, indent=2))
     print(name, info['plugin'])
 
@@ -245,6 +263,7 @@ if __name__ == '__main__':
     p.add_argument('--dependencies',type=Path,help='Optional checkout with built dxil-spirv and submodule headers')
     p.add_argument('--msbuild',default='MSBuild.exe')
     p.add_argument('--probe',action='store_true')
+    p.add_argument('--projection-masks',action='store_true',help='Count per-thread projection predicates in a separate audit')
     p.add_argument('--baseline',action='store_true')
     p.add_argument('--control',action='store_true',help='E25 control before paired projections')
     p.add_argument('--paired',action='store_true')

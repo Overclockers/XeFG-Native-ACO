@@ -1,0 +1,64 @@
+[
+  {
+    "name": "E67",
+    "dll": "63ab08be7314c8bf29736ca8c6959fd7560a347aa063dcc19b81e9e4522a78da",
+    "repeat": {
+      "async": {
+        "control": 0.01469133333333339,
+        "saved": [
+          0.020829333333332478,
+          -0.013452499999999645,
+          0.032651500000000055,
+          0.02891099999999991
+        ],
+        "mean": 0.0172348333333332,
+        "repeatable_gain": false,
+        "repeatable_loss": false
+      },
+      "heavy": {
+        "control": 0.006631249999999866,
+        "saved": [
+          0.0048836666666667305,
+          0.01816716666666629,
+          0.013288333333333568,
+          0.011808333333333643
+        ],
+        "mean": 0.012036875000000058,
+        "repeatable_gain": false,
+        "repeatable_loss": false
+      },
+      "idle": {
+        "control": 0.003761416666666406,
+        "saved": [
+          0.006818083333333558,
+          0.014371166666666824,
+          0.02330874999999999,
+          0.01721308333333349
+        ],
+        "mean": 0.015427770833333465,
+        "repeatable_gain": true,
+        "repeatable_loss": false
+      }
+    },
+    "status": "inconclusive"
+  },
+  {
+    "name": "E69",
+    "dll": "0bbcc9d3356cd111f7b5decfd3346eea31e2c42face174b1682d08729304f71c",
+    "repeat": {
+      "async": {
+        "control": 0.06018341666666682,
+        "saved": [
+          0.02972058333333294,
+          -0.0001465833333336164,
+          -0.03575124999999968,
+          0.00624958333333403
+        ],
+        "mean": 1.8083333333418494e-05,
+        "repeatable_gain": false,
+        "repeatable_loss": false
+      }
+    },
+    "status": "inconclusive"
+  }
+]

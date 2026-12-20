@@ -15,6 +15,70 @@ from study import trial_route
 
 
 class ReplayTests(unittest.TestCase):
+    def test_rebased_trial_control(self):
+        from candidate import REBASED, REBASED_FEATURES
+        for tag in REBASED_FEATURES:
+            cfg=dict(revision=REBASED,variants={'784':dict(variant=tag,id=783)})
+            self.assertEqual(trial_route(cfg),['--expect','fused-785-pair'])
+            with self.assertRaises(ValueError):
+                trial_route(dict(cfg,revision=E26B))
+        with self.assertRaises(ValueError):
+            trial_route(dict(cfg,variants={'784':dict(variant='783-stagedgather',id=783)}))
+
+    def test_grouped_projection_masks(self):
+        from descriptor_evidence import write_counts
+        from projection import grouped_d
+        src=''.join(f'OpSelectionMerge %p{i}_join None\n'
+                    f'OpBranchConditional %p{i}_yes %p{i}_join %p{i}_writes\n'
+                    f'%p{i}_writes = OpLabel\n'
+                    f'               OpImageWrite %53 %{2279+8*i} %{2286+8*i} NonPrivateTexel\n'
+                    f'OpBranch %p{i}_join\n%p{i}_join = OpLabel\n' for i in range(4))
+        for width in (2,4):
+            text=grouped_d(src,width)
+            self.assertEqual(text.count('OpBranchConditional'),4//width)
+            for mask in range(16):
+                bits={f'%p{i}_yes':bool(mask & (1<<i)) for i in range(4)}
+                writes=[]
+                for line in text.splitlines():
+                    ops=line.split()
+                    if 'OpLogicalAnd' in ops:
+                        bits[ops[0]]=bits[ops[4]] and bits[ops[5]]
+                    elif ops[0]=='OpBranchConditional':
+                        skip=bits[ops[1]]
+                    elif ops[0]=='OpImageWrite' and not skip:
+                        writes.append((int(ops[2][1:])-2279)//8)
+                expected=[i for i in range(4) if not all(mask & (1<<j)
+                          for j in range(i//width*width,i//width*width+width))]
+                self.assertEqual(writes,expected)
+                counts=write_counts([int(i==mask) for i in range(16)])
+                self.assertEqual(counts['pixel'],4-mask.bit_count())
+                self.assertEqual(counts['row' if width==2 else 'quad'],len(writes))
+            with self.assertRaises(ValueError):
+                grouped_d(src.replace('%2286','%9999'),width)
+        with self.assertRaises(ValueError):
+            write_counts([1]*15)
+        with self.assertRaises(ValueError):
+            build('BadMask',['783-quadd'],None,None,projection_masks=True)
+
+    def test_shared_projection_marker(self):
+        from projection import shared_marker
+        stores=''.join(f'%p{i}_alpha = OpSelect %18 %p{i}_yes %208 %666\n'
+                       f'%p{i}_c = OpCompositeInsert %36 %p{i}_alpha %{2284+8*i} 3\n'
+                       f'               OpImageWrite %54 %{2279+8*i} %p{i}_c NonPrivateTexel\n'
+                       for i in range(4))
+        branch='OpSelectionMerge %p3_join None\nOpBranchConditional %skipD3 %p3_join %p3_writes\n'
+        code=shared_marker(stores+branch)
+        self.assertEqual(code.count('OpSelect %18 %skipD3 '),1)
+        self.assertEqual(code.count('OpCompositeInsert %36 %quadAlpha '),4)
+        self.assertTrue(code.endswith(branch))
+        with self.assertRaises(ValueError):
+            shared_marker(stores.replace('%2284','%222')+branch)
+        for mask in range(16):
+            c=[1,2,3,4]
+            d=[x if mask & (1<<i) else x+4 for i,x in enumerate(c)]
+            materialized=d if mask!=15 else None
+            self.assertEqual([c[i] if mask==15 else materialized[i] for i in range(4)],d)
+
     def test_direct_intervals(self):
         from traffic_evidence import phase_times, longest_batch
         data=[['rate',2000]]+[['ticks',i,0,10,11,15,17,23,26,34,39] for i in range(65)]
