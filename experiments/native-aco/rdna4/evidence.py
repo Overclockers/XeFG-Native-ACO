@@ -84,7 +84,8 @@ def verify(folder,cfg):
 
 def collect(dest,folders,trace=OUT/'probe/long/profile.txt'):
     dest.mkdir(exist_ok=True,parents=True)
-    dump(dest/'profile-4k.csv',physical(trace))
+    if trace is not None:
+        dump(dest/'profile-4k.csv',physical(trace))
     experiments=[]
     runs=[]
     tests=[]
@@ -135,8 +136,10 @@ def collect(dest,folders,trace=OUT/'probe/long/profile.txt'):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--out',type=Path,default=HERE.parent/'results/gfx1201')
-    p.add_argument('--trace',type=Path,default=OUT/'probe/long/profile.txt',
+    group=p.add_mutually_exclusive_group()
+    group.add_argument('--trace',type=Path,default=OUT/'probe/long/profile.txt',
                    help='4x UHD physical replay check-B.txt or the original sparse trace')
+    group.add_argument('--no-trace',action='store_true',help='Omit profile data for a Release-only series')
     p.add_argument('folders',nargs='+',type=Path)
     args=p.parse_args()
-    collect(args.out,args.folders,args.trace)
+    collect(args.out,args.folders,None if args.no_trace else args.trace)

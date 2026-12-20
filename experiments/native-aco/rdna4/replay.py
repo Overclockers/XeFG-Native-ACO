@@ -10,7 +10,7 @@ import shutil
 import statistics as st
 import subprocess
 
-from candidate import ROOT, OUT, DLL, digest
+from candidate import ROOT, OUT, DLL, digest, paired_trial
 
 REPLAY = Path(__file__).resolve().parents[1]/'rdna3/replay'
 PINS = {name: h for h, name in (line.split() for line in
@@ -118,10 +118,17 @@ def execute(args):
         require(args.profile in ('tensors','physical','projections','combined') and args.n==4 and
                 args.size==[3840,2160,2560,1440] and not args.flags,'paired audit mode')
         build=json.loads((args.test.resolve().parents[1]/'build.json').read_bytes())
-        producer='783-sparse' if args.paired=='offsets' else '783-omit1'
-        require(build['paired'] and build['probe'] and build['plugin']==digest(args.test)
-                and {k:v['variant'] for k,v in build['variants'].items()}==
-                    {'784':producer,'785':'758-omit1','786':'736-omit1'},'paired build identity')
+        require(build['probe'] and build['plugin']==digest(args.test),'paired probe identity')
+        if args.paired=='trial':
+            from verify_dll import verify_dll
+            slot,info=paired_trial(build)
+            elf=OUT/'images'/info['variant']/'public.elf'
+            require(info['sha256']==digest(elf),'candidate ELF changed')
+            verify_dll(args.test,experiment=(slot,elf))
+        else:
+            producer='783-sparse' if args.paired=='offsets' else '783-omit1'
+            require(build['paired'] and {k:v['variant'] for k,v in build['variants'].items()}==
+                        {'784':producer,'785':'758-omit1','786':'736-omit1'},'paired build identity')
     require(not args.fixed_phases or (args.n==4 and args.size==[3840,2160,2560,1440]
             and not args.flags and args.scene=='walk' and args.fmt==24 and not args.reset
             and not args.switch and not args.fail_test and not args.fallback), 'fixed 4x schedule required')
@@ -321,7 +328,7 @@ def parser():
     p.add_argument('--reset',action='store_true')
     p.add_argument('--switch',action='store_true')
     p.add_argument('--fixed-phases',action='store_true',help='Declare the offline 4x phase sequence for E28')
-    p.add_argument('--paired',nargs='?',const='plain',default=False,choices=['plain','offsets'],
+    p.add_argument('--paired',nargs='?',const='plain',default=False,choices=['plain','offsets','trial'],
                    help='Audit the exact 784 / 785 / 786 dispatch mapping')
     p.add_argument('--fusion',choices=['E17','E18','E19','E30'],help='Audit a specific dispatch substitution')
     p.add_argument('--fail-test',action='store_true')

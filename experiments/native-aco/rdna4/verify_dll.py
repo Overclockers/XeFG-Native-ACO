@@ -24,7 +24,7 @@ def slots():
     return entries
 
 
-def verify_dll(path):
+def verify_dll(path, *, experiment=None):
     kernel=c.WinDLL('kernel32',use_last_error=True)
     ptr=c.c_void_p
     def bind(name,result,*args):
@@ -39,6 +39,10 @@ def verify_dll(path):
     size=bind('SizeofResource',c.c_uint,ptr,ptr)
     free=bind('FreeLibrary',c.c_int,ptr)
     entries=slots()
+    if experiment is not None:
+        rid,file=experiment
+        require(rid in entries and file.is_file(),(rid,file))
+        entries[rid]=file
     # LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE.
     # Do not load imports, execute DllMain, or create a device.
     handle=load(str(path.resolve()),None,0x60)

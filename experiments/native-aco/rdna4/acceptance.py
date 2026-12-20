@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import zipfile
 
-from candidate import DLL, OUT, digest
+from candidate import DLL, OUT, E26B_DLL, digest
 from evidence import dump
 from matrix import cases
 from replay import PINS, check_route, images, require, rows, compare, metrics
@@ -71,6 +71,8 @@ def matrix(root, release, widths=()):
 
 def timed(folder, base, release, width, n=4, samples=480):
     size,expected,control=EXTENTS[width]
+    if base==E26B_DLL and width==3840 and n==4:
+        control='fused-785-pair'
     if n!=4:
         require(width in (3840,2560) and n in (2,3,5,6),'unsupported multiplier check')
         expected=control='fused-758-plain' if width==3840 else 'fused=false'

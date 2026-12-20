@@ -6,7 +6,7 @@ import statistics
 import subprocess
 import sys
 
-from candidate import OUT, DLL, digest
+from candidate import OUT, DLL, digest, E26B_DLL, PAIR_TRIALS, paired_trial
 from replay import require
 
 HERE=Path(__file__).resolve().parent
@@ -15,6 +15,10 @@ HERE=Path(__file__).resolve().parent
 def trial_route(cfg, width=None):
     require(not cfg.get('fault'),'fault builds cannot be timed')
     names={v['variant'] for v in cfg['variants'].values()}
+    if names.intersection(PAIR_TRIALS):
+        paired_trial(cfg)
+        require(width is None,'paired trial is 4K only')
+        return ['--expect','fused-785-pair']
     if cfg.get('extents'):
         routes={1920:('787','759-1080','1080','1280','720'),3440:('788','759-ultra','1440','2293','960')}
         enabled=cfg['extents']
@@ -38,6 +42,41 @@ def trial_route(cfg, width=None):
     return ['--expect','fused-758-plain']
 
 
+def repeat_uncertain(folder, name, runtime, host, base):
+    """Append at most one independent confirmation of unresolved E26b loads."""
+    from acceptance import timed, primary
+    from verify_dll import verify_dll
+    full=folder/(name+'-confirm')
+    repeat=folder/(name+'-repeat')
+    build=OUT/name
+    cfg=json.loads((build/'build.json').read_bytes())
+    slot,info=paired_trial(cfg)
+    plugin=build/'bin'/DLL
+    elf=OUT/'images'/info['variant']/'public.elf'
+    require(digest(base)==E26B_DLL and cfg['plugin']==digest(plugin) and not cfg['probe']
+            and digest(elf)==info['sha256'],'E26b replay identity changed')
+    verify_dll(base)
+    verify_dll(plugin,experiment=(slot,elf))
+    pins,_,report=timed(full,E26B_DLL,cfg['plugin'],3840)
+    require(pins['host']==digest(host) and set(report)=={'idle','light','heavy','async'},
+            'wrong host or incomplete first confirmation')
+    loads=[k for k in pins['loads'] if not report[k]['fg_mean']['repeatable_gain']]
+    require(loads and not repeat.exists(),'unneeded or duplicate confirmation')
+    cmd=[sys.executable,'-B',HERE/'replay.py','--out',repeat,'--base',base,'--host',host,
+         '--test',plugin,'--runtime',runtime,*trial_route(cfg),
+         '--samples','480','--verify','480','--loads',*loads]
+    with (folder/(name+'-repeat.txt')).open('xb') as log:
+        subprocess.run(cmd,stdout=log,stderr=subprocess.STDOUT,check=True)
+    final=json.loads((repeat/'summary.json').read_bytes())
+    require(set(final)==set(loads),'incomplete confirmation')
+    loss=any(v['repeatable_loss'] for s in final.values() for v in s.values())
+    status='regression' if loss else 'inconclusive'
+    if not loss and all(s['fg_mean']['repeatable_gain'] for s in final.values()):
+        primary(full,E26B_DLL,cfg['plugin'],repeat=repeat)
+        status='needs-audit'
+    return dict(name=name,dll=cfg['plugin'],repeat={k:v['fg_mean'] for k,v in final.items()},status=status)
+
+
 def screen(folder, name, runtime, host, base, width=None):
     build=OUT/name
     cfg=json.loads((build/'build.json').read_bytes())
@@ -45,6 +84,12 @@ def screen(folder, name, runtime, host, base, width=None):
     require(cfg['plugin']==digest(plugin) and not cfg['probe'], 'unexpected plugin')
     require(cfg['variants'] or cfg.get('graph') in ('reuse','barriers'),'missing candidate identity')
     route=trial_route(cfg,width)
+    if set(cfg['variants']) in ({'784'},{'785'}):
+        from verify_dll import verify_dll
+        slot,info=paired_trial(cfg)
+        require(digest(base)==E26B_DLL,'wrong E26b control DLL')
+        verify_dll(base)
+        verify_dll(plugin,experiment=(slot,OUT/'images'/info['variant']/'public.elf'))
     for rid,variant in cfg['variants'].items():
         image=OUT/'images'/variant['variant']
         require(variant['sha256']==digest(image/'public.elf'), 'unexpected kernel')
@@ -96,18 +141,23 @@ def main():
     p.add_argument('--host',default=OUT/'host/street.exe',type=Path)
     p.add_argument('--base',default=OUT/'base/bin'/DLL,type=Path)
     p.add_argument('--width',type=int,choices=[1920,3440])
+    p.add_argument('--repeat',action='store_true',help='Recheck unresolved loads in an existing E26b study')
     p.add_argument('names',nargs='+')
     a=p.parse_args()
     require(len(a.names)==len(set(a.names)) and all(s.isalnum() for s in a.names),'candidate names')
-    a.out.mkdir(parents=True,exist_ok=False)
+    if a.repeat:
+        require(a.width is None and (a.out/'index.jsonl').is_file(),'expected an existing UHD study')
+    else:
+        a.out.mkdir(parents=True,exist_ok=False)
     failures=0
     for name in a.names:
         try:
-            item=screen(a.out,name,a.runtime,a.host,a.base,a.width)
+            item=(repeat_uncertain(a.out,name,a.runtime,a.host,a.base) if a.repeat
+                  else screen(a.out,name,a.runtime,a.host,a.base,a.width))
         except (ValueError,OSError,KeyError) as error:
             item={'name':name,'status':'failed','error':str(error)}
             failures+=1
-        with (a.out/'index.jsonl').open('a') as log:
+        with (a.out/('repeats.jsonl' if a.repeat else 'index.jsonl')).open('a') as log:
             log.write(json.dumps(item)+'\n')
         print(name,item['status'],flush=True)
     if failures:

@@ -52,7 +52,7 @@ def generate(original,folder,mode):
         src=src.replace('neighborhood[span*extent]',f'neighborhood[{pitch}*extent]')
         src=src.replace('int n=span*offset.y',f'int n={pitch}*offset.y')
         src=src.replace('neighborhood,span*(row+r+t/3)',f'neighborhood,{pitch}*(row+r+t/3)')
-    elif mode in ('omit1','omit2','dual','camera','packed'):
+    elif mode in ('omit1','omit2','dual','camera','packed','select','weights','joint','loop'):
         left=src.index('    if(c.a>0.5')
         right=src.index('    if(all(equal(c.rgb,d))',left)
         b='texelFetch(projectedB,p,0).rgb'
@@ -64,6 +64,30 @@ def generate(original,folder,mode):
     vec3 old=texelFetch(camera0,p,0).rgb;
     vec3 next=texelFetch(camera1,p,0).rgb;
 '''+src[right:]
+        if mode in ('select','joint'):
+            # Keep the exact six-way equality result, including its bypass
+            # for unusual coefficients. Avoid divergent returns during DOT4.
+            src=src.replace('    if(all(equal(c.rgb,d))', '    bool identical=(all(equal(c.rgb,d))')
+            src=src.replace('all(equal(c.rgb,next)))return c.rgb;', 'all(equal(c.rgb,next)));')
+            src=src.replace('    return result;', '    return identical ? c.rgb : result;')
+        if mode in ('weights','joint','loop'):
+            # gl_SubgroupID fixes the output parity for all four iterations.
+            # Fetch each original INT8 weight and FP32 parameter once per wave.
+            src=src.replace('vec3 color(ivec2 p,uint phase,uvec4 value) {',
+                '''struct Mix { ivec4 w[5]; float scale[5]; float bias[5]; };
+vec3 color(ivec2 p,uint phase,uvec4 value,Mix params) {''')
+            src=src.replace('ivec4 w=mixing[k];','ivec4 w=params.w[i];')
+            src=src.replace('fma(scale[k],float(sum),bias[k])','fma(params.scale[i],float(sum),params.bias[i])')
+            src=src.replace('    uint phase=gl_SubgroupID;', '''    uint phase=gl_SubgroupID;
+    Mix params;
+    [[unroll]] for(uint i=0;i<5;i++) {
+        uint k=phase+4*i;
+        params.w[i]=mixing[k];
+        params.scale[i]=scale[k];
+        params.bias[i]=bias[k];
+    }''').replace('color(xy,phase,tailTile[at])','color(xy,phase,tailTile[at],params)')
+            if mode=='loop':
+                src=src.replace('for(uint iter=0;iter<4;iter++)','[[dont_unroll]] for(uint iter=0;iter<4;iter++)')
         if mode=='dual':
             src=src.replace('vec3 a=texelFetch(projectedA,p,0).rgb;',
                             'vec4 pa=texelFetch(projectedA,p,0); vec3 a=pa.rgb;')

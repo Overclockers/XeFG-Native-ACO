@@ -16,6 +16,24 @@ BASELINE = '2e8290e048cbb691be1ff251614fe93f1c1642a5'
 # slot-replacement studies must not accidentally exercise a newer product route.
 CONTROL = 'c1606c16b4936dfcd170ff956dc2248f6690a8a6'
 E45D = '0df999f7ed3537711f7753368eca47344bea4f9c'
+E26B = '8ff4ab1f94fb4dc55b52007c42fc6a931868abbc'
+PAIR_TAILS = ('758-weights','758-select','758-joint','758-loop','758-narrow')
+PAIR_FEATURES = ('783-matrix','783-matrix2','783-dot4','783-dot8','783-trim','783-words','783-both')
+PAIR_TRIALS = {**dict.fromkeys(PAIR_TAILS,(758,785,'tail-pair')),
+               **dict.fromkeys(PAIR_FEATURES,(783,784,'feature-pair'))}
+E26B_DLL = '1d632e31d79f082388b8374e3ea01a1de3f4e0ae95209f74ed68f860814f7635'
+
+
+def paired_trial(cfg):
+    """Validate the template, actual numeric resource and archived product revision."""
+    if (cfg.get('revision')!=E26B or cfg.get('paired') or cfg.get('extents') or cfg.get('graph')
+            or cfg.get('fault') or len(cfg['variants'])!=1):
+        raise ValueError('Expected an isolated E26b build')
+    (key,info),=cfg['variants'].items()
+    template,slot,_=PAIR_TRIALS[info['variant']]
+    if key!=str(slot) or info['id']!=template:
+        raise ValueError('Unexpected paired resource mapping')
+    return slot,info
 ELF = {540:'flow-cells', 644:'column-unet-10', 645:'column-window-0', 734:'sdk-7456', 745:'feature-jitter-sdk-rounding',
        648:'column-window-3', 671:'decoder-padded-9', 736:'sdk-7475', 758:'tail-compose', 759:'tail-compose-1440', 783:'feature-wide-fullframe'}
 
@@ -24,10 +42,14 @@ def digest(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
 
-def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, baseline=False, paired=False, specialized=False, control=False, extents=None):
+def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, baseline=False, paired=False, specialized=False, control=False, extents=None, dependencies=None):
     if not name.isalnum():
         raise ValueError(name)
     paired=paired or specialized
+    deps=dependencies.resolve() if dependencies else ROOT
+    isolated=bool(set(variants).intersection(PAIR_TRIALS))
+    if isolated and (len(variants)!=1 or paired or control or fault or baseline or graph or extents):
+        raise ValueError('Use one E26b pair resource in isolation')
     extent_faults={'missing787':1920,'missing788':3440}
     if fault in extent_faults and (not extents or extent_faults[fault] not in extents):
         raise ValueError('Inject a failure only for an enabled extent')
@@ -63,7 +85,7 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
     source.mkdir(parents=True, exist_ok=False)
     aco = Path('experiments/native-aco')
     projects=('dlssg-to-xefg.sln','dlssg-to-xefg.vcxproj')
-    revision=BASELINE if baseline else E45D if extents else CONTROL if control or variants or graph or fault else None
+    revision=E26B if isolated else BASELINE if baseline else E45D if extents else CONTROL if control or variants or graph or fault else None
     if revision:
         if baseline and (variants or fault or graph or control):
             raise ValueError('The frozen source cannot be combined with candidate edits')
@@ -180,7 +202,12 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
         if not paired and variant in ('783-geometry','783-compact','783-offsets','783-sparse','783-dual','783-camera'):
             import projection
             projection.guard(source)
-        if paired or extents:
+        if isolated:
+            template,slot,stem=PAIR_TRIALS[variant]
+            if rid!=template:
+                raise ValueError('Unexpected PAL template for '+variant)
+            rid=slot
+        elif paired or extents:
             rid,_,stem=resources[variant]
         else:
             stem=ELF[rid]
@@ -188,12 +215,12 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
         replaced[rid] = info
     if extents and probe:
         shutil.copyfile(ROOT/aco/'LayerProbe.h',source/aco/'LayerProbe.h')
-    flags = ['/I'+str(ROOT/'third_party'/s) for s in ['Vulkan-Headers/include','dxil-spirv']]
+    flags = ['/I"'+str(deps/'third_party'/s)+'"' for s in ['Vulkan-Headers/include','dxil-spirv']]
     if probe:
         flags.append('/DXEFG_LAYER_PROBE')
     cmd = [msbuild, 'dlssg-to-xefg.sln', '-m:4', '-nologo','-p:Configuration=Release',
            '-p:Platform=x64','-p:SkipDxilSpirv=true', '-p:AcoSdkInclude='+str(sdk.resolve()),
-           '-p:DxilSpirvBuild='+str(ROOT/'obj/dxil-spirv'),
+           '-p:DxilSpirvBuild='+str(deps/'obj/dxil-spirv'),
            '-p:IntDir='+(build_dir/'obj').as_posix()+'/',
            '-p:OutDir='+(build_dir/'bin').as_posix()+'/']
     with (build_dir/'msbuild.log').open('wb') as log:
@@ -211,6 +238,7 @@ if __name__ == '__main__':
     p.add_argument('name')
     p.add_argument('variants', nargs='*')
     p.add_argument('--sdk',type=Path,required=True)
+    p.add_argument('--dependencies',type=Path,help='Optional checkout with built dxil-spirv and submodule headers')
     p.add_argument('--msbuild',default='MSBuild.exe')
     p.add_argument('--probe',action='store_true')
     p.add_argument('--baseline',action='store_true')

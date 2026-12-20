@@ -20,6 +20,10 @@ NAMES = {734: 'sdk-7456', 736: 'sdk-7475', 745: 'feature-jitter-sdk-rounding',
 E01 = '7fd353521c5d9a5a6d95817694bd241f62c48044d4e4421328806cbacbab76d5'
 RETAINED = {'783-sparse':'feature-pair','758-omit1':'tail-pair','736-omit1':'compose-pair',
             '759-ultra':'tail-compose-w3440'}
+COMPILERS = {'image-control':'4576d06ffaf287a20e248d274f067fef5041a74d80551b0668664caa3c5ff311',
+             'image-narrow':'ebc7de0923b40d21ffecb734a7ebf38482a630d2cb9666c51511a0de89b2e317',
+             'image-words':'f851c3f4098a1d57249c5fb24769f424ad51f847506a47575a1389aba5fb4dc6'}
+MATRIX = 'd2feb55261861e9de43ce39c525e74c4345ea151826714703685f8a1b72b5406'
 
 
 def uid(tag, data):
@@ -91,8 +95,8 @@ def build(fixtures, out, labels):
     b.exporter(out/'export.c', out/'export', True)
     for label in labels:
         if not re.fullmatch(r'(?:736|758|783)-(?:dual|camera)|734(?:-fast|-center)?|736(?:-omit1)?|745|'
-                            r'758(?:-plain|-mix16|-EAGER_COLOR|-LOCAL_MIX|-omit[12]|-octets|-equal|-rows|-block|-packed|-pitch(19|20|24))?|'
-                            r'759(?:-1080|-ultra)?|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch|-neighbors|-omit[12]|-block|-geometry|-compact|-offsets|-sparse)?',label):
+                            r'758(?:-plain|-mix16|-EAGER_COLOR|-LOCAL_MIX|-omit[12]|-octets|-equal|-rows|-block|-packed|-pitch(19|20|24)|-select|-weights|-joint|-loop|-control|-narrow)?|'
+                            r'759(?:-1080|-ultra)?|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch|-neighbors|-omit[12]|-block|-geometry|-compact|-offsets|-sparse|-matrix2?|-dot[48]|-trim|-control|-words|-both)?',label):
             raise ValueError(label)
         rid = int(label.split('-')[0])
         folder = out/label
@@ -123,7 +127,8 @@ def build(fixtures, out, labels):
                 defs.append('-DTAIL_1440P=1')
             if '-' in label:
                 from tail_trials import generate
-                shader=generate(shader,folder,label.split('-')[1])
+                mode='omit1' if label in ('758-control','758-narrow') else label.split('-')[1]
+                shader=generate(shader,folder,mode)
             spv = b.glsl(folder, shader, defs, False, True)
         elif rid == 734 and '-' in label:
             import scatter
@@ -151,7 +156,17 @@ def build(fixtures, out, labels):
             if b.sha(data)!=pinned[name]:
                 raise ValueError(f'{label} changed {name}')
         cfg = json.loads((driver/'compile-only.json').read_bytes())
-        cfg['ICD']['library_path'] = str(driver/'libvulkan_radeon.so')
+        library=driver/'libvulkan_radeon.so'
+        if label in ('783-control','783-words','783-both','758-control','758-narrow'):
+            version='image-control' if label.endswith('-control') else 'image-narrow' if rid==758 else 'image-words'
+            library=b.ROOT/'obj/gfx12/images/compiler'/version/'pool-radv.so'
+            if b.sha(library.read_bytes())!=COMPILERS[version]:
+                raise ValueError('unrecognized experimental image compiler')
+            if version=='image-words' and b.sha((out/'783-control/public.elf').read_bytes())!=MATRIX:
+                raise ValueError('rebuild and verify the image compiler control first')
+            if version=='image-narrow' and b.sha((out/'758-control/public.elf').read_bytes())!=pins['758-omit1']['sha256']:
+                raise ValueError('rebuild and verify the tail compiler control first')
+        cfg['ICD']['library_path'] = str(library)
         (folder/'icd.json').write_text(json.dumps(cfg))
         config, _ = b.compile_body(folder, spv, out/'export', push, tables, folder/'icd.json', True)
         # The statistics report rounds LDS up to 1 KiB. PAL uses the encoded
@@ -168,13 +183,17 @@ def build(fixtures, out, labels):
                 raise ValueError(f'Unexpected reference ELF for {rid}')
         elif label == '783-0123':
             expected = E01
+        elif label in ('783-control','783-matrix'):
+            expected = MATRIX
+        elif label=='758-control':
+            expected = pins['758-omit1']['sha256']
         elif label in RETAINED:
             expected = b.sha((HERE.parent/'elf'/(RETAINED[label]+'.elf')).read_bytes())
             if expected!=pins[label]['sha256']:
                 raise ValueError(f'Unexpected retained ELF for {label}')
         info = dict(id=rid, variant=label, sha256=digest, expected=expected, config=config,
                     spv=b.sha(spv.read_bytes()), body=b.sha((folder/'body.bin').read_bytes()),
-                    driver=b.sha((driver/'libvulkan_radeon.so').read_bytes()),
+                    driver=b.sha(library.read_bytes()),
                     exporter=b.sha((out/'export.c').read_bytes()),
                     entry=b.sha(get('entry.s')), pal=b.sha(get('pal.note')),
                     source=b.sha(shader.read_bytes()) if rid in (758,759) else b.sha(get('mapped.spv')))

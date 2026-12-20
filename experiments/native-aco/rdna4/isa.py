@@ -80,7 +80,8 @@ def main():
         def total(pattern):
             return sum(n for op,n in ops.items() if re.match(pattern,op))
         table.append(dict(variant=label,code_bytes=len(code),complete=complete,instructions=len(asm),
-             wmma=total('v_wmma'),dot4=total('v_dot4'),image_load=total('image_load'),
+             wmma=total('v_wmma'),dot4=total('v_dot4'),perm=total('v_perm_b32'),
+             cross16=total('v_permlanex16_b32'),image_load=total('image_load'),
              image_sample=total('image_sample'),image_store=total('image_store'),
              lds_read=total('ds_(read|load)'),lds_write=total('ds_(write|store)'),
              barrier=total('s_barrier_signal'),wait_load=total('s_wait_loadcnt'),

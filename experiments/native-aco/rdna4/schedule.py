@@ -18,6 +18,13 @@ HASHES={'aco_scheduler.cpp':'ca7d3650de880f5186be23ce392d1ffa278d323bf121ceb2b18
 PATCHES={
     'control':('aco_scheduler_ilp.cpp',[]),
     'ssa-control':('aco_optimizer.cpp',[]),
+    'image-control':('aco_optimizer.cpp',[]),
+    'image-narrow':('aco_optimizer.cpp',[
+        ('   validate_opt_ctx(ctx, true);\n}\n\n} // namespace aco',
+         '   validate_opt_ctx(ctx, true);\n'+(HERE/'narrow_bytes.cpp.inc').read_text()+'\n}\n\n} // namespace aco')]),
+    'image-words':('aco_optimizer.cpp',[
+        ('      /* combine expanded operands to new vector */',
+         (HERE/'packed_words.cpp.inc').read_text()+'\n      /* combine expanded operands to new vector */')]),
     'ssa-reuse':('aco_optimizer.cpp',[
         ('   validate_opt_ctx(ctx, true);\n}\n\n} // namespace aco',
          '   validate_opt_ctx(ctx, true);\n'+(HERE/'wmma_pass.cpp.inc').read_text()+'\n}\n\n} // namespace aco')]),
@@ -38,7 +45,7 @@ PATCHES={
 }
 
 
-def link(name):
+def link(name, objects=TOOLS):
     folder=OUT/'compiler'/name
     folder.mkdir(exist_ok=True,parents=True)
     filename,edits=PATCHES[name]
@@ -66,7 +73,7 @@ def link(name):
     cmd[2]=str(folder/'pool-radv.so')
     for fn in ['radv_shader_args','radv_pipeline','radv_nir_lower_descriptors']:
         key=target+'.p/'+('nir_' if 'nir' in fn else '')+fn+'.c.o'
-        cmd[cmd.index(key)]=str(TOOLS/(fn+'.o'))
+        cmd[cmd.index(key)]=str(objects/(fn+'.o'))
     # The explicit object resolves scheduler symbols before the thin archive.
     cmd.insert(cmd.index('src/amd/compiler/libaco.a'),str(obj))
     pal.checked(*cmd,cwd=BUILD)
@@ -105,4 +112,4 @@ def main(names):
 
 
 if __name__=='__main__':
-    main(sys.argv[1:] or list(PATCHES))
+    main(sys.argv[1:] or [k for k in PATCHES if not k.startswith('image-')])

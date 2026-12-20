@@ -163,6 +163,13 @@ def prefetch(src):
 
 
 def transform(src, mode):
+    if mode in ('trim','words','both','control'):
+        from feature_trials import trim
+        shader=transform(src,'sparse' if mode=='trim' else 'matrix')
+        return trim(shader) if mode in ('trim','both') else shader
+    if mode in ('matrix','matrix2','dot4','dot8'):
+        from feature_trials import project
+        return project(transform(src,'sparse'),mode)
     if mode=='camera':
         # E10a. An implicit coordinate needs no extra surface. Only use the
         # camera at the very same pixel on an exact pre-UNORM RGB match.

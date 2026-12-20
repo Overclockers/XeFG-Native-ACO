@@ -10,11 +10,79 @@ from replay import images, metrics, compare, check_route, rows
 from matrix import cases
 from fusion_cost import axis, interval
 from projection import decode_split
-from candidate import build
+from candidate import build, E26B
 from study import trial_route
 
 
 class ReplayTests(unittest.TestCase):
+    def test_paired_tail_trials(self):
+        cfg={'revision':E26B,'variants':{'785':{'variant':'758-weights','id':758}}}
+        self.assertEqual(trial_route(cfg),['--expect','fused-785-pair'])
+        for bad in (dict(cfg,revision='other'),dict(cfg,variants={'758':cfg['variants']['785']})):
+            with self.assertRaises(ValueError):
+                trial_route(bad)
+        with self.assertRaises(ValueError):
+            build('BadTail',['758-joint','783-sparse'],None,None)
+        with self.assertRaises(ValueError):
+            build('BadTail',['758-loop'],None,None,paired=True)
+
+    def test_paired_feature_trials(self):
+        feature={'variant':'783-words','id':783}
+        cfg={'revision':E26B,'variants':{'784':feature}}
+        self.assertEqual(trial_route(cfg),['--expect','fused-785-pair'])
+        for bad in (dict(cfg,paired=True),dict(cfg,graph='reuse'),dict(cfg,variants={'785':feature}),
+                    dict(cfg,variants={'784':dict(feature,id=758)})):
+            with self.assertRaises(ValueError):
+                trial_route(bad)
+        with self.assertRaises(ValueError):
+            trial_route(cfg,3440)
+        with self.assertRaises(ValueError):
+            build('BadFeature',['783-both','758-joint'],None,None)
+
+    def test_trim_exact(self):
+        from feature_trials import trim
+        constants='%5072 = OpConstant %5 127\n%69 = OpConstant %5 0\n%95 = OpConstant %5 31\n%347 = OpConstant %5 7\n'
+        body=''.join(f'''%{i}1 = OpExtInst %5 %153 SMax %20 %69
+%{i}2 = OpExtInst %5 %153 SMin %{i}1 %5072
+%{i}3 = OpBitwiseAnd %5 %{i}2 %5072
+%{i}4 = OpShiftRightLogical %5 %{i}2 %95
+%{i}5 = OpShiftLeftLogical %5 %{i}4 %347
+%{i}6 = OpBitwiseOr %5 %{i}5 %{i}3
+''' for i in range(100,116))
+        self.assertEqual(trim(constants+body).count('OpCopyObject'),16)
+        for bad in ('SMax','SMin','%95','%347','OpBitwiseOr'):
+            with self.assertRaises(ValueError):
+                trim(constants+body.replace(bad,'bad',1))
+
+    def test_wave32_projection(self):
+        # Label every byte by its origin. The two 16x16 results must
+        # contain the same 80 signed products as the original 320 DOT4s.
+        def transpose(a,b):
+            remote=b[:16]+a[16:]
+            return a[:16]+remote[:16],remote[16:]+b[16:]
+        for tile in range(5):
+            inputs=[[(lane,4*tile+w) for lane in range(32)] for w in range(4)]
+            parts=[transpose(inputs[j],inputs[j+2]) for j in range(2)]
+            for lane in range(32):
+                row=lane%16
+                half=lane//16
+                for j in range(2):
+                    addr=4*(4*tile+j)+(row+half*32)//4
+                    self.assertEqual(4*addr+lane%4,16*(4*tile+2*half+j)+row)
+                    for block in range(2):
+                        self.assertEqual(parts[j][block][lane],(row+16*block,4*tile+2*half+j))
+        for j in range(8):
+            fragments=[[(16*i+lane%16,8*(lane//16)+j) for lane in range(32)] for i in range(2)]
+            for half,vec in enumerate(transpose(*fragments)):
+                self.assertEqual(vec,[(lane,8*half+j) for lane in range(32)])
+
+    def test_narrow_bytes(self):
+        # v_perm_b32 selects bytes 0..3 of src1, 4..7 of src0.
+        for i in range(256):
+            values=bytes((i,(i+17)%256,(i+101)%256,255-i))
+            raw=bytes(b for v in values for b in (v,255-v))
+            self.assertEqual(bytes(raw[k] for k in (0x06040200).to_bytes(4,'little')),values)
+
     def test_single_confirmation(self):
         from acceptance import primary
         with TemporaryDirectory(dir=Path(__file__).parent) as name:
