@@ -113,12 +113,16 @@ def images(build, out, emu, control=False, fixtures=None):
         hw = meta['amdpal.pipelines'][0]['.hardware_stages']['.cs']
         args = job['push_bytes'],job['tables'],b.TOOLS/'icd.json' if i == 751 else icds[job['contract']]
         wave = job.get('wave',32)
-        cfg,user = b.compile_body(folder,spv,out/'reference-export',*args,True,wave)
+        cfg,reference_regs = b.compile_body(folder,spv,out/'reference-export',*args,True,wave)
         if i not in (758,759):
             assert b.sha((folder/'body.bin').read_bytes()) == job['body_sha256'], i
-        regs = user
+        # The fused tail uses gl_SubgroupID. Even on gfx12 its final scalar
+        # input is TG_SIZE, outside the two reserved slots, eight descriptor
+        # tables and spill pointer. On gfx11 X and Y precede TG_SIZE.
+        user = 2 + len(job['tables']) + 1 if i in (758,759) else reference_regs
+        regs = reference_regs
         if not emu:
             cfg,regs = b.compile_body(folder,spv,out/'image-export',*args,False,wave)
-            assert regs == user + 2, (i,regs,user)
+            assert regs == reference_regs + 2, (i,regs,reference_regs)
         jobs[i] = b.package(folder,i,note,entry,hw['.threadgroup_dimensions'],user,regs,cfg,spv,emu,wave)
     return jobs

@@ -80,7 +80,8 @@ class ReplayCheck
         env["STREET_PROFILE_OFFSET"] = "0";
         env["STREET_EXTRA_VIEWS"] = timing ? "2" : "0";
         env["TEST_SETTLE_MS"] = upstream ? "4000" : "0";
-        if (name == "ready" || name == "1440p-3x")
+        bool pixelMotion = w == 2560 && h == 1440 && !hud;
+        if (pixelMotion)
         {
             env["LAB_PIXEL_MV"] = env["LAB_PAD"] = "1";
             env["TEST_FLAGS"] = "5";
@@ -123,8 +124,10 @@ class ReplayCheck
             Require(text.Contains(arch + " PAL 740 clear and 792 WMMA 2x2x2 readback passed"), label + " GPU self-test");
             Require(lines.Contains(network ? "ui,ACO: network only" : "ui,Full ACO: active (dedicated)"), label + " inactive");
             Require(text.Contains("directWritten=true") == direct && text.Contains("fused=true") == fusion, label + " unexpected output route");
-            if (name == "ready" || name == "1440p-3x")
-                Require(text.Contains("motionScaleNext=(1,1)") && text.Contains("fmt24 flags5"), "Ready geometry");
+            if (pixelMotion)
+                Require(text.Contains("motionScaleNext=(1,1)") && text.Contains("fmt24 flags5") &&
+                    text.Contains("depth " + x + "x" + y + " fmt19") && text.Contains("mv " + x + "x" + y + " fmt34"),
+                    label + " depth and motion geometry");
             for (int i = 1; i < n; ++i)
             {
                 string phase = "dispatch phase=" + i + "/" + (n - 1) + " ";
@@ -160,7 +163,7 @@ class ReplayCheck
     {
         var reference = Run(name,w,h,x,y,n,"upstream");
         var arms = name == "hudless" ? new[]{"network","full"} :
-            TestFusion && (name == "ready" || name == "1440p-3x" || name == "4k")
+            TestFusion && ((w == 2560 && h == 1440) || (w == 3840 && h == 2160))
                 ? new[]{"full","direct","fusion","both"} : new[]{"network","full","direct"};
         foreach (string arm in arms)
         {
@@ -251,6 +254,8 @@ class ReplayCheck
             Require(args.Length == 0 || (args.Length == 1 && args[0] == "--all"), "Usage: Run-Navi31.exe [--all]");
             if (TestFusion) Report("Navi 31 tail fusion test. Full = both off, fusion = tail only, both = tail + direct.");
             Stage();
+            // RX 7900 XTX flicker report. Two generated phases per pair.
+            if (TestFusion) Check("backrooms-3x",2560,1440,1536,864,3);
             Check("1440p-3x",2560,1440,1280,720,3);
             Check("ready",2560,1440,1280,720,2);
             Check("4k",3840,2160,2560,1440,4);

@@ -3,10 +3,28 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
+import struct
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 MANIFEST = HERE / 'resources.sha256'
+
+
+def check_navi31_tail(path):
+    # The gfx12 layout replay doesn't execute the gfx11 PAL prologue. Check
+    # the shipped code even when regenerating hashes from a fresh build.
+    elf = path.read_bytes()
+    shoff, = struct.unpack_from('<Q', elf, 40)
+    stride, count = struct.unpack_from('<HH', elf, 58)
+    for index in range(count):
+        flags, _, offset, size = struct.unpack_from('<4Q', elf, shoff + index * stride + 8)
+        if flags & 4 and size:  # SHF_EXECINSTR
+            # After the four-instruction PC setup, s_mov_b32 copies X, Y and
+            # TG_SIZE from PAL s16/s17/s19 to the ACO inputs s11/s12/s13.
+            if struct.unpack_from('<3I', elf, offset + 16) == (0xbe8b0010, 0xbe8c0011, 0xbe8d0013):
+                return
+            break
+    raise ValueError(f'{path.name}: invalid gfx1100 tail workgroup input mapping')
 
 
 def inventory():
@@ -23,6 +41,8 @@ def inventory():
             files.add(path.relative_to(ROOT).as_posix())
     if not files:
         raise ValueError('No native resources found')
+    for rid in (758, 759):
+        check_navi31_tail(HERE / 'rdna3' / 'elf' / f'{rid}.elf')
     return {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in sorted(files)}
 
 

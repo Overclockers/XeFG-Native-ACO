@@ -15,7 +15,7 @@ Dedicated ACO 需要 **Windows x64 和原生 DirectX 12**。
 
 7900 的[尾部融合测试包](experiments/native-aco/results/navi31-tail.md)在 2560×1440 和 3840×2160 的兼容 R10 场景默认尝试融合。普通构建默认关闭，可独立于 Direct output 切换。
 
-本次尾部融合在 9070 XT 上用 Navi 31 布局模拟验证，仍待 7900 真机复测。遇到残影或闪烁时先关闭 `Tail fusion`。
+**7900 用户使用原版 v5 preview 时请关闭 `Tail fusion`。** 已收到 7900 XTX 闪屏反馈。当前源码修正了两个融合内核的工作组参数，原发布包不含该修复。修复版仍待 7900 真机复测。
 
 ## 怎么用
 

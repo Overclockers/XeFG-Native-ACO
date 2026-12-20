@@ -128,7 +128,7 @@ def package(folder, rid, note, entry, dims, user, regs, cfg, spv, emu, wave=32):
     # RADV appends TG_SIZE immediately after that prefix if the shader requests it.
     axes = (1 if rid in (*range(530,538),542,740) else
             3 if rid in (505,541,611,612,623,*range(641,647),653,655,792) else 2)
-    tg_size = rid in (505,541,610,611,612,613,623,*range(641,649),653,655,669,670,671,680,749)
+    tg_size = rid in (505,541,610,611,612,613,623,*range(641,649),653,655,669,670,671,680,749,758,759)
     assert regs == user + (0 if emu else axes) + int(tg_size), (rid,user,regs,axes,tg_size)
     if not emu:
         # GFX11 appends the enabled group IDs to the PAL user SGPRs. Reserve

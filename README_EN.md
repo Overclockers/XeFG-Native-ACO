@@ -18,7 +18,7 @@ Dedicated ACO requires **Windows x64 and native DirectX 12**.
 
 Use a recognized XeFG 1.3.1 build, its default network, AMD intrinsics and no debug lines. Supported formats include R10, RGBA8 and BGRA8. The generic image path accepts matching depth and motion-vector rectangles from one third of each output dimension (rounded down) to below native size. Auto and full-frame HUDless inputs are supported. At all 15 supported resolutions with Auto UI, reversed depth and jitter-free motion vectors, the optional `Direct output (Navi 31, experimental)` checkbox skips the final copy on compatible targets. It defaults to off. A saved opt-in from the 1440p build applies to all supported sizes. Incompatible targets and HUDless use the copy path. The [Navi 31 tail fusion test build](experiments/native-aco/results/navi31-tail.md) enables fusion by default on compatible 2560×1440 and 3840×2160 R10 frames. Standard builds default to off. The two settings are independent.
 
-The v5 fusion checks used the Navi 31 layout emulator on a 9070 XT. RX 7900 hardware validation is pending. Disable `Tail fusion` first if frames flicker or repeat.
+**Keep `Tail fusion` off on RX 7900 cards with the original v5 preview.** A 7900 XTX user reported flickering. The current source fixes workgroup inputs in both fusion kernels. The original release archive predates the fix. Validation on RX 7900 hardware is pending.
 
 </details>
 

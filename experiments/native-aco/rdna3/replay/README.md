@@ -15,6 +15,8 @@ obj\replay\tail\Run-Navi31.exe
 
 For a standard build, omit `--tail-test` and use `obj\replay\standard\Run-Navi31.exe`. Add `--all` to the launcher command to include the other 13 output sizes. Run one instance at a time on a native D3D12 adapter with PCI ID `1002:744C`. Close games and save work before testing experimental kernels. Do not put these files in a game directory.
 
+The tail test starts with `backrooms-3x`, a synthetic replay of the reported 7900 XTX settings. It uses 2560×1440 R10 output, 1536×864 depth and motion vectors, unit motion scale and two generated phases. It checks all four combinations of direct output and fusion. A gfx1201 layout simulation cannot exercise the gfx1100 entry instructions.
+
 ## External inputs
 
 Before running, put the original P0 replay's unmodified `runtime` directory in `obj\replay\runtime`. The five required files and their exact digests are in [runtime.sha256](runtime.sha256). The upstream reference DLL is named `master.dll`. The build script combines this list with hashes of the newly built host and the selected plugin. The launcher checks the staged copies. Do not substitute a personal game configuration or regenerate expected hashes to suppress a mismatch.
