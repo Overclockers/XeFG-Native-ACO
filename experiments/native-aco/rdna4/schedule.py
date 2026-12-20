@@ -59,6 +59,31 @@ PATCHES['image-v2chain']=('aco_optimizer.cpp',[
      '\n   validate_opt_ctx(ctx, true);\n}\n\n} // namespace aco')])
 
 
+PATCHES['image-v2ilp']=('aco_scheduler_ilp.cpp',[
+    ('   Program* program;', '   Program* program;\n   bool paired_tail = false;'),
+    ('   SchedILPContext ctx = {program};\n\n   for (Block& block : program->blocks) {',
+     '''   SchedILPContext ctx = {program};
+   const char* gpu = getenv("AMDGPU_GPU_ID");
+   if (program->gfx_level == GFX12 && program->wave_size == 32 &&
+       program->workgroup_size == 128 && gpu && !strcmp(gpu, "gfx1201")) {
+      unsigned dots = 0, matrices = 0;
+      for (const Block& block : program->blocks)
+         for (const auto& p : block.instructions) {
+            dots += p->opcode == aco_opcode::v_dot4_i32_iu8;
+            matrices += p->opcode == aco_opcode::v_wmma_i32_16x16x16_iu8;
+         }
+      ctx.paired_tail = dots == 80 && matrices == 18;
+      fprintf(stderr, "E92c ILP=%u dots=%u wmma=%u\\n", unsigned(ctx.paired_tail), dots, matrices);
+   }
+
+   for (Block& block : program->blocks) {'''),
+    ('   return cycle_info;', '''   // Change only the cost of a ready DOT4. ACO retains its dependency
+   // graph, all memory ordering, wait generation and hardware checks.
+   if (ctx.paired_tail && instr->opcode == aco_opcode::v_dot4_i32_iu8)
+      cycle_info.latency = 16;
+   return cycle_info;''')])
+
+
 def link(name, objects=TOOLS):
     folder=OUT/'compiler'/name
     folder.mkdir(exist_ok=True,parents=True)

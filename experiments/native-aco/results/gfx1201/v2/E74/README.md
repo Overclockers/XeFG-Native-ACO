@@ -19,3 +19,7 @@ bash "$R/v2_rebuild.sh" 783-dualquad 758-dual 736-dual
 ```
 
 前一条离线编译命令在 XeFG-ACO2 执行。末条命令按相同顺序执行 combined、强制拆分、三方 Release 验证及 192 批 AAAA/ABBA/BAAB。原始配置和四组配对保存在 obj/gfx12/E74*。
+
+## 四档正式确认
+
+[480 批结果](confirmation/timings.csv)各臂 3,388 项图像一致。light 的 FG 和整批稳定省 0.02716、0.03348 ms，但首相位 P95 四对均回退，平均慢 0.01721 ms，A/A 为 0.01056。其余三档 FG 没有稳定改善，async 整批平均慢 0.02256 ms。按回退门槛淘汰，不复测。

@@ -51,6 +51,8 @@ def static():
     for name in ('758-v2dot','758-v2chain'):
         require(isa[name]['sha256']==isa['758-omit1']['sha256'] and
                 'moved=0 dots=80 wmma=18' in (OUT/'images'/name/'ir').read_text(),name)
+    require('E92c ILP=1 dots=80 wmma=18' in (OUT/'images/758-v2ilp/ir').read_text() and
+            isa['758-v2ilp']['sha256']!=isa['758-omit1']['sha256'],'inactive ILP experiment')
     print(len(records),'double rebuilds and resource identities checked')
 
 

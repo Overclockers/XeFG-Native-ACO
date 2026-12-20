@@ -22,6 +22,7 @@ RETAINED = {'783-stagedgather':'feature-pair','758-omit1':'tail-pair','736-omit1
             '759-ultra':'tail-compose-w3440'}
 COMPILERS = {'image-control':'4576d06ffaf287a20e248d274f067fef5041a74d80551b0668664caa3c5ff311',
              'image-v2dot':'e87a89c2a85cfbf1a0d0c171daba26b1223ffd29152906dc1ab1dc3d0b9d76ac',
+             'image-v2ilp':'796211a30349cb0ad1949e972adc9191a5bd9e3feb21c8de7cb0d6c42ebb2120',
              'image-v2chain':'fe7f275922b80db409616a361f22a33cf2202d0e24d46a3ffe6ac58358eec5ef',
              'image-narrow':'ebc7de0923b40d21ffecb734a7ebf38482a630d2cb9666c51511a0de89b2e317',
              'image-desc':'79b44cc9bd0766bf0ceb3e1c2485d86871ffefe925540f521fcc63b8949ecfa5',
@@ -97,7 +98,7 @@ def build(fixtures, out, labels):
     (out/'export.c').write_text(code)
     b.exporter(out/'export.c', out/'export', True)
     for label in labels:
-        if not re.fullmatch(r'(?:736|758|783)-(?:dual|camera|fixed)|783-(?:dualquad|camquad)|(?:758|783)-capture|758-(?:vote|skip|owned|waveskip|interleave|overlap|counted|v2dot|v2chain|v2p21|v2p22|v2p23|v2loop)|734(?:-fast|-center)?|736(?:-omit1)?|745|'
+        if not re.fullmatch(r'(?:736|758|783)-(?:dual|camera|fixed)|783-(?:dualquad|camquad)|(?:758|783)-capture|758-(?:vote|skip|owned|waveskip|interleave|overlap|counted|v2dot|v2chain|v2ilp|v2p21|v2p22|v2p23|v2loop)|734(?:-fast|-center)?|736(?:-omit1)?|745|'
                             r'758(?:-plain|-mix16|-EAGER_COLOR|-LOCAL_MIX|-omit[12]|-octets|-equal|-rows|-block|-packed|-pitch(19|20|24)|-select|-weights|-joint|-loop|-control|-narrow)?|'
                             r'759(?:-1080|-ultra)?|783(?:-[0123]{4}|-early|-pairs|-mark|-prefetch|-neighbors|-omit[12]|-block|-geometry|-compact|-offsets|-sparse|-matrix2?|-dot[48]|-trim|-control|-words|-both|-linear|-ahead|-stage|-gather|-stagedgather|-hoist|-quadd|-rowd|-quadflag)?',label):
             raise ValueError(label)
@@ -130,7 +131,7 @@ def build(fixtures, out, labels):
                 defs.append('-DTAIL_1440P=1')
             if '-' in label:
                 from tail_trials import generate
-                mode='omit1' if label in ('758-control','758-narrow','758-v2dot','758-v2chain') else label.split('-')[1]
+                mode='omit1' if label in ('758-control','758-narrow','758-v2dot','758-v2chain','758-v2ilp') else label.split('-')[1]
                 if mode.startswith('v2p'):
                     mode='pitch'+mode[3:]
                 if mode=='v2loop':
@@ -198,9 +199,9 @@ def build(fixtures, out, labels):
         library=driver/'libvulkan_radeon.so'
         if label in ('783-control','783-words','783-both','783-linear','783-ahead','783-stage',
                      '783-gather','783-stagedgather','783-hoist','783-quadd','783-rowd','783-quadflag',
-                     '783-capture','783-fixed','783-dualquad','783-camquad','758-control','758-narrow','758-v2dot','758-v2chain'):
+                     '783-capture','783-fixed','783-dualquad','783-camquad','758-control','758-narrow','758-v2dot','758-v2chain','758-v2ilp'):
             version='image-control' if label.endswith('-control') else 'image-narrow' if rid==758 else 'image-words'
-            if label in ('758-v2dot','758-v2chain'):
+            if label in ('758-v2dot','758-v2chain','758-v2ilp'):
                 if (b.sha(spv.read_bytes())!='e60694991fa5214406a068aa2594dcc44378dfd70f1fd562ccd8c83db70b9c9f'
                         or b.sha((out/'758-control/public.elf').read_bytes())!=pins['758-omit1']['sha256']):
                     raise ValueError('E92 needs pinned gfx1201 785 and a byte-identical control')

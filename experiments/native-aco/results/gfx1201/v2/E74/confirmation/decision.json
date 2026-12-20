@@ -1,0 +1,12 @@
+{
+  "case": "E74",
+  "runs": [
+    "E74-confirm"
+  ],
+  "status": "regression",
+  "unresolved": [
+    "idle",
+    "heavy",
+    "async"
+  ]
+}
