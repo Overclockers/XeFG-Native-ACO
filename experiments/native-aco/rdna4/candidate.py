@@ -1,6 +1,7 @@
 """Build one isolated experimental DLL. Never change the shipping resource directory."""
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,14 @@ CONTROL = 'c1606c16b4936dfcd170ff956dc2248f6690a8a6'
 E45D = '0df999f7ed3537711f7753368eca47344bea4f9c'
 E26B = '8ff4ab1f94fb4dc55b52007c42fc6a931868abbc'
 REBASED = '0a618c337d12ea1b06cc7e8834d500de53ebdb33'
+# Historical run manifests identify pre-rebase commits. Recreate their inputs
+# from main's history, so an ordinary full clone needs no private backup ref.
+ARCHIVE_SOURCES = {
+    CONTROL: 'c276939aa9eb801fe344b1ee0ae9b5fff84f03b6',
+    E45D: '2d45e984391ec0378beb4c563ff0fd82aae425e7',
+    E26B: 'c781826ef29cb30aeb57c2b03e2b265a8b00cc89',
+}
+NAVI31_FIX = '58c00c3f7ed6e6909355a0ebcf595b1db780f9ac'
 REBASED_DLL = 'd3d71ab222ff97dc89d1069064b604774893549f82b045b9b47a860b92f46579'
 REBASED_FEATURES = ('783-hoist','783-quadd','783-rowd','783-quadflag')
 PAIR_TAILS = ('758-weights','758-select','758-joint','758-loop','758-narrow')
@@ -46,6 +55,35 @@ ELF = {540:'flow-cells', 644:'column-unet-10', 645:'column-window-0', 734:'sdk-7
 
 def digest(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
+
+
+def archive_source(revision, archive):
+    """Export the frozen build inputs, including the original Navi 31 tails."""
+    ref=ARCHIVE_SOURCES.get(revision,revision)
+    paths=['dlssg-to-xefg.sln','dlssg-to-xefg.vcxproj','src','experiments/native-aco']
+    cmd=['archive','--format=zip']
+    if ref==revision:
+        subprocess.run(['git',*cmd,'-o',archive,ref,'--',*paths],cwd=ROOT,check=True)
+        return
+    def git(*args):
+        return subprocess.check_output(['git',*args],cwd=ROOT)
+    changed=git('diff','--name-only',BASELINE,NAVI31_FIX,'--',*paths).decode().splitlines()
+    manifest='experiments/native-aco/resources.sha256'
+    with zipfile.ZipFile(io.BytesIO(git(*cmd,BASELINE,'--',*changed))) as old:
+        restore={p:old.read(p) for p in changed}
+    # Preserve the newly added RDNA 4 entries in each historical manifest.
+    pins={line.split()[1]:line for line in restore.pop(manifest).splitlines(keepends=True)}
+    tails={p.encode() for p in changed if p.endswith('.elf')}
+    with zipfile.ZipFile(io.BytesIO(git(*cmd,ref,'--',*paths))) as src, zipfile.ZipFile(archive,'x') as dest:
+        for entry in src.infolist():
+            name=entry.filename
+            data=restore.pop(name) if name in restore else src.read(entry)
+            if name==manifest:
+                data=b''.join(pins[line.split()[1]] if line.split()[1] in tails else line
+                              for line in data.splitlines(keepends=True))
+            dest.writestr(entry,data)
+    if restore:
+        raise ValueError('Missing historical source files: '+str(sorted(restore)))
 
 
 def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, baseline=False, paired=False, specialized=False, control=False, extents=None, dependencies=None, projection_masks=False):
@@ -103,8 +141,7 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
         if baseline and (variants or fault or graph or control):
             raise ValueError('The frozen source cannot be combined with candidate edits')
         archive=build_dir/'baseline.zip'
-        subprocess.run(['git','archive','--format=zip','-o',archive,revision,'--',
-                        *projects,'src',aco.as_posix()],cwd=ROOT,check=True)
+        archive_source(revision,archive)
         with zipfile.ZipFile(archive) as z:
             z.extractall(source)
     else:

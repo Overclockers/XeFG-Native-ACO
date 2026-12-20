@@ -4,7 +4,7 @@
 
 ## 准备
 
-[E66–E69](../results/gfx1201/round66/README.md) 在包含 Navi 31 修复的 E65 上测试第四张投影纹理的描述符复用、分组写入和共享标记。该组使用独立的 `base66` 对照。历史试验仍使用原 E26b，校验时需要本地 Git 中有对应的历史对象。
+[E66–E69](../results/gfx1201/round66/README.md) 在包含 Navi 31 修复的 E65 上测试第四张投影纹理的描述符复用、分组写入和共享标记。该组使用独立的 `base66` 对照。历史试验沿用原提交编号，candidate.py 从 main 完整历史中的对应版本和 2e8290e 还原构建输入，无需变基前的备份分支。浅克隆或不含 Git 历史的源码包无法执行这一步。
 
 - Windows x64、PCI 1002:7550、带 C++ 和 Windows SDK 的 VS 开发者命令行、Python 3.11+。插件构建沿用根目录说明的子模块、已编译的 dxil-spirv 和 AMD 扩展头文件。
 - 将原 P0 资产放在 `obj/replay/runtime`。文件和 SHA-256 见 [runtime.sha256](../rdna3/replay/runtime.sha256)，场景署名和授权见 [原宿主说明](../rdna3/replay/README.md)。上游可以使用 `master.dll` 或插件文件名，哈希固定。这里不分发 SDK、模型、场景或上游二进制。

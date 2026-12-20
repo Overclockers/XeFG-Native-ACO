@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from candidate import ROOT, OUT, E26B, E26B_DLL, REBASED, REBASED_DLL, digest, paired_trial
+from candidate import ROOT, OUT, BASELINE, E26B_DLL, REBASED, REBASED_DLL, digest, paired_trial
 from replay import require
 
 
@@ -41,7 +41,7 @@ def e26b_slots():
     # archival DLLs against their original bytes, including these slots.
     for rid in (1758,1759):
         name=entries[rid].relative_to(ROOT).as_posix()
-        entries[rid]=subprocess.check_output(['git','show',E26B+':'+name],cwd=ROOT)
+        entries[rid]=subprocess.check_output(['git','show',BASELINE+':'+name],cwd=ROOT)
     return entries
 
 
