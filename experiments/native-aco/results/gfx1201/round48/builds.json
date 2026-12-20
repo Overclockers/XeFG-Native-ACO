@@ -1,0 +1,102 @@
+{
+  "E48": {
+    "variant": "758-weights",
+    "slot": 785,
+    "checked_slots": 254,
+    "plugin": "ee6f2c18998f94b23768d87d755f8882478df76144068e40cb5efcd7f4e7834c",
+    "elf": "b6fcb27a8909da97287724ee3e21dbababd8d2595bc06dfe5de00c779e39265c",
+    "spv": "979361898464f10b2903f95a55d6cd18b9e89e7c05236dfacf72b0f2a222cbc7",
+    "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320"
+  },
+  "E49": {
+    "variant": "758-select",
+    "slot": 785,
+    "checked_slots": 254,
+    "plugin": "ef62375a1425378480e0b3355d335dc84f4e9d44314b532a8a94a0caf9acaee4",
+    "elf": "f66538e0297e840014dd0e53209bcbd1f763c4de551c0ba768b05d97e9e4620c",
+    "spv": "70602682baa3698e642c0b44f2c2b091bf43e9398b891fe80b912bedc7bb4673",
+    "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320"
+  },
+  "E50": {
+    "variant": "758-joint",
+    "slot": 785,
+    "checked_slots": 254,
+    "plugin": "e35dc1f827c765432f3b9d713196171be49d6ebf9bfa470d86eebb6cb6cdd3fa",
+    "elf": "1b0c7b75c5f42ca44574aff29087194e7c19443396da11494e5a5bc267e42573",
+    "spv": "8a2a7a257b501f4db8bf7ce4f30b6c0b49033298d88319e8f00c17015cdb905e",
+    "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320"
+  },
+  "E51": {
+    "variant": "758-loop",
+    "slot": 785,
+    "checked_slots": 254,
+    "plugin": "97f36ba9051dbd67493042d3e6617a5738b8059e9bb1c57300fdd2820ae2285b",
+    "elf": "01fb52f42a29fa2d9f8fc2cfd8c55a9e643f2ad6ff4dfb73fa5cac22cf409532",
+    "spv": "3a01842be73d4fd2d1d3e585bd5e77177f1b2fab2ddaa4e66c68ee580803de12",
+    "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320"
+  },
+  "E52": {
+    "variant": "783-matrix",
+    "slot": 784,
+    "checked_slots": 254,
+    "plugin": "718450630fa992a903aa3927bbcad3292a2bc41a9a6e184eb87e1663d1dac267",
+    "elf": "d2feb55261861e9de43ce39c525e74c4345ea151826714703685f8a1b72b5406",
+    "spv": "2109fe4b664e0a4f82cd76de6256677f47e26bf9a4bff0f1265528f12174feeb",
+    "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320"
+  },
+  "E53": {
+    "variant": "783-matrix2",
+    "slot": 784,
+    "checked_slots": 254,
+    "plugin": "e5528980dd5fb4e6c03aeaf2a1c06593da0f5bd6281c9182631d7c200cef1a14",
+    "elf": "86b34a04fdec0d4bc79d847eb25141ad8218fc41829ffcc32199c2dbe1ce30f2",
+    "spv": "1be39d42212a1edb84bc454f53230b0a262063ffb74c5b99f4fd40bda81ab4c4",
+    "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320"
+  },
+  "E54": {
+    "variant": "783-dot4",
+    "spilled_sgprs": 142,
+    "spv": "a5f6c778199336daed311cd85ea379759b6caee0f7c27bba74865825f3a90558"
+  },
+  "E55": {
+    "variant": "783-dot8",
+    "spilled_sgprs": 66,
+    "spv": "339c61b0f0882313532cf10c413133b69caf8b8f70d688f9eff1a59979d282e2"
+  },
+  "E56": {
+    "variant": "783-trim",
+    "slot": 784,
+    "checked_slots": 254,
+    "plugin": "e11427be0dd87ab549ae27b91e3e54003d2123b8dd34c604ef947118304341c6",
+    "elf": "5fb0bca71acebbc783daf280997c965c5f843e64a640a64af23f5d63e55ca3c2",
+    "spv": "0ba6b149f868a6c6ce32fad5e1e6a837758aaa66ade9e92a487c021fa312dca5",
+    "driver": "b376e4c9bc38d48cc816d6b4e445eee84c447674780ca862c6c700b2ac853320"
+  },
+  "E57": {
+    "variant": "783-words",
+    "slot": 784,
+    "checked_slots": 254,
+    "plugin": "7e811d81d80f9fa8ef10a6eeebb7f4ea1204043f7f2c2f75dfa6eab41f712735",
+    "elf": "288cbf26686df038cc6accecaa767081d11e060d651137cf911448b14de61f63",
+    "spv": "2109fe4b664e0a4f82cd76de6256677f47e26bf9a4bff0f1265528f12174feeb",
+    "driver": "f851c3f4098a1d57249c5fb24769f424ad51f847506a47575a1389aba5fb4dc6"
+  },
+  "E58": {
+    "variant": "783-both",
+    "slot": 784,
+    "checked_slots": 254,
+    "plugin": "267e4330a8ca9f7dbd9185078688aa21f6914dfa9e19928afca83e97ed2794bd",
+    "elf": "ad1e8c870a830f9dce6444c8a898c92c804b552829c81063eb6651b0639570b4",
+    "spv": "8e042f19def52638496f165272a137e844a405c64ed61913b82655d9acddcebf",
+    "driver": "f851c3f4098a1d57249c5fb24769f424ad51f847506a47575a1389aba5fb4dc6"
+  },
+  "E59": {
+    "variant": "758-narrow",
+    "slot": 785,
+    "checked_slots": 254,
+    "plugin": "72d38bad3e53dd8a510885579663ae3bb05d3e90b814e39105b00c3d04d633ba",
+    "elf": "4ee8a41feb6f10f2e8bc9f1b4f86d309ea866f6595a6063bb9b9fd71450d4274",
+    "spv": "e60694991fa5214406a068aa2594dcc44378dfd70f1fd562ccd8c83db70b9c9f",
+    "driver": "ebc7de0923b40d21ffecb734a7ebf38482a630d2cb9666c51511a0de89b2e317"
+  }
+}

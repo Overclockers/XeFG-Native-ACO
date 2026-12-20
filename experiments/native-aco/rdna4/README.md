@@ -11,6 +11,8 @@
 
 ## 构建与运行
 
+E48 起的 4K 单资源对照使用 [E26b 复测流程](../results/gfx1201/round48/README.md)，以已验收的 8ff4ab1 DLL 作 A。下列早期命令仍以各自原版本作对照。
+
 在 x64 VS 开发者命令行运行。以下命令假设环境变量 AMD_SDK 指向含 AmdExtD3DDeviceApi.h 的目录。
 
 ```bat
