@@ -5,11 +5,28 @@ import unittest
 from profile_check import copies
 from v2_confirm import decision
 from v2_safety import Oracle,Pair
+from v2_extents import breakdown
 from v2_dependencies import influence
 import numpy as np
 
 
 class V2(unittest.TestCase):
+    def test_extent_timestamps(self):
+        for n in range(2,7):
+            ticks=list(range(2*n+1))
+            data=[['rate','1000']]+[['ticks',str(i),*map(str,ticks)] for i in range(66)]
+            record=dict(fg=dict(mean=n-1),batch=dict(mean=2*n))
+            parts,slow=breakdown(data,n,record)
+            self.assertEqual(parts['gaps']['mean'],n-1)
+            self.assertEqual(parts['join']['mean'],1)
+            self.assertEqual(parts['phase'+str(n-1)]['mean'],1)
+            self.assertEqual(slow['batch'],2*n)
+            with self.assertRaises(ValueError):
+                breakdown(data,n,dict(record,fg=dict(mean=n)))
+            data[-1].pop()
+            with self.assertRaises(ValueError):
+                breakdown(data,n,record)
+
     def test_quad_records(self):
         with TemporaryDirectory(dir=Path.cwd()) as d:
             folder=Path(d)

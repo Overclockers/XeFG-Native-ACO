@@ -108,6 +108,27 @@ def dimensions():
     dump(DEST/'extents.csv',result)
 
 
+def repeat():
+    from v2_confirm import FULL, decision
+    prior=OUT/'E95-primary'
+    cfg=json.loads((prior/'pins.json').read_bytes())
+    runs=json.loads((prior/'runs.json').read_bytes())
+    findings=compare(runs)
+    require(findings==json.loads((prior/'summary.json').read_bytes()) and set(findings)==set(FULL)
+            and decision(findings)!='regression','invalid primary or regression')
+    pending=[load for load in FULL if not findings[load]['fg_mean']['repeatable_gain']]
+    require(pending,'no pending loads')
+    name='E95-repeat'
+    launch(name,long=True,loads=pending)
+    current=OUT/name
+    require(json.loads((current/'pins.json').read_bytes())==dict(cfg,loads=pending),'changed conditions')
+    other=json.loads((current/'runs.json').read_bytes())
+    require(not {r['raw'] for r in runs}.intersection(r['raw'] for r in other),'reused timings')
+    require(validate_case(prior,digest(FINAL))['readbacks_sha256']==
+            validate_case(current,digest(FINAL))['readbacks_sha256'],'different readbacks')
+    export('E95/repeat',[name])
+
+
 def main(stage):
     DEST.mkdir(exist_ok=True,parents=True)
     require(digest(A)==V6 and digest(ORDINARY)==HOST and digest(ORIGINAL)==RAW,'frozen inputs')
@@ -129,6 +150,8 @@ def main(stage):
     elif stage=='primary':
         launch('E95-primary',long=True,loads=['idle','light','heavy','async'])
         export('E95/primary',['E95-primary'])
+    elif stage=='repeat':
+        repeat()
     elif stage=='motion':
         names=[]
         for scene in ('traverse','pan','cross','dense','canopy'):
@@ -141,6 +164,6 @@ def main(stage):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('stages',nargs='+',choices=['build','faults','matrix','stress','audit','primary','motion','extents'])
+    p.add_argument('stages',nargs='+',choices=['build','faults','matrix','stress','audit','primary','motion','extents','repeat'])
     for stage in p.parse_args().stages:
         main(stage)
