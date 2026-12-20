@@ -1,10 +1,11 @@
 """Match every native GPU resource to its numeric RCDATA slot in a measured DLL."""
 import argparse
 import ctypes as c
+import json
 from pathlib import Path
 import re
 
-from candidate import ROOT, digest
+from candidate import ROOT, OUT, E26B_DLL, digest
 from replay import require
 
 
@@ -25,6 +26,40 @@ def slots():
 
 
 def verify_dll(path, *, experiment=None):
+    entries=slots()
+    if experiment is not None:
+        rid,file=experiment
+        require(rid in entries and file.is_file(),(rid,file))
+        entries[rid]=file
+    return _verify(path,entries)
+
+
+def verify_e26b(path, *, experiment=None):
+    """Historical 785 trials also need the exact pre-E65 producer in 784."""
+    if experiment is None:
+        require(digest(path)==E26B_DLL,'unrecognized E26b control')
+    entries=slots()
+    if experiment is None or experiment[0]!=784:
+        original=OUT/'images/783-sparse/public.elf'
+        pin=json.loads(Path(__file__).with_name('images.json').read_bytes())['783-sparse']['sha256']
+        if digest(entries[784])!=pin:
+            require(digest(original)==pin,'rebuild the pinned 783-sparse control first')
+            entries[784]=original
+    if experiment is not None:
+        rid,file=experiment
+        require(rid in (784,785) and file.is_file(),(rid,file))
+        entries[rid]=file
+    return _verify(path,entries)
+
+
+def verify_pair_fault(path,elf,missing):
+    require(missing in (None,784,785,786),'invalid negative control')
+    entries=slots()
+    entries[784]=elf
+    return _verify(path,entries,missing)
+
+
+def _verify(path,entries,missing=None):
     kernel=c.WinDLL('kernel32',use_last_error=True)
     ptr=c.c_void_p
     def bind(name,result,*args):
@@ -38,11 +73,6 @@ def verify_dll(path, *, experiment=None):
     resource=bind('LoadResource',ptr,ptr,ptr)
     size=bind('SizeofResource',c.c_uint,ptr,ptr)
     free=bind('FreeLibrary',c.c_int,ptr)
-    entries=slots()
-    if experiment is not None:
-        rid,file=experiment
-        require(rid in entries and file.is_file(),(rid,file))
-        entries[rid]=file
     # LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE | LOAD_LIBRARY_AS_IMAGE_RESOURCE.
     # Do not load imports, execute DllMain, or create a device.
     handle=load(str(path.resolve()),None,0x60)
@@ -51,6 +81,9 @@ def verify_dll(path, *, experiment=None):
     try:
         for rid,file in sorted(entries.items()):
             entry=find(handle,rid,10)
+            if rid==missing:
+                require(not entry and c.get_last_error()==1814,(rid,'expected missing RCDATA name'))
+                continue
             require(entry and size(handle,entry)==file.stat().st_size,(rid,file,'missing or wrong size'))
             block=resource(handle,entry)
             address=lock(block) if block else None
@@ -58,7 +91,7 @@ def verify_dll(path, *, experiment=None):
                     (rid,file,'RCDATA mismatch'))
     finally:
         free(handle)
-    return len(entries)
+    return len(entries)-int(missing is not None)
 
 
 if __name__=='__main__':

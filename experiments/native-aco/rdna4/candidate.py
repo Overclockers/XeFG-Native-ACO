@@ -49,7 +49,10 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
     paired=paired or specialized
     deps=dependencies.resolve() if dependencies else ROOT
     isolated=bool(set(variants).intersection(PAIR_TRIALS))
-    if isolated and (len(variants)!=1 or paired or control or fault or baseline or graph or extents):
+    trial_fault=(len(variants)==1 and variants[0] in PAIR_FEATURES and not probe
+                 and fault in ('missing784','missing785','missing786','decline785','copy'))
+    if isolated and (len(variants)!=1 or paired or control or (fault and not trial_fault)
+                     or baseline or graph or extents):
         raise ValueError('Use one E26b pair resource in isolation')
     extent_faults={'missing787':1920,'missing788':3440}
     if fault in extent_faults and (not extents or extent_faults[fault] not in extents):
@@ -57,7 +60,7 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
     if extents and (paired or (fault and fault not in extent_faults) or graph or variants or control or baseline):
         raise ValueError('Use dedicated 508 routes separately')
     pair_faults={'missing784':'FEATURE_PAIR','missing785':'TAIL_PAIR','missing786':'COMPOSE_PAIR'}
-    if fault in (*pair_faults,'decline785') and not paired:
+    if fault in (*pair_faults,'decline785') and not (paired or trial_fault):
         raise ValueError('Use a paired build for projection failure injection')
     if paired:
         import compact
@@ -152,7 +155,7 @@ def build(name, variants, sdk, msbuild, probe=False, fault=None, graph=None, bas
             text=target.read_text()
             line,=[s for s in text.splitlines(True) if s.startswith('ID_ACO_TAIL_COMPOSE RCDATA')]
             target.write_text(text.replace(line,''))
-        elif variants or probe:
+        elif (variants or probe) and not trial_fault:
             raise ValueError('Use a separate fault control')
         if fault=='missing':
             target=source/'src/NativeAco.rc'

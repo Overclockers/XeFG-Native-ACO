@@ -45,7 +45,7 @@ def trial_route(cfg, width=None):
 def repeat_uncertain(folder, name, runtime, host, base):
     """Append at most one independent confirmation of unresolved E26b loads."""
     from acceptance import timed, primary
-    from verify_dll import verify_dll
+    from verify_dll import verify_e26b
     full=folder/(name+'-confirm')
     repeat=folder/(name+'-repeat')
     build=OUT/name
@@ -55,8 +55,8 @@ def repeat_uncertain(folder, name, runtime, host, base):
     elf=OUT/'images'/info['variant']/'public.elf'
     require(digest(base)==E26B_DLL and cfg['plugin']==digest(plugin) and not cfg['probe']
             and digest(elf)==info['sha256'],'E26b replay identity changed')
-    verify_dll(base)
-    verify_dll(plugin,experiment=(slot,elf))
+    verify_e26b(base)
+    verify_e26b(plugin,experiment=(slot,elf))
     pins,_,report=timed(full,E26B_DLL,cfg['plugin'],3840)
     require(pins['host']==digest(host) and set(report)=={'idle','light','heavy','async'},
             'wrong host or incomplete first confirmation')
@@ -85,11 +85,11 @@ def screen(folder, name, runtime, host, base, width=None):
     require(cfg['variants'] or cfg.get('graph') in ('reuse','barriers'),'missing candidate identity')
     route=trial_route(cfg,width)
     if set(cfg['variants']) in ({'784'},{'785'}):
-        from verify_dll import verify_dll
+        from verify_dll import verify_e26b
         slot,info=paired_trial(cfg)
         require(digest(base)==E26B_DLL,'wrong E26b control DLL')
-        verify_dll(base)
-        verify_dll(plugin,experiment=(slot,OUT/'images'/info['variant']/'public.elf'))
+        verify_e26b(base)
+        verify_e26b(plugin,experiment=(slot,OUT/'images'/info['variant']/'public.elf'))
     for rid,variant in cfg['variants'].items():
         image=OUT/'images'/variant['variant']
         require(variant['sha256']==digest(image/'public.elf'), 'unexpected kernel')

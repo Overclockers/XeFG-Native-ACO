@@ -1,0 +1,47 @@
+{
+  "E63": {
+    "slot": 784,
+    "checked_slots": 254,
+    "plugin": "b026b00260151291b3b7c1b61d9aa616009a49bfd34678c26d93577c53ece132",
+    "elf": "763caea192bb0e794c42a55c2199710177ea9eec962ad16bd73859605b51f235",
+    "spv": "635b1c87a244315b4ffebf2e6dd83714412f42ff972f8669da899b8e83827ca2",
+    "driver": "f851c3f4098a1d57249c5fb24769f424ad51f847506a47575a1389aba5fb4dc6",
+    "variant": "783-stage"
+  },
+  "E61": {
+    "slot": 784,
+    "checked_slots": 254,
+    "plugin": "59d57f1cae9c7158dbc5ffc7a7e58bdcc25706e331b0a51a25462a18887cf215",
+    "elf": "fe0ec035a8037fb4b15f1485b77f0f4aeab2b2a1f402751473bd1fc278128f6f",
+    "spv": "d821dfff63222bdfa13e126f5a394fa9d4df3b9069a348a994fbcc2369ea76a5",
+    "driver": "f851c3f4098a1d57249c5fb24769f424ad51f847506a47575a1389aba5fb4dc6",
+    "variant": "783-linear"
+  },
+  "E62": {
+    "slot": 784,
+    "checked_slots": 254,
+    "plugin": "c2603f172cbc5b5cf7415b9e5b8be1f14764a145d1d3b26b8a271b76b27772c9",
+    "elf": "d909ec28c34940c22a0185d6b698eb06f99635b5a7952541149675c5b11d1722",
+    "spv": "7c00b7f3c4b209590e55f0fa66de931a652b2a38f5aba6448b107c48dd97cdcf",
+    "driver": "f851c3f4098a1d57249c5fb24769f424ad51f847506a47575a1389aba5fb4dc6",
+    "variant": "783-ahead"
+  },
+  "E64": {
+    "slot": 784,
+    "checked_slots": 254,
+    "plugin": "938c26775ad9ed5092c8b3925401274d77e22c3e3542a3ced155449f5c7d6234",
+    "elf": "dcf204b9e5342093172b19f21a7ceb49973c8f9629dfeec8be4bc760baf3bd94",
+    "spv": "a487359670a17d730dba66f28bf2a4d22e128e1496822f1ef46da3b70ba7634c",
+    "driver": "f851c3f4098a1d57249c5fb24769f424ad51f847506a47575a1389aba5fb4dc6",
+    "variant": "783-gather"
+  },
+  "E65": {
+    "slot": 784,
+    "checked_slots": 254,
+    "plugin": "7e91df57fe59a4dafcba50f8c361088a9512dfa7d6e8fe012352df1f52e5e12e",
+    "elf": "7bfe01662f4d8861e54c5ef755c84a2ba1a6c590328765624af277386df6210d",
+    "spv": "d82086fe56baf49899ca739b56aff11a9659871c8b3d58c0bab54475dee17d76",
+    "driver": "f851c3f4098a1d57249c5fb24769f424ad51f847506a47575a1389aba5fb4dc6",
+    "variant": "783-stagedgather"
+  }
+}

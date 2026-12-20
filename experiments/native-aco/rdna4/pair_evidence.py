@@ -9,7 +9,7 @@ from candidate import DLL, E26B_DLL, OUT, digest, paired_trial
 from evidence import collect, dump
 from replay import require
 from variable import segments
-from verify_dll import verify_dll
+from verify_dll import verify_e26b
 
 TRIALS = {
     48:'758-weights',49:'758-select',50:'758-joint',51:'758-loop',
@@ -31,14 +31,14 @@ def image(name, variant, probe=False):
     require(build['probe']==probe and build['plugin']==digest(dll) and info['variant']==variant
             and info['sha256']==digest(elf) and info==load(elf.parent/'manifest.json'),folder)
     require((b'PortProfileBegin' in dll.read_bytes())==probe,folder)
-    slots=verify_dll(dll,experiment=(slot,elf))
+    slots=verify_e26b(dll,experiment=(slot,elf))
     return dict(slot=slot,checked_slots=slots,plugin=build['plugin'],elf=info['sha256'],
                 spv=info['spv'],driver=info['driver'])
 
 
 def review(dest, base):
     require(digest(base)==E26B_DLL,'unrecognized E26b DLL')
-    slots=verify_dll(base)
+    slots=verify_e26b(base)
     folders=[]
     builds={}
     probes={}

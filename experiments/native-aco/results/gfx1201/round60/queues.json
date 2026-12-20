@@ -1,0 +1,306 @@
+{
+  "host": "54ae259b7a355532e6bbb0de472c7d3eee9c4c29688b92018767bf96a9f2f3e1",
+  "plugins": {
+    "A": "1d632e31d79f082388b8374e3ea01a1de3f4e0ae95209f74ed68f860814f7635",
+    "B": "267e4330a8ca9f7dbd9185078688aa21f6914dfa9e19928afca83e97ed2794bd",
+    "U": "fb1456f84f08294e83a4d96011d0a39940f8943a3f77c5a4fbc1509d4c88271c"
+  },
+  "runs": {
+    "async3-A": {
+      "raw": "9aec112466f60311cd1bbcbaa11d6777ce09897e5a361fd14393385c2e4e6040",
+      "samples": 192,
+      "calibration_drift_us": -0.5799997461494064,
+      "draw": {
+        "direct_ms": 2.2243256250415775,
+        "compute_ms": 2.004762708374377,
+        "overlap_ms": 1.9909848289292615,
+        "earlier_chunk_ms": 0,
+        "fraction": 0.8950959367255618
+      },
+      "fg": [
+        {
+          "direct_ms": 1.6219577082859662,
+          "compute_ms": 0.0003520833367171387,
+          "overlap_ms": 0.008975007619786387,
+          "earlier_chunk_ms": 0.008622924283069247,
+          "fraction": 0.005533441207459652
+        },
+        {
+          "direct_ms": 1.0035243751190137,
+          "compute_ms": 0.00036916662550841767,
+          "overlap_ms": 0.00036916662550841767,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.0003678701132343059
+        },
+        {
+          "direct_ms": 1.0092977083695587,
+          "compute_ms": 0.0003918750638452669,
+          "overlap_ms": 0.0003918750638452669,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.00038826508828431833
+        }
+      ],
+      "fg_overlap_fraction": 0.0026785802350867667,
+      "post_fg_ms": 0.0074810416748126345
+    },
+    "async3-B": {
+      "raw": "ad8e09b295df5c783e3a7c4e2d4fbc18c8e3dc12b9fee35edcba89b30e85b7bf",
+      "samples": 192,
+      "calibration_drift_us": 0.5399999155197294,
+      "draw": {
+        "direct_ms": 2.2205727083007027,
+        "compute_ms": 1.9546241667218662,
+        "overlap_ms": 1.9420977621727313,
+        "earlier_chunk_ms": 0,
+        "fraction": 0.8745931871147444
+      },
+      "fg": [
+        {
+          "direct_ms": 1.6225343750071868,
+          "compute_ms": 0.00046208327209266525,
+          "overlap_ms": 0.006570669628369312,
+          "earlier_chunk_ms": 0.006108586356276646,
+          "fraction": 0.004049633542180089
+        },
+        {
+          "direct_ms": 0.9927339583324889,
+          "compute_ms": 0.00024395833800857267,
+          "overlap_ms": 0.00024395833800857267,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.00024574392359696587
+        },
+        {
+          "direct_ms": 0.9962275000677133,
+          "compute_ms": 0.0005818751039138684,
+          "overlap_ms": 0.0005818751039138684,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.0005840785401670989
+        }
+      ],
+      "fg_overlap_fraction": 0.0020480441931766727,
+      "post_fg_ms": 0.007657083343171204
+    },
+    "async6-A": {
+      "raw": "c619ea92f7f1860e1786c3418c79822c31220d5ef1981ac80d1a1c70f5f4cae6",
+      "samples": 192,
+      "calibration_drift_us": -54.20000042957253,
+      "draw": {
+        "direct_ms": 2.2053247917307695,
+        "compute_ms": 1.9351847916356444,
+        "overlap_ms": 1.9231413243687712,
+        "earlier_chunk_ms": 0,
+        "fraction": 0.872044485955043
+      },
+      "fg": [
+        {
+          "direct_ms": 1.9149599999752052,
+          "compute_ms": 0.4044231250009034,
+          "overlap_ms": 0.4059188940736931,
+          "earlier_chunk_ms": 0.0014957690727896988,
+          "fraction": 0.21197251852725327
+        },
+        {
+          "direct_ms": 1.2924752083878654,
+          "compute_ms": 0.2793854166132708,
+          "overlap_ms": 0.2794831761372431,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.21623871337992548
+        },
+        {
+          "direct_ms": 1.3021845832117833,
+          "compute_ms": 0.28625020824256353,
+          "overlap_ms": 0.2858441509694482,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.21951123877110085
+        }
+      ],
+      "fg_overlap_fraction": 0.2153720859117493,
+      "post_fg_ms": 0.007442500083319222
+    },
+    "async6-B": {
+      "raw": "cc3d6108c47b08b96c12b2c3498925d047a2c225adcd2948aa3cc4f4f69ec672",
+      "samples": 192,
+      "calibration_drift_us": -0.14000139597337682,
+      "draw": {
+        "direct_ms": 2.2107839582895394,
+        "compute_ms": 1.9347929167755258,
+        "overlap_ms": 1.9276132891051627,
+        "earlier_chunk_ms": 0,
+        "fraction": 0.8719139117494489
+      },
+      "fg": [
+        {
+          "direct_ms": 1.9110454166172228,
+          "compute_ms": 0.4051770833708967,
+          "overlap_ms": 0.4097860100640294,
+          "earlier_chunk_ms": 0.004608926693132768,
+          "fraction": 0.21443028328934186
+        },
+        {
+          "direct_ms": 1.287735624956743,
+          "compute_ms": 0.279262708267197,
+          "overlap_ms": 0.279262708267197,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.2168633862844152
+        },
+        {
+          "direct_ms": 1.302612083333467,
+          "compute_ms": 0.2883810415902796,
+          "overlap_ms": 0.2883810415902796,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.2213867392142519
+        }
+      ],
+      "fg_overlap_fraction": 0.21713939058402193,
+      "post_fg_ms": 0.008106666655900577
+    },
+    "async9-A": {
+      "raw": "bd502c606da4ba0bbb5deae105d80a4b6c2dc9b0a67601bb7de5b88e766e0d03",
+      "samples": 192,
+      "calibration_drift_us": -2.9600011425325645,
+      "draw": {
+        "direct_ms": 2.2000543751346413,
+        "compute_ms": 1.9992795833483494,
+        "overlap_ms": 1.9817030361737125,
+        "earlier_chunk_ms": 0,
+        "fraction": 0.9007518443958614
+      },
+      "fg": [
+        {
+          "direct_ms": 2.0331087500671856,
+          "compute_ms": 0.5642072917059219,
+          "overlap_ms": 0.5775799091400889,
+          "earlier_chunk_ms": 0.013372617434166992,
+          "fraction": 0.2840870706601417
+        },
+        {
+          "direct_ms": 1.5344377084014316,
+          "compute_ms": 0.4980866667368294,
+          "overlap_ms": 0.4980866667368294,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.3246053352375791
+        },
+        {
+          "direct_ms": 1.5584256249809794,
+          "compute_ms": 0.5178008332732134,
+          "overlap_ms": 0.5178008332732134,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.3322589316891739
+        }
+      ],
+      "fg_overlap_fraction": 0.3108615074777748,
+      "post_fg_ms": 0.00742958335710379
+    },
+    "async9-B": {
+      "raw": "7061ce3bd9464802097e03f758c16639e21549861ac802506f121249ec16d103",
+      "samples": 192,
+      "calibration_drift_us": 0.039998054085299585,
+      "draw": {
+        "direct_ms": 2.197558958219209,
+        "compute_ms": 1.9591741665887337,
+        "overlap_ms": 1.9459833876268628,
+        "earlier_chunk_ms": 0,
+        "fraction": 0.8855204454690897
+      },
+      "fg": [
+        {
+          "direct_ms": 2.0380893749631164,
+          "compute_ms": 0.5678693749844873,
+          "overlap_ms": 0.575981336995028,
+          "earlier_chunk_ms": 0.008111962010540688,
+          "fraction": 0.2826084783477425
+        },
+        {
+          "direct_ms": 1.5261558333586436,
+          "compute_ms": 0.49115625001528923,
+          "overlap_ms": 0.49115625001528923,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.3218257528357319
+        },
+        {
+          "direct_ms": 1.5492293749703094,
+          "compute_ms": 0.5105227083452822,
+          "overlap_ms": 0.5105227083452822,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.3295333257898407
+        }
+      ],
+      "fg_overlap_fraction": 0.3085299965136225,
+      "post_fg_ms": 0.007411250058794394
+    },
+    "async-A": {
+      "raw": "8a07d3b33bf3ee5f67540b6a0738dcc73a0c0f435b7ac9124bc6852afbe92f30",
+      "samples": 192,
+      "calibration_drift_us": -0.5200023689307272,
+      "draw": {
+        "direct_ms": 2.26432395838007,
+        "compute_ms": 2.9502962499294276,
+        "overlap_ms": 2.221588134979053,
+        "earlier_chunk_ms": 0,
+        "fraction": 0.9811264535523482
+      },
+      "fg": [
+        {
+          "direct_ms": 2.3644014583939374,
+          "compute_ms": 0.4008424999968459,
+          "overlap_ms": 1.1076384002129391,
+          "earlier_chunk_ms": 0.7067959002160933,
+          "fraction": 0.4684646070914381
+        },
+        {
+          "direct_ms": 1.5356504165877898,
+          "compute_ms": 0.4925316666388729,
+          "overlap_ms": 0.4925316666388729,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.3207316335271648
+        },
+        {
+          "direct_ms": 1.5480014583833206,
+          "compute_ms": 0.4975737500062678,
+          "overlap_ms": 0.4975737500062678,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.321429768241896
+        }
+      ],
+      "fg_overlap_fraction": 0.3850446551268224,
+      "post_fg_ms": 0.0075045833267116295
+    },
+    "async-B": {
+      "raw": "83674a83f108faa54e75c2ba4818c9acfedadd220e60540582e2051b69670cfe",
+      "samples": 192,
+      "calibration_drift_us": 0.03999991551972909,
+      "draw": {
+        "direct_ms": 2.2720895833626855,
+        "compute_ms": 2.954218958329875,
+        "overlap_ms": 2.2349926942843013,
+        "earlier_chunk_ms": 0,
+        "fraction": 0.98367278766206
+      },
+      "fg": [
+        {
+          "direct_ms": 2.3528716667012,
+          "compute_ms": 0.39688916664454155,
+          "overlap_ms": 1.095372549102952,
+          "earlier_chunk_ms": 0.6984833824584106,
+          "fraction": 0.46554708639876596
+        },
+        {
+          "direct_ms": 1.5286241666957114,
+          "compute_ms": 0.4908977082911103,
+          "overlap_ms": 0.4908977082911103,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.321136953730255
+        },
+        {
+          "direct_ms": 1.5478835417112957,
+          "compute_ms": 0.4995310417143628,
+          "overlap_ms": 0.4995310417143628,
+          "earlier_chunk_ms": 0,
+          "fraction": 0.32271874999206696
+        }
+      ],
+      "fg_overlap_fraction": 0.38416937830336373,
+      "post_fg_ms": 0.0076668750067862374
+    }
+  }
+}

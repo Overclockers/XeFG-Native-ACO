@@ -11,6 +11,8 @@ CASES={
     'missing25': ('missing resource 759','replay=combined-dispatch-declined'),
     'copy25': ('direct view unavailable','directWritten=false'),
     'selftest25': ('WMMA self-test failure','another layout'),
+    'selftest65': ('WMMA self-test failure','another layout'),
+    'copy65': ('direct view unavailable','directWritten=false'),
     'split11': ('E11a missing resource 758','replay=combined-dispatch-declined'),
     'decline785': ('paired tail declined after 784','replay=combined-dispatch-declined'),
     **{f'missing{rid}':(f'missing resource {rid}','path=fused-758-plain') for rid in (784,785,786)},
@@ -26,7 +28,7 @@ def audit(folder):
     require(cfg['switch']==switch and cfg['fail_test']==fail and not cfg['loads'],'unexpected mode')
     require(cfg['dimensions']==([1920,1080,1280,720] if folder.name=='missing787' else
                                 [3440,1440,2293,960] if folder.name=='missing788' else
-                                [3840,2160,2560,1440] if folder.name in ('split11','decline785','missing784','missing785','missing786')
+                                [3840,2160,2560,1440] if folder.name in ('split11','decline785','missing784','missing785','missing786','selftest65','copy65')
                                 else [2560,1440,1706,960]),'resolution')
     for arm in 'UAB':
         log=(folder/f'check-{arm}.log').read_text(errors='replace')

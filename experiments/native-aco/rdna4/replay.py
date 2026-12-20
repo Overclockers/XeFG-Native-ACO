@@ -133,11 +133,11 @@ def execute(args):
         build=json.loads((args.test.resolve().parents[1]/'build.json').read_bytes())
         require(build['probe'] and build['plugin']==digest(args.test),'paired probe identity')
         if args.paired=='trial':
-            from verify_dll import verify_dll
+            from verify_dll import verify_e26b
             slot,info=paired_trial(build)
             elf=OUT/'images'/info['variant']/'public.elf'
             require(info['sha256']==digest(elf),'candidate ELF changed')
-            verify_dll(args.test,experiment=(slot,elf))
+            verify_e26b(args.test,experiment=(slot,elf))
         else:
             producer='783-sparse' if args.paired=='offsets' else '783-omit1'
             require(build['paired'] and {k:v['variant'] for k,v in build['variants'].items()}==

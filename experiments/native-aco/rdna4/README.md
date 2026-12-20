@@ -13,6 +13,8 @@
 
 E48 起的 4K 单资源对照使用 [E26b 复测流程](../results/gfx1201/round48/README.md)，以已验收的 8ff4ab1 DLL 作 A。下列早期命令仍以各自原版本作对照。
 
+[E60–E65](../results/gfx1201/round60/README.md) 增加独立计算队列的强度控制、双队列时间戳、深度 Gather 和权重共享。使用 --loads light async3 async6 async9 async 固定额外绘制两个视图。单独构建带 --trace-queues 的宿主并在 replay.py 中传同名参数，才能采集队列时间戳。这套诊断不会写入正式计时表。复核历史 E26b 和基于它的 785 试验需要先重建固定版本的 783-sparse。
+
 在 x64 VS 开发者命令行运行。以下命令假设环境变量 AMD_SDK 指向含 AmdExtD3DDeviceApi.h 的目录。
 
 ```bat

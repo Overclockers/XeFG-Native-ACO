@@ -61,12 +61,34 @@ def phase_times(raw,record,samples):
     return result
 
 
-def phase_table(folder):
+def longest_batch(raw,record,folder):
+    """Keep the worst observed batch from every process, including submission gaps."""
+    rate,=[int(r[1]) for r in raw if r and r[0]=='rate']
+    cpu,=[int(r[1]) for r in raw if r and r[0]=='cpurate']
+    ticks=[list(map(int,r[1:])) for r in raw if r and r[0]=='ticks'][64:]
+    frame,*t=max(ticks,key=lambda row:row[-1]-row[1])
+    out=dict(run=folder.name,load=record['load'],index=record['index'],arm=record['arm'],
+             frame=frame,batch_ms=round((t[-1]-t[0])*1000/rate,7))
+    parts=('draw','gap1','phase1','gap2','phase2','gap3','phase3','join')
+    out.update({k:round((b-a)*1000/rate,7) for k,a,b in zip(parts,t,t[1:])})
+    def phase_ticks(kind):
+        return [list(map(int,r[2:])) for r in raw if r and r[0]==kind and int(r[1])==frame]
+    calls,submits=phase_ticks('cpu'),phase_ticks('submit')
+    require([r[0] for r in calls]==[r[0] for r in submits]==[1,2,3],folder)
+    for (i,_,end),(_,start,_) in zip(calls,submits):
+        require(end<=start,folder)
+        out[f'cpu_before_submit{i}']=round((start-end)*1000/cpu,7)
+    return out
+
+
+def phase_table(folder,slowest=None):
     cfg=read(folder/'pins.json')
     records=read(folder/'runs.json')
     for rec in records:
         raw=rows(folder/('{load}-{index:02}-{arm}.csv'.format(**rec)))
         rec['parts']=phase_times(raw,rec,cfg['samples'])
+        if slowest is not None:
+            slowest.append(longest_batch(raw,rec,folder))
     for load in cfg['loads']:
         group=[r for r in records if r['load']==load]
         for key in group[0]['parts']:
@@ -126,9 +148,9 @@ def validate(folder,host,plugin,loads,trace=False,scene='walk'):
 
 
 def export(out,base,host,trace_host,groups):
-    from verify_dll import verify_dll
+    from verify_dll import verify_e26b
     require(digest(base)==E26B_DLL and digest(host)!=digest(trace_host),'host or control mismatch')
-    slots=verify_dll(base)
+    slots=verify_e26b(base)
     e58=image('E58','783-both')['plugin']
     loads=['light','async3','async6','async9','async']
     folders=[OUT/'sweep60',OUT/'sweep60r']
@@ -194,18 +216,21 @@ def export(out,base,host,trace_host,groups):
         require(not confirmations,repeats)
     require(set(builds)==set(VARIANTS),'incomplete study')
     windows=[]
-    for name,count in [('near63',480),('near63repeat',8)]:
-        folder=OUT/name
-        cfg=validate(folder,host,builds['E63']['plugin'],['variable'],scene='traverse')
-        require((cfg['samples'],cfg['verify'])==(480,count),folder)
-        _,stats=segments(folder)
-        windows.extend(stats)
-        folders.append(folder)
+    for candidate in ('E63','E64','E65'):
+        for suffix,count in [('',480),('repeat',8)]:
+            folder=OUT/('near'+candidate[1:]+suffix)
+            cfg=validate(folder,host,builds[candidate]['plugin'],['variable'],scene='traverse')
+            require((cfg['samples'],cfg['verify'])==(480,count),folder)
+            _,parts=segments(folder)
+            windows.extend(parts)
+            folders.append(folder)
     hashes=[r['raw'] for f in folders for r in read(f/'runs.json')]
     require(len(hashes)==len(set(hashes)),'duplicate timing capture')
     collect(out,folders,trace=None)
     dump(out/'calibration.csv',list(sensitivity(trace)))
-    dump(out/'intervals.csv',[item for folder in folders for item in phase_table(folder)])
+    slowest=[]
+    dump(out/'intervals.csv',[item for folder in folders for item in phase_table(folder,slowest)])
+    dump(out/'slowest.csv',slowest)
     dump(out/'rebuild.csv',[rebuild(v) for v in ['783-control','783-both',*VARIANTS.values()]])
     dump(out/'variable.csv',windows)
     wanted={'783-sparse','783-both'}|{v['variant'] for v in builds.values()}

@@ -16,7 +16,7 @@ from study import trial_route
 
 class ReplayTests(unittest.TestCase):
     def test_direct_intervals(self):
-        from traffic_evidence import phase_times
+        from traffic_evidence import phase_times, longest_batch
         data=[['rate',2000]]+[['ticks',i,0,10,11,15,17,23,26,34,39] for i in range(65)]
         record={'fg':{'mean':9},'batch':{'mean':19.5}}
         result=phase_times(data,record,1)
@@ -24,6 +24,14 @@ class ReplayTests(unittest.TestCase):
                          dict(draw=5,phase1=2,phase2=3,phase3=4,gaps=3,join=2.5))
         with self.assertRaises(ValueError):
             phase_times(data,dict(record,batch={'mean':18.5}),1)
+        data.append(['cpurate',10000])
+        for i in (1,2,3):
+            data.extend([['cpu',64,i,100,125],['submit',64,i,135,140]])
+        peak=longest_batch(data,dict(index=7,arm='A',load='idle'),Path('example'))
+        self.assertEqual((peak['frame'],peak['batch_ms'],peak['gap3'],peak['cpu_before_submit3']),
+                         (64,19.5,1.5,1))
+        with self.assertRaises(ValueError):
+            longest_batch(data[:-1],dict(index=7,arm='A',load='idle'),Path('example'))
 
     def test_queue_calibration(self):
         from queue_trace import analyze
@@ -124,6 +132,13 @@ class ReplayTests(unittest.TestCase):
             trial_route(cfg,3440)
         with self.assertRaises(ValueError):
             build('BadFeature',['783-both','758-joint'],None,None)
+        for fault in ('missing784','missing785','missing786','decline785','copy'):
+            with self.assertRaises(ValueError):
+                trial_route(dict(cfg,fault=fault))
+            with self.assertRaises(ValueError):
+                build('BadProbe',['783-stagedgather'],None,None,probe=True,fault=fault)
+            with self.assertRaises(ValueError):
+                build('BadTailFault',['758-narrow'],None,None,fault=fault)
 
     def test_trim_exact(self):
         from feature_trials import trim

@@ -71,8 +71,8 @@ def matrix(root, release, widths=()):
 
 def timed(folder, base, release, width, n=4, samples=480):
     size,expected,control=EXTENTS[width]
-    if base==E26B_DLL and width==3840 and n==4:
-        control='fused-785-pair'
+    if base==E26B_DLL and width in (2560,3440,3840) and n==4:
+        control=expected
     if n!=4:
         require(width in (3840,2560) and n in (2,3,5,6),'unsupported multiplier check')
         expected=control='fused-758-plain' if width==3840 else 'fused=false'
