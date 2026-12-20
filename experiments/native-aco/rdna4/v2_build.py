@@ -50,6 +50,29 @@ PINS.update({
 })
 CASES.update(E79a={785:'758-owned'},E79b={785:'758-waveskip'},
              E80a={785:'758-interleave'},E80b={785:'758-overlap'},E78c={785:'758-counted'})
+PINS.update({
+    '645-v2even':'2f0235e1fb890b203986a3426d9725dd584274450926b55b15d1fd167ef3de65',
+    '646-v2even':'87b81facc389d6cf763712ae8dc4b87e92a0a5849e1f99fb0bf2cc31e2530241',
+    '671-v2even':'a25d971100a27c5eaf92eb6b993246a3690218d11baabf038f9d66c1181d3ff9',
+    '671-v2lane':'3b0f275276c9f31bae3351c7294fd6c128d9eebcb349f85e6bac68bae4fd50ac',
+    '644-v2lane':'ed834a790c6d76af254b0c4e00dd406a35fcff0f905be97ebf886071ed45586f',
+    '671-v2both':'0b01384306466ac9796cf0dd2b564ebd4ffc540d61172753cf720ae22687cccf',
+})
+TEMPLATE.update({k:k for k in (645,646,671,644)})
+CASES.update(E82={645:'645-v2even',646:'646-v2even',671:'671-v2even'},
+             E83={671:'671-v2lane',644:'644-v2lane'})
+CASES['E85']={**CASES['E82'],**CASES['E83'],671:'671-v2both'}
+PINS['540-planar']='8d1c2030566ba33086ebef7734c46767637f287ee7270cfe906298447580b1af'
+TEMPLATE[540]=540
+CASES['E88']={540:'540-planar'}
+PINS.update({
+    '758-v2p21':'20ad30aecdab04a0c2d904c6fd634d06af09bed620f7e6c43cafc8a06e54ea87',
+    '758-v2p22':'32c5d83166fe528bb8e23d8c2a5d922512247e41f704f95aae6bd073e3ccc14f',
+    '758-v2p23':'8d52c7c5eb8e17aad47256990d5c762775209c587daa0cb4569e18a7c8138c49',
+    '758-v2loop':'f8faee842dbfef26ee2816ba6c3d4f2b7d38472a1dd23ea8de9eb19d68b996f7',
+})
+CASES.update(E93a={785:'758-v2p21'},E93b={785:'758-v2p22'},
+             E93c={785:'758-v2p23'},E93d={785:'758-v2loop'})
 
 
 def resources(case):
@@ -62,7 +85,7 @@ def resources(case):
         require(info==json.loads((second/'manifest.json').read_bytes()) and
                 info['id']==TEMPLATE[slot] and info['variant']==label and info['sha256']==PINS[label],
                 ('template, rebuild or pin mismatch', label))
-        spv='shader.spv' if slot==785 else 'mapped.spv'
+        spv='shader.spv' if slot in (785,645,646,671,644,540) else 'mapped.spv'
         for key, name in [('sha256','public.elf'),('spv',spv),('body','body.bin')]:
             require(digest(first/name)==digest(second/name)==info[key], (label,key))
         entries[slot]=first/'public.elf'
@@ -94,6 +117,9 @@ def build(name,case,dependencies,sdk,msbuild,probe,fault,audit=False):
     if audit:
         from v2_probe import overlay
         overlay(source)
+    if case=='E88':
+        from v2_flow import overlay
+        overlay(source)
     for slot,original in slots().items():
         target=source/original.relative_to(ROOT)
         require(digest(target)==digest(original),('changed frozen input',slot))
@@ -105,6 +131,12 @@ def build(name,case,dependencies,sdk,msbuild,probe,fault,audit=False):
         src=file.read_bytes()
         require(src.count(old)==1,'guard moved')
         file.write_bytes(src.replace(old,b'if (r.pairProjection) return false;'))
+    elif fault=='copy':
+        file=source/'src/NetworkPort.cpp'
+        old=b'const auto view = finalPass ? OutputView(r, target)'
+        src=file.read_bytes()
+        require(src.count(old)==1,'direct view guard moved')
+        file.write_bytes(src.replace(old,b'const auto view = false ? OutputView(r, target)'))
     deps=dependencies.resolve()
     flags=['/I"'+str(deps/'third_party'/s)+'"' for s in ['Vulkan-Headers/include','dxil-spirv']]
     if probe:
@@ -141,5 +173,5 @@ if __name__=='__main__':
     p.add_argument('--msbuild',type=Path,required=True)
     p.add_argument('--probe',action='store_true')
     p.add_argument('--audit',action='store_true')
-    p.add_argument('--fault',choices=['decline785'])
+    p.add_argument('--fault',choices=['decline785','copy'])
     build(**vars(p.parse_args()))

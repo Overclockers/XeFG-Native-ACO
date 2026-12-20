@@ -1,0 +1,12 @@
+layer,producer,readers,width,height,channels,pitch,rows,logical_bytes,physical_bytes,layout,E82,E83
+0,645,646 671,960,540,16,978,544,8294400,8512512,planar,even-odd,unchanged
+1,646,647 670,480,270,32,498,274,4147200,4366464,planar,unchanged,unchanged
+2,647,648 669,240,135,64,258,139,2073600,2295168,planar,unchanged,unchanged
+3,648,641,120,68,128,146,72,1044480,1345536,planar,unchanged,unchanged
+4,641,669,120,68,64,146,72,522240,672768,planar,unchanged,unchanged
+5,669,642,240,135,64,258,139,2073600,2295168,planar,unchanged,unchanged
+6,642,670,240,135,32,258,139,1036800,1147584,planar,unchanged,unchanged
+7,670,643,480,270,32,498,274,4147200,4366464,planar,unchanged,unchanged
+8,643,671,480,270,16,498,274,2073600,2183232,planar,unchanged,unchanged
+9,671,644,960,540,16,978,544,8294400,8512512,planar,unchanged,8-byte halves
+10,644,785 or 680,960,540,16,978,544,8294400,8512512,planar,unchanged,unchanged

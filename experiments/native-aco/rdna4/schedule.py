@@ -49,6 +49,15 @@ PATCHES['image-desc']=('aco_optimizer.cpp',PATCHES['image-words'][1]+[
     ('   validate_opt_ctx(ctx, true);\n}\n\n} // namespace aco',
      '   validate_opt_ctx(ctx, true);\n'+(HERE/'descriptor_reuse.cpp.inc').read_text()+'\n}\n\n} // namespace aco')])
 
+PATCHES['image-v2dot']=('aco_optimizer.cpp',[
+    ('   validate_opt_ctx(ctx, true);\n}\n\n} // namespace aco',
+     '   validate_opt_ctx(ctx, true);\n'+(HERE/'v2_dot.cpp.inc').read_text()+
+     '\n   validate_opt_ctx(ctx, true);\n}\n\n} // namespace aco')])
+PATCHES['image-v2chain']=('aco_optimizer.cpp',[
+    ('   validate_opt_ctx(ctx, true);\n}\n\n} // namespace aco',
+     '   validate_opt_ctx(ctx, true);\n'+(HERE/'v2_chain.cpp.inc').read_text()+
+     '\n   validate_opt_ctx(ctx, true);\n}\n\n} // namespace aco')])
+
 
 def link(name, objects=TOOLS):
     folder=OUT/'compiler'/name

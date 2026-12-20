@@ -138,6 +138,8 @@ def execute(args):
                     and args.profile in ('physical','combined','projections','tensors'),
                     'V2 diagnostics require the frozen raw control and 4K R10')
             info=verify(args.test.resolve(),True)
+            if info['case'] in ('E82','E83','E85'):
+                require(info.get('audit') and args.profile=='combined','tensor decoder requires combined audit')
             if args.v2_tail:
                 require(info.get('audit') and args.profile=='combined' and args.paired=='v2'
                         and info['case'] in ('v6','E78','E78c','E79a','E79b','E80a','E80b'),
@@ -159,6 +161,12 @@ def execute(args):
             require(build['paired'] and {k:v['variant'] for k,v in build['variants'].items()}==
                         {'784':producer,'785':'758-omit1','786':'736-omit1'},'paired build identity')
     require(not args.v2_tail or args.paired=='v2','tail export needs paired control')
+    planar=False
+    if args.fixed_phases:
+        path=args.test.resolve().parents[1]/'build.json'
+        if path.is_file() and json.loads(path.read_bytes()).get('case')=='E88':
+            from v2_build import verify
+            planar=verify(args.test.resolve(),bool(args.profile))['case']=='E88'
     require(not args.fixed_phases or (args.n==4 and args.size==[3840,2160,2560,1440]
             and not args.flags and args.scene=='walk' and args.fmt==24 and not args.reset
             and not args.switch and not args.fail_test and not args.fallback), 'fixed 4x schedule required')
@@ -259,6 +267,10 @@ def execute(args):
         if args.profile and arm!='U':
             cfg['GFX12_PROFILE']='1'
             if arm=='B' and args.paired in ('v2','v2capture','v2split'):
+                if info['case'] in ('E82','E85'):
+                    cfg['XEFG_V2_EVEN']='1'
+                if info['case'] in ('E83','E85'):
+                    cfg['XEFG_V2_LANE']='1'
                 if args.v2_tail:
                     cfg['XEFG_AUDIT_TAIL']='1'
                     if info['case']=='E78c':
@@ -282,7 +294,8 @@ def execute(args):
         with (run/(key+'.txt')).open('wb') as output:
             subprocess.run([host,plugin,str(args.n),str(count),'fixed' if args.scene=='fixed' else 'walk',
                             '16',str(passes),'verify' if verify else 'time'],cwd=run,env=cfg,
-                           stdout=output,stderr=subprocess.STDOUT,timeout=600,check=True)
+                           stdout=output,stderr=subprocess.STDOUT,
+                           timeout=2400 if args.profile=='combined' and count==480 else 600,check=True)
         path=run/(key+'.csv')
         (run/'host-only.csv').rename(path)
         log=run/(key+'.log')
@@ -305,7 +318,8 @@ def execute(args):
             text=log.read_text(errors='replace')
             if args.fixed_phases and arm=='B':
                 for index,op in enumerate((1,2,2)):
-                    require(f'E28 joint flow phase {index} operation {op}' in text,'inactive E28')
+                    marker='E88 planar' if planar else 'E28 joint'
+                    require(f'{marker} flow phase {index} operation {op}' in text,'inactive '+marker)
             if args.fail_test:
                 require('[error]' not in text and 'another layout' in text and
                         ['ui','ACO: off'] in data and ['ui','Full ACO: active (dedicated)'] not in data,
@@ -391,7 +405,7 @@ def parser():
     p.add_argument('--trace-queues',action='store_true',help='Compute timestamps only, no performance verdict')
     p.add_argument('--reset',action='store_true')
     p.add_argument('--switch',action='store_true')
-    p.add_argument('--fixed-phases',action='store_true',help='Declare the offline 4x phase sequence for E28')
+    p.add_argument('--fixed-phases',action='store_true',help='Declare the offline 4x phase sequence for E28 or E88')
     p.add_argument('--paired',nargs='?',const='plain',default=False,choices=['plain','offsets','trial','v2','v2capture','v2split'],
                    help='Audit the exact 784 / 785 / 786 dispatch mapping')
     p.add_argument('--fusion',choices=['E17','E18','E19','E30'],help='Audit a specific dispatch substitution')

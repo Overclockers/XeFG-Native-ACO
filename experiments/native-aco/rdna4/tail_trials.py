@@ -47,7 +47,7 @@ def generate(original,folder,mode):
         src=src.replace('coopMatLoad(weights[ky],taps,','coopMatLoad(weights[ky],filters.taps,')
     elif mode.startswith('pitch'):
         pitch=int(mode[5:])
-        if pitch not in (19,20,24):
+        if pitch not in (19,20,21,22,23,24):
             raise ValueError(mode)
         src=src.replace('neighborhood[span*extent]',f'neighborhood[{pitch}*extent]')
         src=src.replace('int n=span*offset.y',f'int n={pitch}*offset.y')

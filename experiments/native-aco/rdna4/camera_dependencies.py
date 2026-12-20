@@ -11,7 +11,7 @@ from replay import require
 def classify(src):
     # A conservative value slice. For vector bitcasts include every input
     # component. Phi control and resource lifetime still need separate checks.
-    ops={k:v.split() for k,v in re.findall(r'^\s*(%\d+) = (.+)$',src,re.M)}
+    ops={k:v.split() for k,v in re.findall(r'^\s*(%\w+) = (.+)$',src,re.M)}
     bindings={}
     for key in ('13','17','21','22','23','24','25'):
         pair=[re.search(rf'OpDecorate %{key} {field} (\d+)',src)[1]

@@ -172,6 +172,11 @@ def check(run, n, count, mode, expect, forward=False, paired=False, fusion=None,
     if mode in ('projections','combined'):
         case=json.loads((run/'pins.json').read_bytes()).get('v2_case') if paired in ('v2','v2split') else None
         quad=case in ('E74','E75')
+        if case in ('E82','E83','E85'):
+            for key,dispatches in test.items():
+                for item in [(645,60,135,1),(646,30,135,1),(671,60,34,1),(644,60,34,1)]:
+                    if dispatches.count(item)!=1:
+                        raise ValueError(('missing network layout participant',key,item))
         report['projections']=projections(run,base,paired=='v2capture' or quad)
         if quad:
             hits=copies(run,base,case)

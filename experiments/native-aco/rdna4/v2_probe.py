@@ -6,6 +6,30 @@ from v2_shaders import once
 
 def overlay(root):
     src=root/'experiments/native-aco'
+    tensor=src/'TensorAudit.h'
+    t=once(tensor.read_text(),'for (auto& s : samples)', '''unsigned wideUnet=0;
+    for (auto& s : samples)''')
+    t=once(t,'const size_t stride = size_t(s.width) * 16;', '''const size_t stride = size_t(s.width) * 16;
+        const bool wide=std::string_view(s.stage)=="unet" && s.width==960 && s.height==540 && s.blocks==1;
+        const unsigned occurrence=wide ? ++wideUnet : 0;
+        const bool even=occurrence==1 && GetEnvironmentVariableW(L"XEFG_V2_EVEN",nullptr,0);
+        const bool lane=occurrence==2 && GetEnvironmentVariableW(L"XEFG_V2_LANE",nullptr,0);
+        if ((even || lane) && (s.pitch!=978 || s.rows!=544)) throw std::runtime_error("tensor extent");''')
+    # Invert physical order by traversing the stored groups, independent of
+    # shader address calculations. Ignore only the original padding.
+    t=once(t,'std::memcpy(dest,ptr+start*16,stride);','''if (even) {
+                        for (UINT group=0;group<60;++group)
+                            for (UINT side=0;side<2;++side)
+                                for (UINT k=0;k<8;++k)
+                                    std::memcpy(dest+(16*group+2*k+side)*16,
+                                        ptr+(start+16*group+8*side+k)*16,16);
+                    } else if (lane) {
+                        for (UINT group=0;group<60;++group)
+                            for (UINT octet=0;octet<32;++octet)
+                                std::memcpy(dest+(group*16+octet%16)*16+(octet/16)*8,
+                                    ptr+(start+group*16)*16+octet*8,8);
+                    } else std::memcpy(dest,ptr+start*16,stride);''')
+    tensor.write_text(t)
     shutil.copyfile(Path(__file__).with_name('v2_observe.h'),src/'v2_observe.h')
     layer=src/'LayerProbe.h'
     s=once(layer.read_text(),'#include "ProjectionAudit.h"',

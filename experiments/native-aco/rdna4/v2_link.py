@@ -18,8 +18,11 @@ LIB = [MSVC/'lib/x64', KITS/'Lib'/SDK/'um/x64', KITS/'Lib'/SDK/'ucrt/x64']
 OBJECTS = 'WaveMatrix NetworkPort RealVendor D3D12OnVk Exports FrameGenerator Log Plugin Timing XeFG XeFGLoader'.split()
 
 
-def link(name,case,probe=False,source=None):
+def link(name,case,probe=False,source=None,missing=None):
     require(name.isalnum(),name)
+    require(case!='E88','planar phase experiment needs matching source overlay')
+    require(missing is None or (case=='v6' and not probe and missing in (784,785,786)),
+            'invalid missing-resource control')
     src=OUT/(source or ('E70P' if probe else 'E70A'))
     cfg=verify(src/'bin'/DLL,probe)
     require(case not in ('E71','E78c') or (probe and cfg.get('audit')), 'diagnostics only')
@@ -40,7 +43,7 @@ def link(name,case,probe=False,source=None):
     res=out/'NativeAco.res'
     # Use explicit numeric slots and absolute names. The unchanged Navi31
     # resource is linked separately, just as in the original project.
-    rc.write_text(''.join(f'{i} RCDATA "{p.as_posix()}"\n' for i,p in entries.items() if i<1000))
+    rc.write_text(''.join(f'{i} RCDATA "{p.as_posix()}"\n' for i,p in entries.items() if i<1000 and i!=missing))
     cmd1=[str(RC),'/D','_UNICODE','/D','UNICODE','/l0x0409','/nologo','/fo'+str(res),str(rc)]
     deps=next(Path(p).parent for p in cfg['dependencies'] if p.endswith('dxil-converter.lib'))
     libs=('d3d12 dxgi dxil-spirv-c-static dxil-converter spirv-module glslang-spirv-builder llvm-bc '
@@ -58,12 +61,16 @@ def link(name,case,probe=False,source=None):
                      PATH=os.pathsep.join([str(RC.parent),str(LINK.parent),os.environ['PATH']]))
             subprocess.run(cmd,cwd=out,env=env,
                            stdout=log,stderr=subprocess.STDOUT,check=True)
-    require(_verify(plugin,entries)==254 and (b'PortProfileBegin' in plugin.read_bytes())==probe,
+    require(_verify(plugin,entries,missing)==254-int(missing is not None) and (b'PortProfileBegin' in plugin.read_bytes())==probe,
             'relinked image mismatch')
     cfg.update(case=case,plugin=digest(plugin),variants=variants,slots={str(k):digest(v) for k,v in entries.items()},
                objects=hashes,link=[cmd1,cmd2],parent=digest(src/'build.json'))
+    if missing is not None:
+        cfg['fault']='missing'+str(missing)
+        del cfg['slots'][str(missing)]
     (out/'build.json').write_text(json.dumps(cfg,indent=2))
-    verify(plugin,probe)
+    if missing is None:
+        verify(plugin,probe)
     print(name,cfg['plugin'],flush=True)
 
 
@@ -73,4 +80,5 @@ if __name__=='__main__':
     p.add_argument('case',choices=CASES)
     p.add_argument('--probe',action='store_true')
     p.add_argument('--source')
+    p.add_argument('--missing',type=int,choices=[784,785,786])
     link(**vars(p.parse_args()))
