@@ -18,7 +18,7 @@ import build as b
 NAMES = {734: 'sdk-7456', 736: 'sdk-7475', 745: 'feature-jitter-sdk-rounding',
          758: 'tail-compose', 759: 'tail-compose-1440', 783: 'feature-wide-fullframe'}
 E01 = '7fd353521c5d9a5a6d95817694bd241f62c48044d4e4421328806cbacbab76d5'
-RETAINED = {'783-sparse':'feature-pair','758-omit1':'tail-pair','736-omit1':'compose-pair',
+RETAINED = {'783-stagedgather':'feature-pair','758-omit1':'tail-pair','736-omit1':'compose-pair',
             '759-ultra':'tail-compose-w3440'}
 COMPILERS = {'image-control':'4576d06ffaf287a20e248d274f067fef5041a74d80551b0668664caa3c5ff311',
              'image-narrow':'ebc7de0923b40d21ffecb734a7ebf38482a630d2cb9666c51511a0de89b2e317',
@@ -188,6 +188,9 @@ def build(fixtures, out, labels):
             expected = MATRIX
         elif label=='758-control':
             expected = pins['758-omit1']['sha256']
+        elif label=='783-sparse':
+            # The archived E26b control still needs the old resource 784.
+            expected = pins[label]['sha256']
         elif label in RETAINED:
             expected = b.sha((HERE.parent/'elf'/(RETAINED[label]+'.elf')).read_bytes())
             if expected!=pins[label]['sha256']:
@@ -208,7 +211,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fixtures', type=Path, required=True)
     parser.add_argument('--out', type=Path, default=b.ROOT/'obj/gfx12/images')
-    parser.add_argument('variants', nargs='*', default=['734','736','745','758','759','783','783-0123',*RETAINED])
+    # E65 also requires image_compiler.py and a known-good 783-control.
+    # Keep the original fixture-only invocation usable without that toolchain.
+    parser.add_argument('variants', nargs='*', default=['734','736','745','758','759','783','783-0123',
+                                                       '783-sparse','758-omit1','736-omit1','759-ultra'])
     args = parser.parse_args()
     if not __debug__:
         raise RuntimeError('Compiler checks require Python assertions')

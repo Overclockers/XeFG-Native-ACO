@@ -215,5 +215,28 @@
     "entry": "390a52ecc2505e29694b5170961646e7da2acbdd33b8b6c8699f204dbf22ab7c",
     "pal": "4601b1db98bfc4f3463873d2c43e9a192b05e24d0f7c31df6517b1d9b4598b91",
     "source": "ab643abb0f6eba40eec0f8059d23019f68ae39d4d67d4a9677cd934f723c7ff2"
+  },
+  "783-stagedgather": {
+    "id": 783,
+    "variant": "783-stagedgather",
+    "sha256": "7bfe01662f4d8861e54c5ef755c84a2ba1a6c590328765624af277386df6210d",
+    "expected": "7bfe01662f4d8861e54c5ef755c84a2ba1a6c590328765624af277386df6210d",
+    "config": {
+      "offset": 776,
+      "bytes": 11668,
+      "sgpr": 108,
+      "vgpr": 120,
+      "lds": 1280,
+      "float_mode": 192,
+      "wgp": 0,
+      "ordered": 0
+    },
+    "spv": "d82086fe56baf49899ca739b56aff11a9659871c8b3d58c0bab54475dee17d76",
+    "body": "b394343c5ca7f32f11d5c9837b09a5d3225a7184fee7068edcf7dd87c8a3304d",
+    "driver": "f851c3f4098a1d57249c5fb24769f424ad51f847506a47575a1389aba5fb4dc6",
+    "exporter": "4a701314ab9d2987ce1861d72601b3d495d6ebfcaceed3db89eb05e5d988bb0a",
+    "entry": "390a52ecc2505e29694b5170961646e7da2acbdd33b8b6c8699f204dbf22ab7c",
+    "pal": "9bcb455ddceda7a6dbb1cfb3379bf37db5a4cb1a5e49ad68056323a4a17862f5",
+    "source": "9b7f2d5a426bda572e926709ba288b7363f0d4ffdf8cf919059732109015dbfb"
   }
 }

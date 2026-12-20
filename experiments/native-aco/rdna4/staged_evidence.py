@@ -19,6 +19,7 @@ HOST=OUT/'host60/street.exe'
 MARKER='fused-785-pair'
 STRESS='jitter hud unshared drs forward rgba bgra switch cut reset'.split()
 RAW='35efc74fdbdec546edbea0d260d929059b39a479df07df5bbdab0324f8c431e1'
+ORIGINAL='7d2e9bc570539f0270ae4b2fd6edc7fe217410a89426e6b359c90d993d2ab69c'
 
 
 def pins(folder,plugin):
@@ -105,13 +106,14 @@ def losses(folder):
             for metric,item in stats.items() if item['repeatable_loss']]
 
 
-def evaluate(base,out,package):
+def evaluate(base,out,package,original=None,cumulative_repeat=None):
     info=image('E65',VARIANT)
     plugin=info['plugin']
     require(verify_e26b(base)==info['checked_slots']==254 and rebuild(VARIANT)['elf']==info['elf'],info)
     main=OUT/'r65/E65-confirm'
     validate(main,HOST,plugin,['idle','light','heavy','async'])
     reference=primary(main,E26B_DLL,plugin)
+    require(original or not cumulative_repeat,'repeat requires original baseline')
     diag=diagnostics(info)
     cases,stress=compatibility(plugin)
     faults=controls(info)
@@ -153,12 +155,25 @@ def evaluate(base,out,package):
             validate(repeat,HOST,plugin,['idle'],scene=cfg['scene'])
         blockers.extend(losses(repeat))
         folders.append(repeat)
+    if original:
+        require(digest(original)==ORIGINAL and b'PortProfileBegin' not in original.read_bytes(),
+                'expected the frozen 2e8290e Release DLL')
+        cumulative=OUT/'cumulative65'
+        prior=primary(cumulative,ORIGINAL,plugin,repeat=cumulative_repeat)
+        require(prior['host']==reference['host'] and prior['readbacks_sha256']==reference['readbacks_sha256']
+                and read(cumulative/'pins.json')==dict(read(main/'pins.json'),
+                    plugins=dict(U=PINS['master.dll'],A=ORIGINAL,B=plugin)),'changed cumulative replay')
+        folders.append(cumulative)
+        if cumulative_repeat:
+            folders.append(cumulative_repeat)
     require(len({r['raw'] for f in folders for r in read(f/'runs.json')})==
             sum(len(read(f/'runs.json')) for f in folders),'duplicate timing capture')
     collect(out,folders,trace=None)
     for file,items in [('matrix',cases),('stress',stress),('faults',faults)]:
         dump(out/(file+'.csv'),items)
     report=dict(release=info,rollback=digest(base),primary=reference,blockers=blockers)
+    if original:
+        report['cumulative']=prior
     for file,data in [('qualification',report),('audit',diag)]:
         (out/(file+'.json')).write_bytes((json.dumps(data,indent=2)+'\n').encode())
     print('Full audit',diag['physical_phases'],'phases,',len(cases),'matrix,',len(stress),
@@ -175,4 +190,6 @@ if __name__=='__main__':
     p.add_argument('--base',type=Path,required=True)
     p.add_argument('--out',type=Path,required=True)
     p.add_argument('--package',type=Path)
+    p.add_argument('--original',type=Path,help='Also verify the direct 2e8290e to E65 comparison')
+    p.add_argument('--cumulative-repeat',type=Path)
     evaluate(**vars(p.parse_args()))
