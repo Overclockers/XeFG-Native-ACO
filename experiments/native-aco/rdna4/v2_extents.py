@@ -24,7 +24,13 @@ def breakdown(data,n,record):
     require(abs(sum(v['mean'] for v in summary.values())-record['batch']['mean'])<1e-8 and
             abs(sum(summary[k]['mean'] for k in parts[1:-2])-record['fg']['mean'])<1e-8,'unaccounted time')
     frame,*t=max(ticks,key=lambda r:r[-1]-r[1])
-    return summary,dict(frame=frame,batch=(t[-1]-t[0])*1000/rate)
+    intervals=['draw']
+    for i in range(1,n):
+        intervals.extend((f'gap{i}',f'phase{i}'))
+    intervals.append('join')
+    slow=dict(frame=frame,batch=(t[-1]-t[0])*1000/rate)
+    slow.update({k:(b-a)*1000/rate for k,a,b in zip(intervals,t,t[1:])})
+    return summary,slow
 
 
 def report():
