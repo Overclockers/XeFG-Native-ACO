@@ -56,13 +56,18 @@ struct Traffic {
         D3D12_COMPUTE_PIPELINE_STATE_DESC cs{};
         cs.pRootSignature=signature.Get(); cs.CS={traffic_cs,sizeof traffic_cs};
         HR(dev->CreateComputePipelineState(&cs,IID_PPV_ARGS(&pipeline)));
-        if (chunks!=4 || passes<3 || passes>12 || passes%3)
-            throw std::runtime_error("Expected 4x with 3, 6, 9 or 12 async passes");
-        // Keep the first three passes fixed while varying FG traffic.
-        // The original twelve-pass schedule adds three more during drawing.
-        const unsigned first=passes==12 ? 6 : 3, per=(passes-first)/3;
-        const unsigned ends[]={0,first,first+per,first+2*per,passes};
-        fprintf(harnessLog,"schedule,cal,%u,%u,%u,%u\n",first,per,per,per);
+        if (chunks<2 || chunks>6 || passes<3 || passes>12 || passes%3)
+            throw std::runtime_error("Expected 2x-6x with 3, 6, 9 or 12 async passes");
+        // Keep the batch budget and draw traffic fixed across multipliers.
+        // Cumulative division preserves the original 4x schedules exactly.
+        const unsigned first=passes==12 ? 6 : 3;
+        std::array<unsigned,7> ends{};
+        fprintf(harnessLog,"schedule,cal");
+        for(unsigned j=0;j<chunks;++j) {
+            ends[j+1]=first+(passes-first)*j/(chunks-1);
+            fprintf(harnessLog,",%u",ends[j+1]-ends[j]);
+        }
+        fprintf(harnessLog,"\n");
 #ifdef GFX1201_TRAFFIC_TRACE
         D3D12_QUERY_HEAP_DESC q{D3D12_QUERY_HEAP_TYPE_TIMESTAMP,6*chunks,0};
         HR(dev->CreateQueryHeap(&q,IID_PPV_ARGS(&stamps)));

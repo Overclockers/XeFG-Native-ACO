@@ -7,10 +7,32 @@ from v2_confirm import decision
 from v2_safety import Oracle,Pair
 from v2_extents import breakdown
 from v2_dependencies import influence
+from v2_multipliers import FULL, qualify, unresolved
 import numpy as np
 
 
 class V2(unittest.TestCase):
+    def test_multiplier_qualification(self):
+        def group(gain=True,loss=False):
+            return dict(fg_mean=dict(repeatable_gain=gain,repeatable_loss=False,mean=.01),
+                        batch_p95=dict(repeatable_gain=False,repeatable_loss=loss))
+        first={load:group() for load in FULL}
+        self.assertEqual(qualify(first,{},{})['verdict'],'pass')
+        with self.assertRaises(ValueError):
+            unresolved({'idle':group()})
+        first['async']=group(False)
+        self.assertEqual(unresolved(first),['async'])
+        with self.assertRaises(ValueError):
+            qualify(first,{},{})
+        with self.assertRaises(ValueError):
+            qualify(first,{'async':group(),'idle':group()},{})
+        self.assertEqual(qualify(first,{'async':group(False)},{})['verdict'],'uncertain')
+        self.assertEqual(qualify(first,{'async':group()},{})['verdict'],'pass')
+        self.assertEqual(qualify(first,{'async':group()},{'pan':group(loss=True)})['verdict'],'regression')
+        first['heavy']=group(loss=True)
+        self.assertEqual(unresolved(first),[])
+        self.assertEqual(qualify(first,{},{})['verdict'],'regression')
+
     def test_extent_timestamps(self):
         for n in range(2,7):
             ticks=list(range(2*n+1))

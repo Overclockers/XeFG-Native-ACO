@@ -16,13 +16,17 @@ REPLAY = Path(__file__).resolve().parents[1]/'rdna3/replay'
 PINS = {name: h for h, name in (line.split() for line in
         (REPLAY/'runtime.sha256').read_text().splitlines())}
 LOADS = {'idle': (0,0), 'light': (2,0), 'heavy': (24,0), 'async': (2,12), 'variable': (0,12)}
-SCHEDULES = {3:(3,0,0,0),6:(3,1,1,1),9:(3,2,2,2),12:(6,2,2,2)}
 LOADS.update({f'async{n}':(2,n) for n in (3,6,9)})
 
 
-def check_schedule(data,load):
+def check_schedule(data,load,n=4):
     passes=LOADS[load][1]
-    expected=[['schedule','cal',*map(str,SCHEDULES[passes])]] if passes else []
+    require(2<=n<=6,'unsupported multiplier')
+    expected=[]
+    if passes:
+        first=6 if passes==12 else 3
+        ends=[0]+[first+(passes-first)*i//(n-1) for i in range(n)]
+        expected=[['schedule','cal',*[str(b-a) for a,b in zip(ends,ends[1:])]]]
     require([r for r in data if r and r[0]=='schedule']==expected,('unexpected async schedule',load))
 
 
@@ -128,11 +132,19 @@ def execute(args):
         require(args.loads and not (args.profile or args.fail_test or args.fallback or args.switch
                 or args.reset or args.fixed_phases), 'reuse only an identical standard Release verification')
     if args.paired:
-        require(args.profile in ('tensors','physical','projections','combined') and args.n==4 and
+        require(args.profile in ('tensors','physical','projections','combined') and
+                (args.n==4 or args.paired=='multipliers') and
                 args.size==[3840,2160,2560,1440] and not args.flags,'paired audit mode')
-        build=json.loads((args.test.resolve().parents[1]/'build.json').read_bytes())
-        require(build['probe'] and build['plugin']==digest(args.test),'paired probe identity')
-        if args.paired in ('v2','v2split','v2capture'):
+        if args.paired!='multipliers':
+            build=json.loads((args.test.resolve().parents[1]/'build.json').read_bytes())
+            require(build['probe'] and build['plugin']==digest(args.test),'paired probe identity')
+        if args.paired=='multipliers':
+            from v2_build import RAW
+            from verify_dll import verify_dll
+            require(args.n!=4 and args.profile=='combined' and args.fmt==24 and not args.loads
+                    and digest(args.base)==RAW and b'PortProfileBegin' in args.test.read_bytes()
+                    and verify_dll(args.test)==254, 'expected a full multiplier audit against RAW')
+        elif args.paired in ('v2','v2split','v2capture'):
             from v2_build import verify, RAW
             require(digest(args.base)==RAW and not args.loads and args.fmt==24
                     and args.profile in ('physical','combined','projections','tensors'),
@@ -180,7 +192,8 @@ def execute(args):
     tails={'fused-759-plain':[2560,1440,1706,960],'fused-759-1920':[1920,1080,1280,720],
            'fused-759-3440':[3440,1440,2293,960],'fused-787-plain':[1920,1080,1280,720],
            'fused-788-plain':[3440,1440,2293,960]}
-    require(args.profile != 'tail' or (tails.get(args.expect)==args.size and args.n==4),
+    require(args.profile != 'tail' or (tails.get(args.expect)==args.size and
+            (args.n==4 or args.expect=='fused-759-plain')),
             'Tail diagnostic requires the exact E25 or E26 extent')
     run = args.out.resolve()
     host = args.host.resolve()
@@ -233,7 +246,7 @@ def execute(args):
         env['GFX12_RESET']='1'
     if args.switch:
         env['GFX12_SWITCH']='1'
-    if args.profile or args.reset or args.fallback:
+    if args.profile or args.reset or args.fallback or 'custom_time' in args.flags:
         require(not args.loads, 'Diagnostics and fallback verification cannot be timed')
     if args.scene=='close':
         env['R578_CLOSE']='1'
@@ -241,7 +254,6 @@ def execute(args):
         env['GFX12_SCENE']=args.scene
     def launch(arm, key, count, verify, load):
         views,passes=LOADS[load]
-        require(not passes or args.n==4, 'calibrated async load requires 4x')
         plugin=run/DLL
         if verify and args.verified:
             for ext in ('.csv','.txt','.log'):
@@ -306,7 +318,7 @@ def execute(args):
         if args.scene=='cut':
             require([r for r in data if r and r[0]=='cut']==[['cut','68']], 'missing cut')
         require(['config',*map(str,[w,h,x,y,args.n])] in [r[:6] for r in data], 'configuration')
-        check_schedule(data,load)
+        check_schedule(data,load,args.n)
         require(any(r and r[0] in ('compute','calibration') for r in data)==bool(passes and args.trace_queues),
                 'instrumented and ordinary hosts cannot be interchanged')
         if load=='variable':
@@ -316,6 +328,8 @@ def execute(args):
                 'unexpected variable drawing load')
         if arm!='U':
             text=log.read_text(errors='replace')
+            if 'custom_time' in args.flags:
+                require('InterpolationTime override active' in text,'custom timing not exercised')
             if args.fixed_phases and arm=='B':
                 for index,op in enumerate((1,2,2)):
                     marker='E88 planar' if planar else 'E28 joint'
@@ -398,7 +412,7 @@ def parser():
     p.add_argument('--n',type=int,choices=range(2,7),default=4)
     p.add_argument('--size',type=int,nargs=4,default=[3840,2160,2560,1440])
     p.add_argument('--fmt',type=int,choices=[24,28,87],default=24)
-    p.add_argument('--flags',nargs='*',default=[],choices=['hud','pad','jitter','forward','zero','drs','half','unshared','pixel_mv'])
+    p.add_argument('--flags',nargs='*',default=[],choices=['hud','pad','jitter','forward','zero','drs','half','unshared','pixel_mv','custom_time'])
     p.add_argument('--scene',choices=['walk','close','fixed','pan','cross','dense','canopy','cut','traverse'],default='walk')
     p.add_argument('--fallback',action='store_true')
     p.add_argument('--profile',choices=['physical','tensors','tail','projections','combined'])
@@ -406,7 +420,7 @@ def parser():
     p.add_argument('--reset',action='store_true')
     p.add_argument('--switch',action='store_true')
     p.add_argument('--fixed-phases',action='store_true',help='Declare the offline 4x phase sequence for E28 or E88')
-    p.add_argument('--paired',nargs='?',const='plain',default=False,choices=['plain','offsets','trial','v2','v2capture','v2split'],
+    p.add_argument('--paired',nargs='?',const='plain',default=False,choices=['plain','offsets','trial','v2','v2capture','v2split','multipliers'],
                    help='Audit the exact 784 / 785 / 786 dispatch mapping')
     p.add_argument('--fusion',choices=['E17','E18','E19','E30'],help='Audit a specific dispatch substitution')
     p.add_argument('--fail-test',action='store_true')

@@ -179,6 +179,8 @@ int wmain(int argc,wchar_t** argv) {
         auto report = profile ? symbol<void(*)(UINT64,int,int)>(dll,"PortProfilePrint") : nullptr;
         const bool tensors = flag("GFX12_TENSORS");
         const bool switchCounts = flag("GFX12_SWITCH");
+        const bool customTime = flag("LAB_CUSTOM_TIME");
+        if(customTime && !verify) throw std::runtime_error("Time override is for verification only");
         if(switchCounts && (!verify || multi!=6 || profile || passes))
             throw std::runtime_error("Multiplier transitions require unprofiled 6x verification");
         auto startAudit = tensors ? symbol<void(*)()>(dll,"PortAuditBegin") : nullptr;
@@ -256,6 +258,7 @@ int wmain(int argc,wchar_t** argv) {
             for(unsigned k=0;k<activePhases;++k){
 #ifdef GFX1201_REPLAY
                 if(passes) traffic.begin(gpu,f,k+1);
+                if(customTime) params.Set("FrameInterpolation.InterpolationTime",(k+0.75f)/(activePhases+1));
 #endif
                 auto cmd=gpu.open(k+1); unsigned idx=base+2+k*2; stamp(cmd,idx);
                 params.Set("DLSSG.MultiFrameIndex",k+1); params.Set("DLSSG.OutputReal",shared?generated[slot][k].Get():((!noReal && k==0)?real[slot].Get():nullptr));

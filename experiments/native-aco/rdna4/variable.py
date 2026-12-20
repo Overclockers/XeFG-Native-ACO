@@ -5,12 +5,12 @@ from pathlib import Path
 from statistics import mean
 
 from evidence import dump, verify
-from replay import check_route, compare, digest, metrics, require, rows
+from replay import check_route, check_schedule, compare, digest, metrics, require, rows
 
 
-def segments(folder):
+def segments(folder, n=4, *, detailed=False):
     cfg=json.loads((folder/'pins.json').read_bytes())
-    require(cfg['scene']=='traverse' and cfg['samples']==480 and cfg['n']==4 and
+    require(cfg['scene']=='traverse' and cfg['samples']==480 and cfg['n']==n and
             cfg['loads']==['variable'] and not cfg['profile'],folder)
     verify(folder,cfg)
     schedule=[3,5,9,6,4,10,14,8,5,4,7,3]
@@ -19,12 +19,13 @@ def segments(folder):
         csv=folder/'{load}-{index:02}-{arm}.csv'.format(**run)
         require(run['load']=='variable' and run['raw']==digest(csv),csv)
         raw=rows(csv)
-        check_route(raw,csv.with_suffix('.log').read_text(errors='replace'),4)
-        require(['scene','traverse'] in raw and ['schedule','cal','6','2','2','2'] in raw and
+        check_route(raw,csv.with_suffix('.log').read_text(errors='replace'),n)
+        check_schedule(raw,'variable',n)
+        require(['scene','traverse'] in raw and
                 [r for r in raw if r[0]=='views']==[
                     ['views',str(f),str(schedule[f%480//40])] for f in range(544)],csv)
         for i,group in enumerate(groups):
-            group.append(dict(run,**metrics(raw,4,480,window=i)))
+            group.append(dict(run,**metrics(raw,n,480,window=i)))
         for key in ('fg','batch','first'):
             require(abs(mean(g[-1][key]['mean'] for g in groups)-run[key]['mean'])<1e-9,csv)
     result=[]
@@ -32,6 +33,10 @@ def segments(folder):
         report=compare(group)['variable']
         record=dict(trial=folder.name,position=i*40,views=schedule[i])
         for key,value in report.items():
+            if detailed:
+                metric,stat=key.split('_')
+                for arm in 'AB':
+                    record[key+'_'+arm]=round(mean(r[metric][stat] for r in group[4:] if r['arm']==arm),6)
             record[key+'_saved']=round(value['mean'],6)
             record[key+'_noise']=round(value['control'],6)
             record[key+'_verdict']='gain' if value['repeatable_gain'] else 'loss' if value['repeatable_loss'] else '?'

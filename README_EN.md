@@ -8,6 +8,8 @@ This AMD-focused fork of [FakeMichau/dlssg-to-xefg](https://github.com/FakeMicha
 
 The v6 preview includes tail fusion for compatible 1440p and 3440×1440 inputs and [E65 projection and feature extraction improvements](experiments/native-aco/results/gfx1201/round60/README.md) for 4K 4× on RX 9070 cards. The [E66–E69 experiments](experiments/native-aco/results/gfx1201/round66/README.md) are disabled in the distributed plugin.
 
+The current source extends 1440p tail fusion to **2×, 3×, 5× and 6×** and the 4K projection optimization to **3×, 5× and 6×** on RX 9070 cards with shared flow enabled and default interpolation times. The existing 4K 2× and 4× paths are unchanged. See the [E96 replay results](experiments/native-aco/results/gfx1201/v2/E96/README.md) for the exact input sizes. The published v6 preview is unchanged.
+
 ## Compatibility
 
 Dedicated ACO requires **Windows x64 and native DirectX 12**.

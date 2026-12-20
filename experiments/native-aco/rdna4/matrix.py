@@ -40,8 +40,12 @@ def stress(options):
             require(marker not in log, (name,'unvalidated route'))
         if name=='switch':
             for line in log.splitlines():
-                if 'dispatch phase=' in line and marker in line:
-                    require('/3 ' in line,'unexpected multiplier')
+                if 'dispatch phase=' in line:
+                    if not wide and getattr(options,'expanded',False):
+                        expected='fused-758-plain' if 'phase=1/1 ' in line else marker
+                        require('path='+expected+' ' in line,'wrong UHD path after multiplier change')
+                    elif marker in line:
+                        require('/3 ' in line,'unexpected multiplier')
         matches=images(rows(args.out/'check-B.csv'),args.n,8,'hud' in args.flags,args.switch)
         with (options.out/'stress.jsonl').open('a') as f:
             f.write(json.dumps(dict(case=name,records=len(matches),matched=marker in log))+'\n')
@@ -66,6 +70,18 @@ def cases():
         yield scene,[2560,1440,1706,960],4,24,[]
 
 
+def expected_path(size,n,fmt,flags,expanded):
+    """Keep pre-E96 QHD expectations available for frozen controls."""
+    if fmt!=24:
+        return None
+    if expanded and size==[3840,2160,2560,1440] and not flags:
+        return 'fused-758-plain' if n==2 else 'fused-785-pair'
+    if size[:2]==[2560,1440]:
+        timing=n==4 or (expanded and not set(flags)&{'unshared','custom_time'})
+        eligible=size[2:]==[1706,960] and timing and not set(flags)&{'hud','forward','jitter'}
+        return 'fused-759-plain' if eligible else 'fused=false'
+
+
 def run(options):
     options.out.mkdir(exist_ok=False,parents=True)
     for name,size,n,fmt,flags in cases():
@@ -86,9 +102,9 @@ def run(options):
         if name in ['pan','cross','dense','canopy']:
             args.scene=name
         args.fallback=name in ['native','half','small']
-        if options.qhd and size[:2]==[2560,1440] and fmt==24 and not args.fallback:
-            eligible = size[2:]==[1706,960] and n==4 and not set(flags)&{'hud','forward','jitter'}
-            args.expect='fused-759-plain' if eligible else 'fused=false'
+        expanded=getattr(options,'expanded',False)
+        if (options.qhd or expanded) and not args.fallback:
+            args.expect=expected_path(size,n,fmt,flags,expanded)
         print(name,flush=True)
         execute(args)
         records=images(rows(args.out/'check-B.csv'),n,8,'hud' in flags)
@@ -108,6 +124,7 @@ if __name__=='__main__':
     p.add_argument('--only',nargs='+',choices=[r[0] for r in cases()])
     p.add_argument('--forward-base',type=Path,help='Control with corrected forward scatter diagnostics')
     p.add_argument('--qhd',action='store_true')
+    p.add_argument('--expanded',action='store_true',help='Check E96 QHD 2x-6x and UHD 3x-6x, retaining 758 at UHD 2x')
     p.add_argument('--stress',choices=['uhd','wide'],help='Run the 10 input and history cases separately')
     p.add_argument('--time-multipliers',action='store_true',help='192-batch idle crossover for 2x, 3x, 5x, 6x')
     opts=p.parse_args()

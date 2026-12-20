@@ -8,6 +8,8 @@
 
 v6 预发布版为 RX 9070 系列加入了符合条件的 1440p、3440×1440 尾部融合，以及 4K 4× 的投影和特征提取优化。详见 [E65 离线测试](experiments/native-aco/results/gfx1201/round60/README.md)。[E66–E69](experiments/native-aco/results/gfx1201/round66/README.md) 仅供研究，未在主包启用。
 
+当前源码在 RX 9070 系列上为 **1440p 的 2×、3×、5×、6×** 启用尾部融合，为 **4K 的 3×、5×、6×** 启用投影优化。新增路径要求开启共享光流并使用默认插帧时间。4K 2× 和原有 4× 路径保持不变。具体输入尺寸和实测结果见 [E96 倍率验证](experiments/native-aco/results/gfx1201/v2/E96/README.md)。已发布的 v6 预览包保持原样。
+
 ## 支持范围
 
 Dedicated ACO 需要 **Windows x64 和原生 DirectX 12**。

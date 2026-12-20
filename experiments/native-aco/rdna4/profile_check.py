@@ -116,8 +116,11 @@ def check(run, n, count, mode, expect, forward=False, paired=False, fusion=None,
     test,tb,cb=read(run/'check-B.txt',n,count,paired,expect,reset68=reset68)
     if mode in ('tensors','combined') and (not ta or ta!=tb):
         raise ValueError(('Intermediate tensor differences',len(ta),len(tb)))
-    if mode=='combined' and len(ta)!=58*(count-int(reset68)):
-        raise ValueError(('Incomplete 4K tensor coverage',len(ta),58*(count-int(reset68))))
+    if mode=='combined':
+        # The first phase emits 16 flow tensors. Each phase emits 14 decoder tensors.
+        expected=[str(i) for _,phase in sorted(base) for i in range(30 if phase==1 else 14)]
+        if [r[0] for r in ta]!=expected:
+            raise ValueError(('Incomplete 4K tensor coverage',len(ta),len(expected)))
     if mode=='tail':
         width,height={'fused-759-plain':(1280,720),'fused-759-1920':(960,540),
                       'fused-759-3440':(1720,720),'fused-787-plain':(960,540),

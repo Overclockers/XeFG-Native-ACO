@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from profile_check import read, check, projections
 from replay import images, metrics, compare, check_route, check_schedule, rows
-from matrix import cases
+from matrix import cases, expected_path
 from fusion_cost import axis, interval
 from projection import decode_split
 from candidate import build, E26B
@@ -136,6 +136,42 @@ class ReplayTests(unittest.TestCase):
                     check_schedule(invalid,load)
             with self.assertRaises(ValueError):
                 check_schedule([row],'light')
+
+    def test_multiplier_traffic(self):
+        for n,parts in [(2,'66'),(3,'633'),(4,'6222'),(5,'61212'),(6,'611112')]:
+            row=['schedule','cal',*parts]
+            check_schedule([row],'async',n)
+            with self.assertRaises(ValueError):
+                check_schedule([row],'async',2 if n!=2 else 6)
+        check_schedule([['schedule','cal',*'301011']],'async6',6)
+        with self.assertRaises(ValueError):
+            check_schedule([['schedule','cal',*'621111']],'async',6)
+
+    def test_combined_multiplier_coverage(self):
+        with TemporaryDirectory(dir=Path(__file__).parent) as name:
+            root=Path(name)
+            def trace(n,paired,broken=False):
+                feature,tail=(784,785) if paired else (783,758)
+                lines=[]
+                for p in range(1,n):
+                    lines.extend([f'physical,64,{p},0,{feature},240,68,1,1',
+                                  f'physical,64,{p},1,{tail},120,135,1,1'])
+                    for i in range(30 if p==1 else 14):
+                        idx=0 if broken and p==n-1 and i==12 else i
+                        lines.append(f'tensor,{idx},unet,960x540x16,'+'0'*64)
+                return '\n'.join(lines)+'\n'
+            with patch('profile_check.projections',return_value={}):
+                for n in range(2,7):
+                    for broken in (False,True):
+                        for arm in 'AB':
+                            (root/f'check-{arm}.txt').write_text(trace(n,arm=='B',broken))
+                        args=(root,n,1,'combined','fused-785-pair')
+                        if broken:
+                            with self.assertRaises(ValueError):
+                                check(*args,paired='multipliers',write=False)
+                        else:
+                            result=check(*args,paired='multipliers',write=False)
+                            self.assertEqual(result['intermediate_tensors'],30+14*(n-2))
 
     def test_weight_load_permutation(self):
         for tile in range(5):
@@ -457,6 +493,21 @@ class ReplayTests(unittest.TestCase):
         names=[name for name,*_ in cases()]
         self.assertEqual(len(names),len(set(names)))
         self.assertEqual(len(names),40)
+
+    def test_multiplier_routes(self):
+        qhd=[2560,1440,1706,960]
+        uhd=[3840,2160,2560,1440]
+        for n in range(2,7):
+            self.assertEqual(expected_path(qhd,n,24,[],True),'fused-759-plain')
+            self.assertEqual(expected_path(uhd,n,24,[],True),'fused-758-plain' if n==2 else 'fused-785-pair')
+            fallback='fused-759-plain' if n==4 else 'fused=false'
+            self.assertEqual(expected_path(qhd,n,24,[],False),fallback)
+            for flag in ('custom_time','unshared'):
+                self.assertEqual(expected_path(qhd,n,24,[flag],True),fallback)
+            for flag in ('jitter','hud','forward'):
+                self.assertEqual(expected_path(qhd,n,24,[flag],True),'fused=false')
+            self.assertEqual(expected_path([2560,1440,1707,961],n,24,[],True),'fused=false')
+            self.assertIsNone(expected_path(uhd,n,28,[],True))
 
 
 if __name__=='__main__':

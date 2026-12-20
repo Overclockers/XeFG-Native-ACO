@@ -1,0 +1,9 @@
+width,n,motion,verdict,rechecked,unresolved,losses,idle_fg_saved_ms,light_fg_saved_ms,heavy_fg_saved_ms,async_fg_saved_ms,selected
+2560,2,pan,pass,async,,,0.034146,0.03705,0.035461,0.037317,fused-759-plain
+2560,3,cross,pass,,,,0.067153,0.076119,0.069238,0.080117,fused-759-plain
+2560,5,dense,pass,,,,0.130026,0.134994,0.129135,0.131495,fused-759-plain
+2560,6,canopy|traverse,pass,,,,0.148145,0.160468,0.159876,0.173526,fused-759-plain
+3840,2,pan,uncertain,async,async,,0.050068,0.043009,0.054611,0.051706,fused-758-plain
+3840,3,cross,pass,,,,0.105721,0.121731,0.098023,0.104703,fused-785-pair
+3840,5,dense,pass,,,,0.209105,0.209438,0.191308,0.18848,fused-785-pair
+3840,6,canopy|traverse,pass,,,,0.236986,0.263774,0.229745,0.229955,fused-785-pair

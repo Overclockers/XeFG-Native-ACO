@@ -1189,8 +1189,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	// output array available for scene cuts, missing views and incompatible phases.
 	const bool useOutputHooks = settings.outputHooks && nativeImages;
 	// Fusion can write to the SDK's private target without reserving direct-output views.
-	// Only the measured gfx1201 QHD configuration can defer the 681 tail.
-	const bool qhdTail = w == 2560 && h == 1440 && frameCount == 3 && tenBit && inverted &&
+	// At 2x there is one phase. Keep the same timing and share-option gate as
+	// the other multipliers, even though there is no later phase to reuse flow.
+	const bool defaultTiming = supportedCount && timedShare && time == 0.0f;
+	// The original QHD 4x path also supports unshared flow and custom timing.
+	const bool qhdTail = w == 2560 && h == 1440 && (frameCount == 3 || defaultTiming) && tenBit && inverted &&
 		rw == 1706 && rh == 960 && prevSize.x == rw && prevSize.y == rh;
 	const bool cellTail = !navi31 && frameCount == 3 && timedShare && time == 0.0f &&
 		inverted && tenBit && prevSize.x == rw && prevSize.y == rh &&
@@ -1200,9 +1203,10 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	DirectOutput::Scope direct(useOutputHooks || fuseTail, useOutputHooks && canRedirect ? output : nullptr);
 	direct.fuseTail = fuseTail;
 	direct.cellTailWidth = fuseTail && cellTail ? w : 0;
-	direct.pairProjection = fuseTail && uhd && !navi31 && frameCount == 3 && timedShare && time == 0.0f &&
+	// Keep the single-phase UHD path on 758. E96 did not confirm its async gain.
+	direct.pairProjection = fuseTail && uhd && !navi31 && frameCount > 1 && defaultTiming &&
 		inverted && tenBit && rw == 2560 && rh == 1440 && prevSize.x == rw && prevSize.y == rh;
-		direct.outputIndex = frameIndex - 1;
+	direct.outputIndex = frameIndex - 1;
 	if (frameIndex == 1 && mark == NetworkPort::ColorMark::WithCamera && useOutputHooks && !navi31)
 	{
 		direct.previousLuma = &context->frames[context->current ^ 1].luma;
