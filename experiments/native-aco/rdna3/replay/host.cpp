@@ -108,6 +108,14 @@ int wmain(int argc,wchar_t** argv) {
         fprintf(harnessLog,"scene,%s\n",scene.c_str());
 #endif
         const bool shared=flag("LAB_SHARED"),noReal=flag("LAB_NOREAL");
+#if defined(MIDPOINT_REPLAY) && !defined(FSR4_COMPARE)
+        const bool flipBatch=flag("LAB_FLIP_BATCH");
+        if (flipBatch && (!noReal || shared || passes || flag("LAB_ANCHOR") || flag("LAB_FIELDS_TOGGLE") ||
+                          flag("LAB_HUD_TOGGLE") || flag("LAB_REFERENCE")))
+            throw std::runtime_error("Flip Meter replay requires separate UAVs and no real output");
+#else
+        constexpr bool flipBatch=false;
+#endif
         fprintf(harnessLog,"config,%u,%u,%u,%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",W,H,RW,RH,multi,0,shared,noReal,hud,forwardZ,zeroJ,mvJ,flag("LAB_UNSHARED"),flag("LAB_HALF"),flag("LAB_RAW"));
         Street street(gpu,path.parent_path()/L"tokyo.mesh");
         Parameters params;
@@ -357,12 +365,21 @@ int wmain(int argc,wchar_t** argv) {
                 mlfg.probe.omitMidpoint=multi%2!=0;
             }
 #endif
+            // OptiScaler's Flip Meter records every generated output on one open
+            // list. The presenter owns the real-frame copy outside NGX.
+            auto batchList=flipBatch ? gpu.open(1) : nullptr;
+            if (flipBatch) {
+                params.Set("DLSSG.IsRecording",1u);
+                params.Set("DLSSG.CmdAlloc",static_cast<void*>(gpu.alloc[8*slot+1].Get()));
+                params.Set("DLSSG.CmdQueue",static_cast<void*>(gpu.queue.Get()));
+                params.Set("DLSSG.BackbufferFrameID",f);
+            }
             for(unsigned k=0;k<activePhases;++k){
 #ifdef GFX1201_REPLAY
                 if(passes) traffic.begin(gpu,f,k+1);
                 if(customTime) params.Set("FrameInterpolation.InterpolationTime",(k+0.75f)/(activePhases+1));
 #endif
-                auto cmd=gpu.open(k+1); unsigned idx=base+2+k*2; stamp(cmd,idx);
+                auto cmd=flipBatch ? batchList : gpu.open(k+1); unsigned idx=base+2+k*2; stamp(cmd,idx);
                 params.Set("DLSSG.MultiFrameIndex",k+1); params.Set("DLSSG.OutputReal",shared?generated[slot][k].Get():((!noReal && k==0)?real[slot].Get():nullptr));
                 params.Set("DLSSG.OutputInterpolated",generated[slot][k].Get());
 #ifdef GFX1201_REPLAY
@@ -405,7 +422,8 @@ int wmain(int argc,wchar_t** argv) {
                 LARGE_INTEGER submitStart{},submitEnd{};
                 QueryPerformanceCounter(&submitStart);
 #endif
-                gpu.submit(k+1);
+                if (!flipBatch) gpu.submit(k+1);
+                else if (k+1==activePhases) gpu.submit(1);
 #ifdef MLFG_FIELDS
                 if (presenter.chain && f>=warmup) presenter.present(f,k+1);
 #endif
@@ -420,7 +438,9 @@ int wmain(int argc,wchar_t** argv) {
 #endif
 #ifdef GFX1201_REPLAY
                 QueryPerformanceCounter(&submitEnd);
-                fprintf(harnessLog,"submit,%u,%u,%lld,%lld\n",f,k+1,submitStart.QuadPart,submitEnd.QuadPart);
+                if (!flipBatch || k+1==activePhases)
+                    fprintf(harnessLog,flipBatch?"batchSubmit,%u,%u,%lld,%lld\n":"submit,%u,%u,%lld,%lld\n",
+                            f,k+1,submitStart.QuadPart,submitEnd.QuadPart);
                 if(profile && f>=warmup) { gpu.drain(); report(rate,f,k+1); }
                 if(tensors && f>=warmup) { if(!profile) gpu.drain(); endAudit(); }
 #endif

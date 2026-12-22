@@ -1,0 +1,73 @@
+{
+  "runtime": {
+    "OptiScaler\\custom\\dlssg-to-xefg\\dlssg\\dlssg_to_xefg_intel_is_better.dll": "70cc8c8d9658b397785487dbe774e7c2cdb6d17b64f36429ca6b5c1015ccca50",
+    "dxgi.dll": "fee4dda19af78b9334ad35c31af827b7f992a73f957f43ff0fb0c2609f5dac78"
+  },
+  "runs": {
+    "chain": {
+      "host.log": "6cb9680515c79244d0b6c9e892e63671ea4c24ceccacc5b4df0aa30616b6f473",
+      "OptiScaler.log": "2722bdf03d9bc8f12a4aef6ff3dc4eb9e79ea25ed81233a0f1fb66d3053ea28b",
+      "p5.exe": "dfa0527326910632dc970b99a31b0b0eecf03291b90201f010de0e5a9848ca5e"
+    },
+    "ngx2": {
+      "host-only.csv": "d8d349d073c8a19c6cacd8023cbb198d6536bfca61f9eb19afd2ebdf80daadab",
+      "OptiScaler.log": "01c8dc78274807492222001dafcfe2187f08fe3d0886e4511792cf513a19e75a",
+      "xe.exe": "210bbdcde26fb115f9b5d590707b0664c3aae72282df55ffe52b1eb4d066ec6c",
+      "OptiScaler\\custom\\dlssg-to-xefg\\dlssg\\dlssg_to_xefg_intel_is_better.log": "85e8b8c7751003c9fc1cc79a535f43801ecad5a8a1dfeeb9b2e60d4b0934e3a3"
+    },
+    "flip2": {
+      "host-only.csv": "a5cbad6e716655bb84df5ce56c060660df39cf5eb62d66a27f573b295f352e3a",
+      "OptiScaler.log": "db7a806559d5e1a0966809be9bb35b434d2cbae0dbeaf68c1e844cd505a7f43d",
+      "xe.exe": "210bbdcde26fb115f9b5d590707b0664c3aae72282df55ffe52b1eb4d066ec6c",
+      "OptiScaler\\custom\\dlssg-to-xefg\\dlssg\\dlssg_to_xefg_intel_is_better.log": "94a67487c05305421be77242b9479e915dcc1ffeb575c0068d02a7e52c2e7010"
+    },
+    "ngx3": {
+      "host-only.csv": "c3a5f42c1bfe186684050ddb6a7f0db9b92cffe6727d8028ecdd526f8eb7b67d",
+      "OptiScaler.log": "38cdf6519583929b4a0f7797efa9fef4a1f5bdcdfbd1d80be9197fb0e70c064c",
+      "xe.exe": "210bbdcde26fb115f9b5d590707b0664c3aae72282df55ffe52b1eb4d066ec6c",
+      "OptiScaler\\custom\\dlssg-to-xefg\\dlssg\\dlssg_to_xefg_intel_is_better.log": "153a3f16e2473560c4841d17964f1e269efd605a985e52a1ad9bac3ba65f90ed"
+    },
+    "flip3": {
+      "host-only.csv": "7353ed1cd22634c225b546aa2819e3ac80a9a6eb5f1e28c2803cdd0dc3c67b73",
+      "OptiScaler.log": "fb97e5c32feebc753269a14100b57a69d25524c746bd53abe0f2aa5f9ea69724",
+      "xe.exe": "210bbdcde26fb115f9b5d590707b0664c3aae72282df55ffe52b1eb4d066ec6c",
+      "OptiScaler\\custom\\dlssg-to-xefg\\dlssg\\dlssg_to_xefg_intel_is_better.log": "fc00a4cd2bbaae49ba17c283e2029caf1211c3f6b796843aabb9eb0b6e405696"
+    },
+    "ngx4": {
+      "host-only.csv": "02e9b3e6a15ff086ede43b22e080fff65b3b7a0c2eeb5bec121532c88fd28707",
+      "OptiScaler.log": "c8c0e0cbc3c1d642bf85a8cfa1d3ab09f6b8c0b03d0483525728490cdfb86ec1",
+      "xe.exe": "210bbdcde26fb115f9b5d590707b0664c3aae72282df55ffe52b1eb4d066ec6c",
+      "OptiScaler\\custom\\dlssg-to-xefg\\dlssg\\dlssg_to_xefg_intel_is_better.log": "f3e957c890e536bb9cdea259a2fd1229527259bfea9ea1ed250362d147aafea3"
+    },
+    "flip4": {
+      "host-only.csv": "87f127b2652676e79f74470a7172b7c04c6645d9e87b7bd1a686bcbe9e5a9623",
+      "OptiScaler.log": "1bf626024665700711b46cdd231de08be69a4be0ef15f44f567a248a6090f870",
+      "xe.exe": "210bbdcde26fb115f9b5d590707b0664c3aae72282df55ffe52b1eb4d066ec6c",
+      "OptiScaler\\custom\\dlssg-to-xefg\\dlssg\\dlssg_to_xefg_intel_is_better.log": "60cf8a0e3bc8e43ba53942ad0101ececc6974c04e2e5efc304e9ff93c36c7a4f"
+    },
+    "ngx5": {
+      "host-only.csv": "accf7902287c3794a2e85ce0ff17159af273e689d5d9e055c3299e602a98f4a5",
+      "OptiScaler.log": "f55a249e6319703821660e0bfdd5a11e6e94f769799fa2d42a4d7d72003c6656",
+      "xe.exe": "210bbdcde26fb115f9b5d590707b0664c3aae72282df55ffe52b1eb4d066ec6c",
+      "OptiScaler\\custom\\dlssg-to-xefg\\dlssg\\dlssg_to_xefg_intel_is_better.log": "71c225369d1c7b6f2a482dc9790cfd4d76515aa449510eb58b4a256a9cda4305"
+    },
+    "flip5": {
+      "host-only.csv": "01113e44d50d56006ad6b5f38a2a70a392a4af74fa3d042373f3f8f93f308262",
+      "OptiScaler.log": "25e10391c88601b9830eccc398ec54ac6b3ac95f1c5973de6006014958c6fc76",
+      "xe.exe": "210bbdcde26fb115f9b5d590707b0664c3aae72282df55ffe52b1eb4d066ec6c",
+      "OptiScaler\\custom\\dlssg-to-xefg\\dlssg\\dlssg_to_xefg_intel_is_better.log": "a1af8b3c4f0c4aa4280a292a425f97b66b0e56486ce506c0336f9052b32f9ba3"
+    },
+    "ngx6": {
+      "host-only.csv": "620a20a0443f7b7a65b88e2279357a9ce045983ffe028e9033c3526c03adc3eb",
+      "OptiScaler.log": "4822e75cf53d9c08a8f1a5ec83b8a48ec92863e1f441603f58822685296056db",
+      "xe.exe": "210bbdcde26fb115f9b5d590707b0664c3aae72282df55ffe52b1eb4d066ec6c",
+      "OptiScaler\\custom\\dlssg-to-xefg\\dlssg\\dlssg_to_xefg_intel_is_better.log": "aaedd28b71c62297cdbfcf05059c89fb009b7a13c659c67bcc5e69c7394eb897"
+    },
+    "flip6": {
+      "host-only.csv": "4b9db571cb3d6d04218beeffbc5af6ef65eb9cb8ff8ff63c8dceadad20cba585",
+      "OptiScaler.log": "a80b37f2262a92729b30f8a8bf05f4ab81537aadd92fb0a65c0159980594dc46",
+      "xe.exe": "210bbdcde26fb115f9b5d590707b0664c3aae72282df55ffe52b1eb4d066ec6c",
+      "OptiScaler\\custom\\dlssg-to-xefg\\dlssg\\dlssg_to_xefg_intel_is_better.log": "fb95c7a9a9e63fe075088f83088125a2d38a3f0cd7a1915bafe33160f4f848ff"
+    }
+  }
+}

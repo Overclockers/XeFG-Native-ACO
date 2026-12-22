@@ -21,9 +21,12 @@ def main():
                    help='Toggle HUD after phase one and check whole batches against two steady runs')
     p.add_argument('--start-xe',action='store_true',help='Read a saved off setting at startup')
     p.add_argument('--game-inputs',action='store_true',help='Use HDR flag and separate real output as in YYSLS')
+    p.add_argument('--flip-batch',action='store_true',help='Replay Flip Meter NGX calls in one list, without Present')
     p.add_argument('--cadence',choices=['yaw','fastyaw'],help='Capture generated and true image strips at constant angular velocity')
     p.add_argument('--dxgi-reference',type=Path,help='Enable DXGI spoofing and compare to this non-spoofed run')
     a=p.parse_args()
+    if a.flip_batch and (not a.game_inputs or a.toggle or a.toggle_hud or a.cadence or a.start_xe):
+        p.error('--flip-batch needs steady --game-inputs')
     if a.toggle_hud and (a.toggle or a.static_hud or a.start_xe or a.n<3):
         p.error('HUD switching requires steady Fields starting with HUD protection off at 3x-6x')
     out=a.out.resolve()
@@ -46,9 +49,11 @@ LogLevel=1
 [Spoofing]
 Dxgi={str(bool(a.dxgi_reference)).lower()}
 [FrameGen]
-FGInput=NvngxFG
-FGOutput=auto
+FGInput={'DLSSG' if a.flip_batch else 'NvngxFG'}
+FGOutput={'FlipMeter' if a.flip_batch else 'auto'}
 FGNvngxReplacement=dlssg-to-xefg
+[FlipMeter]
+InterpolationCount={a.n-1}
 [Inputs]
 EnableFfxInputs={str(not a.no_ffx_input).lower()}
 [DLSSG]
@@ -67,6 +72,8 @@ FsrStaticHud={int(a.static_hud)}
     if a.game_inputs:
         del env['LAB_SHARED']
         env['LAB_HDR10']='1'
+    if a.flip_batch:
+        env.update(LAB_FLIP_BATCH='1',LAB_NOREAL='1',TEST_FLAGS='4')
     if a.cadence:
         require(a.game_inputs and not a.toggle,'cadence requires fixed backend, separate real frame')
         env.update(LAB_REFERENCE='1',LAB_ZERO='1',LAB_CADENCE='1',GFX12_SCENE=a.cadence)
@@ -108,7 +115,11 @@ FsrStaticHud={int(a.static_hud)}
             line=next(r[1] for r in data[start:] if r[0]=='ui')
             xe=a.n>2 and (a.start_xe != (f%4 in (1,2)))
             require(('XeFG selected' if xe else 'FSR FG 4.0.2') in line,(f,line))
-    outputs=a.n if a.game_inputs else a.n-1
+    if a.flip_batch:
+        require('UI interpolated | OutputReal none' in log and
+                [(int(r[1]),int(r[2])) for r in data if r[0]=='batchSubmit']==[(f,a.n-1) for f in range(72)]
+                and not any(r[0]=='submit' for r in data),'wrong Flip Meter submission contract')
+    outputs=a.n if a.game_inputs and not a.flip_batch else a.n-1
     img=images(data,outputs,8,True)
     if a.toggle_hud:
         require([r[1] for r in data if r[0]=='hudMenu']==['1','0']*2,'HUD switch writes')
@@ -121,7 +132,7 @@ FsrStaticHud={int(a.static_hud)}
         require(img==images(reference,outputs,8,True),'DXGI changed images')
     for f in range(64,72):
         gen={img['pix',f,k] for k in range(a.n-1)}
-        if a.game_inputs:
+        if a.game_inputs and not a.flip_batch:
             require(img['pix',f,a.n-1]==img['input',f,0],('real frame changed',f))
         if a.toggle and a.n>2 and f%2:
             require(gen=={img['input',f,0]},('stale history',f))

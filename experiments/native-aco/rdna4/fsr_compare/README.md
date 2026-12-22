@@ -2,6 +2,23 @@
 
 这个目录只构建 Windows D3D12 离线回放程序。选用 AMD FidelityFX Frame Generation 4.0.2 或当前项目 E96F，使用同一套 Tokyo 绘制和计时逻辑。完整结果见 [9070 XT 对照](../../results/gfx1201/midpoint/README.md)。
 
+## P5 游戏出帧路径 A/B
+
+[结果与边界](../../results/gfx1201/midpoint/fields/p5/README.md)包含 2× 到 6× 的逐图对照，以及单独运行的隐藏交换链检查。以下命令在 Windows 命令提示符里执行。只从现有安装读取程序和配置。使用新的 R 目录。最后一条打包命令会用临时 INI 副本做切换测试，需要游戏处于关闭状态。
+
+```bat
+set "P=experiments\native-aco\rdna4\fsr_compare"
+set "R=obj\fields-p5"
+set "G=E:\Games\yysls\yysls_medium\Engine\Binaries\Win64r"
+set "DLL=%G%\OptiScaler\custom\dlssg-to-xefg\dlssg\dlssg_to_xefg_intel_is_better.dll"
+python -B %P%\build.py %R%\host
+for %N in (2 3 4 5 6) do python -B %P%\preview_opti.py %R%\host "%DLL%" "%G%\OptiScaler" %R%\ngx%N --game-inputs --static-hud --n %N
+for %N in (2 3 4 5 6) do python -B %P%\preview_opti.py %R%\host "%DLL%" "%G%\OptiScaler" %R%\flip%N --game-inputs --static-hud --n %N --flip-batch
+python -B %P%\p5_chain.py %R%\flip4 %R%\chain
+python -B %P%\p5_report.py %R% %R%\report
+python -B %P%\p5_pack.py %R%\kit
+```
+
 ## P4 独立交换链与 Frame Index
 
 [4K 160 Hz 实测](../../results/gfx1201/midpoint/fields/p4/README.md)包含两轮 4× 对照、逐段统计和本地交互图。只在独立程序上运行，沿用 P3 的 owned 路线。构建需要本机 OptiScaler 树中的 `OptiScaler/hooks/AmdExtFlipMeter.h`。脚本默认使用 AMD 软件目录内的 PresentMon，可用 `--tool` 指定支持相同命令和 CSV 列的版本。
