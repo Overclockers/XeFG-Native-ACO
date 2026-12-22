@@ -49,6 +49,19 @@ static bool flag(const char* name) {return getenv(name)!=nullptr;}
 static const bool hud=flag("LAB_HUD"),forwardZ=flag("LAB_FORWARD"),zeroJ=flag("LAB_ZERO"),mvJ=flag("LAB_JITTER");
 #include "street.h"
 #include "audit.h"
+#ifdef MIDPOINT_REPLAY
+#ifdef MLFG_FIELDS
+#include "../../rdna4/fsr_compare/field.h"
+#elif defined(FUSION_REPLAY)
+#include "../../rdna4/fsr_compare/fusion.h"
+#else
+#include "../../rdna4/fsr_compare/anchor.h"
+#endif
+#include "../../rdna4/fsr_compare/quality.h"
+#endif
+#ifdef FSR4_COMPARE
+#include "../../rdna4/fsr_compare/mlfg.h"
+#endif
 #ifdef GFX1201_REPLAY
 #include "../../rdna4/traffic.h"
 #endif
@@ -96,6 +109,46 @@ int wmain(int argc,wchar_t** argv) {
         const bool shared=flag("LAB_SHARED"),noReal=flag("LAB_NOREAL");
         fprintf(harnessLog,"config,%u,%u,%u,%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",W,H,RW,RH,multi,0,shared,noReal,hud,forwardZ,zeroJ,mvJ,flag("LAB_UNSHARED"),flag("LAB_HALF"),flag("LAB_RAW"));
         Street street(gpu,path.parent_path()/L"tokyo.mesh");
+        Parameters params;
+#ifdef MIDPOINT_REPLAY
+#ifdef HYBRID_REPLAY
+        const bool anchorMode=multi>2;
+#else
+        const bool anchorMode=flag("LAB_ANCHOR");
+#endif
+        const bool quality=flag("LAB_REFERENCE");
+#ifdef MLFG_FIELDS
+        if (anchorMode!=flag("LAB_ANCHOR")) throw std::runtime_error("expected fields route");
+#endif
+#ifdef MLFG_PROBE
+        if (!verify || (multi!=2 && multi!=6) || !quality) throw std::runtime_error("probe requires 2x or 6x reference replay");
+#endif
+#ifdef FUSION_REPLAY
+        if ((multi==2 && (anchorMode || DUAL_MID)) || (DUAL_MID && !anchorMode) ||
+            noReal || shared || hud || forwardZ || mvJ || padded)
+            throw std::runtime_error("Unsupported fusion setup");
+        fprintf(harnessLog,"fusion,%d,%d\n",int(anchorMode),DUAL_MID);
+#else
+        if(anchorMode && multi!=4 && multi!=6) throw std::runtime_error("Invalid anchor multiplier");
+#endif
+        if ((quality && (!zeroJ || !verify || !walk || passes || extra)) ||
+            flag("GFX12_SWITCH") || flag("GFX12_PROFILE") || flag("GFX12_TENSORS") || flag("LAB_CUSTOM_TIME") ||
+            flag("GFX12_RESET") || scene=="cut") throw std::runtime_error("Unsupported comparison configuration");
+        std::unique_ptr<Street> reference;
+        if (quality) reference=std::make_unique<Street>(gpu,path.parent_path()/L"tokyo.mesh");
+        fprintf(harnessLog,"experiment,%d,%d\n",anchorMode,quality);
+#else
+        constexpr bool anchorMode=false, quality=false;
+#endif
+#ifdef FSR4_COMPARE
+        if ((!anchorMode && multi != 2) || noReal || shared || hud || forwardZ || mvJ || padded ||
+            cf != DXGI_FORMAT_R10G10B10A2_UNORM)
+            throw std::runtime_error("FSR comparison requires the standard R10 2x setup");
+        Mlfg mlfg(gpu.device.Get());
+#endif
+#if defined(FSR4_COMPARE) && !DUAL_MID
+        HMODULE dll=nullptr;
+#else
         if(!SetDllDirectoryW(path.parent_path().c_str())) throw std::runtime_error("SetDllDirectory");
         SetEnvironmentVariableW(L"XEFG_PHYSICAL_AUDIT", L"1");
         HMODULE dll=LoadLibraryW(path.c_str());
@@ -104,6 +157,8 @@ int wmain(int argc,wchar_t** argv) {
         ngx(init(0x1337,L".",gpu.device.Get(),0x13,nullptr));
         static OptiPluginApi menu{}; menu.size=sizeof menu; menu.version=1;
         menu.GetBool=[](OptiPlugin*,const char* key,bool fallback) {
+            if(!strcmp(key,"FsrFieldsMfg"))
+                return GetPrivateProfileIntW(L"Plugin.dlssg-to-xefg",L"FsrFieldsMfg",fallback,L".\\OptiScaler.ini")!=0;
             if(!strcmp(key,"DedicatedAco")){
                 bool enabled=GetPrivateProfileIntW(L"Plugin.dlssg-to-xefg",L"DedicatedAco",1,L".\\OptiScaler.ini")!=0;
                 fprintf(harnessLog,"DedicatedAco,%d\n",int(enabled));
@@ -112,7 +167,7 @@ int wmain(int argc,wchar_t** argv) {
             if(!strcmp(key,"Navi31DirectOutput"))return flag("LAB_DIRECT");
             if(!strcmp(key,"Navi31TailFusion"))return flag("LAB_NOFUSION") ? false : fallback;
             if(!strcmp(key,"NetworkPort"))return true;
-            if(!strcmp(key,"UiInterpolation"))return !hud;
+            if(!strcmp(key,"UiInterpolation"))return !hud || flag("LAB_INTERPOLATE_UI");
             if(!strcmp(key,"ShareFlows"))return !flag("LAB_UNSHARED");
             if(!strcmp(key,"HalfInputs"))return flag("LAB_HALF");
             return fallback;
@@ -128,17 +183,24 @@ int wmain(int argc,wchar_t** argv) {
         menu.TextColored=[](float,float,float,float,const char* t){menu.Text(t);};
         menu.TextDisabled=menu.Text;
         menu.Checkbox=[](const char* k,bool* v){
+            if(flag("LAB_FIELDS_TOGGLE") && !strcmp(k,"FSR Fields MFG (3x-6x)") && click && !disabled) {
+                *v=!*v;
+                return true;
+            }
             if(strcmp(k,"Tail fusion (Navi 31, experimental)") || !click || disabled)return false;
             *v=!*v;fprintf(harnessLog,"switch,%d\n",*v);return true;};
         menu.Combo=[](const char*,int32_t*,const char* const*,int32_t,const bool*){return false;};
-        menu.SetBool=[](OptiPlugin*,const char*,bool){};
+        menu.SetBool=[](OptiPlugin*,const char* key,bool value){
+            if(!strcmp(key,"FsrFieldsMfg")) fprintf(harnessLog,"fieldsMenu,%d\n",int(value));
+        };
         menu.SaveSettings=[](OptiPlugin*){return true;};
         menu.RegisterTab=[](OptiPlugin*,const char*,const char*,OptiDrawTabFn f,void*){tab=f;return true;};
         if(!symbol<PFN_OptiPluginInit>(dll,"OptiPluginInit")(&menu,reinterpret_cast<OptiPlugin*>(&menu)))throw std::runtime_error("plugin setup");
-        Parameters params; NGXHandle* handle=nullptr;
+        NGXHandle* handle=nullptr;
         auto create=symbol<NGXResult(*)(ID3D12GraphicsCommandList*,uint32_t,NGXParameter*,NGXHandle**)>(dll,"NVSDK_NGX_D3D12_CreateFeature");
         ngx(create(gpu.open(0),NGX_FEATURE_FRAME_GENERATION,&params,&handle)); gpu.submit(0); gpu.drain();
         auto evaluate=symbol<NGXResult(*)(ID3D12GraphicsCommandList*,NGXHandle*,NGXParameter*,void*)>(dll,"NVSDK_NGX_D3D12_EvaluateFeature");
+#endif
         auto output=[&](D3D12_RESOURCE_FLAGS flags){
             D3D12_RESOURCE_DESC d{D3D12_RESOURCE_DIMENSION_TEXTURE2D,0,W,H,1,1,cf,{1,0},D3D12_TEXTURE_LAYOUT_UNKNOWN,flags};
             return gpu.create(d,D3D12_HEAP_TYPE_DEFAULT,uav);
@@ -153,11 +215,16 @@ int wmain(int argc,wchar_t** argv) {
             for(unsigned k=0;k<phases;++k) generated[s].push_back(output(D3D12_RESOURCE_FLAGS(settingU("TEST_FLAGS",4))));
             real[s]=output(D3D12_RESOURCE_FLAGS(settingU("TEST_FLAGS",4)));
         }
-        params.Set("DLSSG.EnableInterp",1u); params.Set("DLSSG.MultiFrameCount",phases);
+#ifdef MIDPOINT_REPLAY
+        Anchor anchor;
+        if (anchorMode) anchor.init(gpu.device.Get(),output);
+#endif
+        params.Set("DLSSG.EnableInterp",1u); params.Set("DLSSG.MultiFrameCount",anchorMode?1u:phases);
         params.Set("DLSSG.CameraAspectRatio",float(W)/H); params.Set("DLSSG.CameraNear",.1f);
         params.Set("DLSSG.CameraFar",140.f); params.Set("DLSSG.CameraFOV",1.f);
         params.Set("DLSSG.MvecScaleX",float(RW)); params.Set("DLSSG.MvecScaleY",float(RH));
         params.Set("DLSSG.DepthInverted",unsigned(!forwardZ));params.Set("DLSSG.MvecJittered",unsigned(mvJ)); params.Set("DLSSG.CameraUpY",1.f);
+        if (flag("LAB_HDR10")) params.Set("DLSSG.ColorBuffersHDR",1u);
         ComPtr<ID3D12QueryHeap> stamps; D3D12_QUERY_HEAP_DESC hd{D3D12_QUERY_HEAP_TYPE_TIMESTAMP,frames*stride,0};
         HR(gpu.device->CreateQueryHeap(&hd,IID_PPV_ARGS(&stamps)));
         auto times=readback(UINT64(frames)*stride*8); UINT64 rate;
@@ -189,7 +256,10 @@ int wmain(int argc,wchar_t** argv) {
         for(unsigned f=0;f<frames;++f){
             if(f==2) Sleep(settingU("TEST_SETTLE_MS",1800));
             const unsigned base=(f%frames)*stride;
-            if((f==16 || f==40) && flag("LAB_TAB")){gpu.drain();click=flag("LAB_TOGGLE");tab(nullptr);click=false;} if(f==frames-1 || f==32)tab(nullptr); if(f==warmup){gpu.drain();QueryPerformanceCounter(&start);}
+#if !defined(FSR4_COMPARE) || DUAL_MID
+            if((f==16 || f==40) && flag("LAB_TAB")){gpu.drain();click=flag("LAB_TOGGLE");tab(nullptr);click=false;} if(f==frames-1 || f==32)tab(nullptr);
+#endif
+            if(f==warmup){gpu.drain();QueryPerformanceCounter(&start);}
             const unsigned slot=f%depth; wait(submitted[slot]); gpu.slot=slot;
 #ifdef GFX1201_TRAFFIC_TRACE
             if(passes && f==warmup) traffic.calibrate(gpu,"begin");
@@ -228,7 +298,7 @@ int wmain(int argc,wchar_t** argv) {
 #endif
                 street.draw(draw,f,auxiliary);
             }
-            street.draw(draw,f,view); stamp(draw,base+1); gpu.submit(0);
+            street.draw(draw,f,view,quality?multi:1); stamp(draw,base+1); gpu.submit(0);
 
             auto& in=street.input[f%2];
             params.Set("DLSSG.Reset",unsigned(f==0)); params.Set("DLSSG.Backbuffer",in.color.Get());
@@ -268,7 +338,31 @@ int wmain(int argc,wchar_t** argv) {
                 if(tensors && f>=warmup) startAudit();
 #endif
                 LARGE_INTEGER a,b;QueryPerformanceCounter(&a);
+#ifdef MIDPOINT_REPLAY
+                auto target=anchorMode?anchor.middle[slot].Get():generated[slot][k].Get();
+                if(!anchorMode || k==0) {
+                    if(anchorMode) params.Set("DLSSG.OutputInterpolated",target);
+#endif
+#if DUAL_MID
+                mlfg.run(cmd, f, view, in, anchor.amd[slot].Get(), nullptr);
                 ngx(evaluate(cmd,handle,&params,nullptr));
+#elif defined(FSR4_COMPARE)
+                mlfg.run(cmd, f, view, in, target, real[slot].Get());
+#ifdef MLFG_PROBE
+                if (anchorMode && f==ProbeData::frame)
+                    mlfg.probe.mid.copy(gpu.device.Get(),cmd,{{target,uav}},readback);
+#endif
+#else
+                ngx(evaluate(cmd,handle,&params,nullptr));
+#endif
+#ifdef MIDPOINT_REPLAY
+                }
+#ifdef MLFG_FIELDS
+                if(anchorMode) anchor.synth(gpu,cmd,street,mlfg.probe.mirror,f,k,multi,generated[slot][k].Get());
+#else
+                if(anchorMode) anchor.synth(gpu,cmd,street,view,f,k,multi,generated[slot][k].Get());
+#endif
+#endif
                 QueryPerformanceCounter(&b);stamp(cmd,idx+1);
                 fprintf(harnessLog,"cpu,%u,%u,%lld,%lld\n",f,k+1,a.QuadPart,b.QuadPart);
 #ifdef GFX1201_REPLAY
@@ -277,6 +371,15 @@ int wmain(int argc,wchar_t** argv) {
                 QueryPerformanceCounter(&submitStart);
 #endif
                 gpu.submit(k+1);
+#if defined(MIDPOINT_REPLAY) && !defined(FSR4_COMPARE)
+                // Change the menu while other phases of this batch are still pending.
+                if(flag("LAB_FIELDS_TOGGLE") && f>=64 && k==0) {
+                    fprintf(harnessLog,"fieldsFrame,%u\n",f);
+                    click=(f%2==0);
+                    tab(nullptr);
+                    click=false;
+                }
+#endif
 #ifdef GFX1201_REPLAY
                 QueryPerformanceCounter(&submitEnd);
                 fprintf(harnessLog,"submit,%u,%u,%lld,%lld\n",f,k+1,submitStart.QuadPart,submitEnd.QuadPart);
@@ -301,6 +404,13 @@ int wmain(int argc,wchar_t** argv) {
             }
             submitted[slot]=++gpu.value; HR(gpu.queue->Signal(gpu.fence.Get(),gpu.value));
             if(sample){wait(submitted[slot]);audit.report(f,activePhases+unsigned(!noReal&&!shared)); std::fflush(harnessLog);}
+#ifdef MLFG_PROBE
+            if(sample) mlfg.probe.finish(f,audit,multi);
+#endif
+#ifdef MIDPOINT_REPLAY
+            if(sample && quality && f>=warmup)
+                scoreMidpoints(gpu,*reference,view,f,multi,audit,readback);
+#endif
         }
         gpu.drain(); QueryPerformanceCounter(&end);
 #ifdef GFX1201_TRAFFIC_TRACE
@@ -318,8 +428,13 @@ int wmain(int argc,wchar_t** argv) {
             for(unsigned k=0;k<stride;++k)fprintf(harnessLog,",%llu",ticks[f*stride+k]); fprintf(harnessLog,"%s\n","");
         }
         D3D12_RANGE none{}; times->Unmap(0,&none);
+#ifdef FSR4_COMPARE
+        mlfg.close();
+#endif
+#if !defined(FSR4_COMPARE) || DUAL_MID
         ngx(symbol<NGXResult(*)(NGXHandle*)>(dll,"NVSDK_NGX_D3D12_ReleaseFeature")(handle));
         ngx(symbol<NGXResult(*)()>(dll,"NVSDK_NGX_D3D12_Shutdown")());
+#endif
         fprintf(harnessLog,"%s\n","DONE"); return 0;
     } catch(const std::exception& e){ fprintf(stderr,"street benchmark: %s\n",e.what()); }
       catch(...){ fputs("street benchmark failed\n",stderr); }

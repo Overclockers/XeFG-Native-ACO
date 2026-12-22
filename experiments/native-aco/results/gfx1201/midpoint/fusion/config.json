@@ -1,0 +1,14 @@
+{
+  "samples": 192,
+  "verify": 8,
+  "scenes": [
+    "canopy",
+    "walk",
+    "traverse"
+  ],
+  "multipliers": [
+    2,
+    4,
+    6
+  ]
+}

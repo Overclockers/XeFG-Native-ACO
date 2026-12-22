@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FSR FG × XeFG · 4K 实测</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10171b;color:#ecf2f4;font:15px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1260px;margin:auto;padding:35px 4vw}small,p,footer{color:#a9bec4}small{letter-spacing:1.8px;font-size:12px}h1{font-size:clamp(25px,3vw,38px);margin:6px 0 8px}h2{margin:28px 0 6px;font-size:21px}p{margin:6px 0 16px}
+nav,header,.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}nav{margin:18px 0;justify-content:space-between}
+button,select{font:inherit;background:#1d292f;color:inherit;border:1px solid #3a5059;border-radius:6px;padding:7px 13px;cursor:pointer}
+button[aria-pressed=true]{background:#90ebcb;border-color:#90ebcb;color:#102823;font-weight:650}
+#grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}figure{margin:0;background:#1c282f;border-radius:8px;overflow:hidden}
+canvas{display:block;width:100%;image-rendering:pixelated}figcaption{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;font-size:14px}strong{color:#90ebcb}td,th{text-align:right;padding:8px 12px}td:first-child,th:first-child{text-align:left}table{border-collapse:collapse;width:100%;white-space:nowrap}tr{border-bottom:1px solid #2e424a}th{color:#a9bec4;font-size:13px;font-weight:500}footer{margin-top:20px;font-size:13px}.bar{display:inline-block;height:7px;vertical-align:middle;border-radius:3px;background:#77b1df;margin-right:10px}.scroll{overflow:auto}
+@media(max-width:850px){#grid{grid-template-columns:repeat(2,minmax(0,1fr))}figcaption{font-size:12px;flex-wrap:wrap}}@media(max-width:490px){#grid{grid-template-columns:1fr}}
+</style>
+<main><small>RX 9070 XT　/　D3D12　/　3840 × 2160</small>
+<h1>FSR FG 与 XeFG 融合实测</h1>
+<p>同一位置的 GPU 输出与独立渲染真值。可切换 FSR + XeFG 投影改善和退化最大的区域，或开启误差图检查轮廓。</p>
+<nav><header><button id="four">4× · 第 3 张</button><button id="six">6× · 第 5 张</button></header>
+<select id="region" aria-label="取样区域"><option value="gain">轻量融合改善最多</option><option value="loss">轻量融合退化最多</option></select>
+<label><input type="checkbox" id="diff"> 绝对误差放大 4 倍</label></nav>
+<p id="pos"></p><section id="grid"></section>
+<h2>三场景汇总与 GPU 计时</h2>
+<p>下面的画质分数覆盖所有生成帧，切换局部区域不会改变分数。插帧耗时越低越好，PSNR 越高越好。</p>
+<header id="tabs"></header><div class="scroll"><table><thead><tr><th>路径</th><th>整批插帧 / ms</th><th>首张 / ms</th><th>PSNR / dB</th><th>最差场景相位差 / dB</th></tr></thead><tbody id="body"></tbody></table></div>
+<footer>树冠场景批次编号 64。原图分成 120 个 320 × 216 区块，按 FSR + XeFG 投影相对完整 XeFG 的 RGB 平方误差变化选取两个极值，局部特例不代表平均画质。所有样本经过 SHA-256 和全图误差复核。浏览器将 10 位原始值映射到 8 位显示。<br>计时取正常抖动的步行场景，每进程预热 64 批，采样 192 批。画质取无抖动的树冠、步行、穿行场景，各 8 批。首张时间属于整批插帧时间。离线测量未包含游戏呈现和帧调度。</footer>
+</main><script>
+const data=/*DATA*/;
+const labels={ref:'独立渲染真值',full:'完整 XeFG ACO',amd:'原生 FSR FG','fsr-x':'FSR + XeFG 投影','xe-x':'XeFG 中点 + 投影',dual:'双模型融合'};
+const $=id=>document.getElementById(id);
+let mode=6;
+function stats(n){
+  for(const el of $('tabs').children)el.setAttribute('aria-pressed',el.value==n);
+  $('body').innerHTML=data.stats.filter(v=>+v.n===n).map(v=>'<tr><td>'+labels[v.arm]+'</td><td><span class="bar" style="width:'+v.fg_ms*16+'px"></span>'+Number(v.fg_ms).toFixed(3)+'</td><td>'+Number(v.first_ms).toFixed(3)+'</td><td>'+Number(v.psnr_db).toFixed(3)+'</td><td>'+(v.arm==='full'?'基准':Number(v.worst_delta_db).toFixed(3))+'</td></tr>').join('');
+}
+function show(){
+  const s=data.examples[mode+$('region').value], diff=$('diff').checked;
+  $('four').setAttribute('aria-pressed',mode===4);$('six').setAttribute('aria-pressed',mode===6);
+  $('pos').textContent='树冠　·　t = '+(mode-1)+'/'+mode+'　·　左上角 ('+s.x+', '+s.y+')　·　每幅图下方标注该区域的 PSNR';
+  $('grid').replaceChildren();
+  const unpack=k=>new Uint32Array(Uint8Array.from(atob(s.raw[k]),c=>c.charCodeAt(0)).buffer);
+  const ref=unpack('ref');
+  for(const key of ['ref','full','fsr-x','xe-x','dual']){
+    if(!s.raw[key])continue;
+    const a=unpack(key),fig=document.createElement('figure'),c=document.createElement('canvas');
+    c.width=320;c.height=216;const ctx=c.getContext('2d'),img=ctx.createImageData(320,216);
+    let sum=0;
+    for(let i=0;i<a.length;i++){
+      for(let ch=0;ch<3;ch++){
+        const val=(a[i]>>>(10*ch))&1023,err=val-((ref[i]>>>(10*ch))&1023);
+        sum+=err*err;img.data[i*4+ch]=(diff&&key!=='ref'?Math.abs(err)*4:val)*255/1023;
+      }
+      img.data[i*4+3]=255;
+    }
+    ctx.putImageData(img,0,0);fig.append(c);
+    const cap=document.createElement('figcaption');
+    cap.innerHTML=labels[key]+'<strong>'+(key==='ref'?'原图':(10*Math.log10(1023**2*a.length*3/sum)).toFixed(2)+' dB')+'</strong>';
+    fig.append(cap);$('grid').append(fig);
+  }
+}
+for(const n of [4,6]){const b=document.createElement('button');b.textContent=n+'×';b.value=n;b.onclick=()=>stats(n);$('tabs').append(b)}
+function select(n){mode=n;$('region').value=n===4?'gain':'loss';stats(n);show()}
+$('four').onclick=()=>select(4);$('six').onclick=()=>select(6);$('region').onchange=$('diff').onchange=show;select(6);
+</script></html>

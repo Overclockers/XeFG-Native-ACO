@@ -84,6 +84,17 @@ namespace
 	void Green(const char* text) { api->TextColored(0.45f, 0.85f, 0.45f, 1.0f, text); }
 	void Red(const char* text) { api->TextColored(1.0f, 0.45f, 0.4f, 1.0f, text); }
 
+	void DrawGpuTime()
+	{
+		if (const auto time = Timing::Get(); time.generated)
+		{
+			api->Text(std::format("GPU time: {:.2f} ms per fake frame, {:.2f} ms per real frame", time.perGenerated,
+				time.perReal).c_str());
+			api->ItemTooltip("GPU time averaged over up to 60 real frames while this tab is open.\n"
+				"The average resets when you switch frame generators.");
+		}
+	}
+
 	void DrawStatus()
 	{
 		// The evaluations are timed while someone looks at the result
@@ -111,6 +122,18 @@ namespace
 
 		api->Section("Status");
 
+#ifdef FSR_FIELDS_PREVIEW
+		if (active && current.fsrFields)
+		{
+			Green(current.generatedFrames == 1 ? "FSR FG 4.0.2 | native 2x" : "FSR FG 4.0.2 | Fields MFG active");
+			api->Text(std::format("{}x{} | {}x | Preview P1.3", current.width, current.height, current.generatedFrames+1).c_str());
+			api->Text("UI interpolated. Separate HUD composition switches to XeFG.");
+			DrawGpuTime();
+			return;
+		}
+		if (active)
+			api->Text(current.manualXe ? "Preview P1.3 | XeFG selected" : "Preview P1.3 | XeFG fallback");
+#endif
 		if (state == XeFG::LoadState::Failed)
 		{
 			Red("No compatible libxess_fg.dll");
@@ -212,13 +235,8 @@ namespace
 #endif
 		}
 
-		if (const auto time = Timing::Get(); active && !current.failed && !current.evaluationFailed && time.generated)
-		{
-			api->Text(std::format("GPU time: {:.2f} ms per fake frame, {:.2f} ms per real frame", time.perGenerated,
-				time.perReal).c_str());
-			api->ItemTooltip("What frame generation takes on the GPU, the average of the last 60 real frames.\n"
-							 "Measured while this menu is open. Compare settings with this, not with the frame rate.");
-		}
+		if (active && !current.failed && !current.evaluationFailed)
+			DrawGpuTime();
 
 		if (const auto progress = NetworkPort::Progress(); progress.total && current.aco == NetworkPort::AcoStatus::Off)
 		{
@@ -231,6 +249,17 @@ namespace
 	{
 		api->Section("Settings");
 
+#ifdef FSR_FIELDS_PREVIEW
+		bool fields = Plugin::options.fsrFieldsMfg;
+		if (api->Checkbox("FSR Fields MFG (3x-6x)", &fields))
+		{
+			Plugin::options.fsrFieldsMfg = fields;
+			api->SetBool(self, "FsrFieldsMfg", fields);
+		}
+		api->ItemTooltip("On uses FSR Fields. Off uses XeFG with the settings below.\n"
+			"Changes apply at the next real frame. 2x keeps native FSR FG on supported inputs.");
+		api->TextDisabled("On = FSR Fields   |   Off = XeFG   |   2x = native FSR FG");
+#endif
 		const bool noXmx = Plugin::xmx == Plugin::Xmx::Unsupported;
 		bool xmxNetwork = Plugin::options.xmxNetwork && !noXmx;
 
@@ -468,6 +497,9 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 
 	Log::Info("OptiScaler plugin API version {}", api->version);
 
+#ifdef FSR_FIELDS_PREVIEW
+	Plugin::options.fsrFieldsMfg = api->GetBool(self, "FsrFieldsMfg", true);
+#endif
 	Plugin::options.xmxNetwork = api->GetBool(self, "XmxNetwork", Plugin::options.xmxNetwork);
 	Plugin::options.uiInterpolation = api->GetBool(self, "UiInterpolation", Plugin::options.uiInterpolation);
 	Plugin::options.networkPort = api->GetBool(self, "NetworkPort", Plugin::options.networkPort);

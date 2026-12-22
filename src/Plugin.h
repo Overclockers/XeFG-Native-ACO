@@ -36,6 +36,9 @@ namespace Plugin
 
 	struct Options
 	{
+#ifdef FSR_FIELDS_PREVIEW
+		std::atomic_bool fsrFieldsMfg = true;
+#endif
 		// Only matters where XeFG would pick the XMX network itself
 		std::atomic_bool xmxNetwork = true;
 		// Which int8 wave matrices, or on Vulkan dot products, run the default network's heaviest layers, where the GPU
@@ -109,6 +112,10 @@ namespace Plugin
 		NetworkPort::PhaseInfo phase;
 		uint32_t frameIndex = 0;
 		bool evaluationFailed = false;
+#ifdef FSR_FIELDS_PREVIEW
+		bool fsrFields = false;
+		bool manualXe = false;
+#endif
 	};
 
 	void Report(const Status& status);

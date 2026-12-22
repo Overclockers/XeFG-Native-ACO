@@ -1,0 +1,51 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>FSR FG 合成前数据 · 6× 对照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10171c;color:#edf2f4;font:15px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1380px;margin:auto;padding:30px 4vw}h1{font-size:clamp(24px,3vw,38px);margin:6px 0 10px}h2{font-size:20px}p,small,footer{color:#adc3cf}small{letter-spacing:1.5px}nav{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+select{font:inherit;padding:8px 10px;background:#203039;color:inherit;border:1px solid #516977;border-radius:7px}
+#grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}figure,aside{margin:0;border-radius:9px;overflow:hidden;background:#1d2931}figcaption{padding:9px 12px;display:flex;justify-content:space-between;flex-wrap:wrap}
+canvas{display:block;width:100%;image-rendering:pixelated}b,strong{color:#90ebcb}aside{padding:16px 20px;align-content:center}aside p{margin:7px 0}table{width:100%;border-collapse:collapse;white-space:nowrap}td,th{padding:8px;border-bottom:1px solid #31444d;text-align:right}td:first-child,th:first-child{text-align:left}th{font-size:13px;color:#a4b9c1}footer{margin:16px 0;font-size:13px}
+@media(max-width:930px){#grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:550px){#grid{grid-template-columns:1fr}}
+</style><main><small>RX 9070 XT　/　4K　/　6×　/　D3D12</small>
+<h1>直接用光流和权重生成第 5 张插帧</h1>
+<p>同一帧的 GPU 局部画面。上排可直接比较独立真值、原融合方案和新方案。每幅图下方是该区域的 PSNR。</p>
+<nav><select aria-label="场景" id="scene"><option value="canopy">树冠</option><option value="traverse">穿行</option></select>
+<select aria-label="区域" id="area"><option value="old">原方案相对 XeFG 最差处</option><option value="gain">新方案改善最多</option><option value="loss">新方案退化最多</option></select>
+<label><input type="checkbox" id="diff"> 显示绝对误差 ×4</label></nav>
+<p id="pos"></p><div id="grid"></div>
+<h2>整批性能和三场景画质</h2>
+<div style="overflow:auto"><table><thead><tr><th>路径</th><th>插帧 / ms</th><th>首张 / ms</th><th>全部生成帧 / dB</th><th>非中点 / dB</th><th>树冠 / dB</th><th>步行 / dB</th><th>穿行 / dB</th></tr></thead><tbody id="rows"></tbody></table></div>
+<footer>画面来自批次编号 64、相位 5/6。以 RGB 平方误差之差在 120 个不重叠区域内选极值，改善与退化均相对原融合方案。局部特例不代表平均效果。浏览器将 RGB10 映射为 8 位显示。<br>下表汇总每场景 8 对真实帧，计时取正常抖动的步行场景，每条路径 4 轮，每轮 192 批。离线测试未测游戏呈现与输入延迟。</footer></main>
+<script>
+const data=/*DATA*/;
+const $=id=>document.getElementById(id),labels={ref:'独立渲染真值',hybrid:'原融合 · 成品中点',shift:'新方案 · 重投影光流与权重',full:'完整 XeFG ACO',fixed:'光流与权重固定采样位置'};
+for(const k of ['hybrid','shift','full','fixed']){
+ const tr=document.createElement('tr');tr.innerHTML='<td>'+labels[k]+'</td>'+['fg','first','psnr','off_center','canopy','walk','traverse'].map(key=>'<td>'+Number(data.stats[k][key]).toFixed(3)+'</td>').join('');
+ if(k==='shift')tr.style.color='#90ebcb';$('rows').append(tr)
+}
+function show(){
+ const sample=data.samples[$('scene').value+$('area').value];
+ $('pos').textContent='t = 5/6　·　左上角 ('+sample.x+', '+sample.y+')　·　原始尺寸 320 × 216';
+ $('grid').replaceChildren();
+ const unpack=k=>new Uint32Array(Uint8Array.from(atob(sample.raw[k]),c=>c.charCodeAt(0)).buffer);
+ const ref=unpack('ref'),psnr={};
+ for (const k of Object.keys(labels)){
+  const a=unpack(k),fig=document.createElement('figure'),c=document.createElement('canvas');
+  c.width=320;c.height=216;const ctx=c.getContext('2d'),im=ctx.createImageData(320,216);let s=0;
+  for(let i=0;i<a.length;i++){
+   for(let j=0;j<3;j++){
+    const val=(a[i]>>>(10*j))&1023,e=val-((ref[i]>>>(10*j))&1023);s+=e*e;
+    im.data[4*i+j]=($('diff').checked&&k!=='ref'?4*Math.abs(e):val)*255/1023;
+   }
+   im.data[4*i+3]=255;
+  }
+  ctx.putImageData(im,0,0);fig.append(c);
+  psnr[k]=10*Math.log10(1023**2*a.length*3/s);
+  const cap=document.createElement('figcaption');cap.innerHTML=labels[k]+'<b>'+(k==='ref'?'原图':psnr[k].toFixed(2)+' dB')+'</b>';fig.append(cap);$('grid').append(fig);
+ }
+ const panel=document.createElement('aside'),d=psnr.shift-psnr.hybrid;
+ panel.innerHTML='<small>本区域与原融合方案相比</small><h2>'+(d>=0?'+':'')+d.toFixed(2)+' dB</h2><p>新方案从两张真实帧直接采样，用双向光流估计目标位置在中点的位置，再读取该处的运动场和混合权重。</p><p>固定采样对照省略位置修正，保留相同的时间缩放和混合规则。</p>';$('grid').append(panel);
+}
+$('scene').onchange=$('area').onchange=$('diff').onchange=show;show();
+</script></html>

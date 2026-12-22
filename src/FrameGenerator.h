@@ -28,6 +28,13 @@ public:
 	NGXResult Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params);
 
 private:
+#ifdef FSR_FIELDS_PREVIEW
+	struct Preview;
+	std::shared_ptr<Preview> preview;
+	bool previewDisabled = false, previewBatch = false, previewReset = true;
+	bool previewManualXe = false, previewXeReset = false;
+	bool TryPreview(ID3D12GraphicsCommandList*, const NGXParameter&, unsigned, unsigned);
+#endif
 	// What the context was created for, it's recreated when any of it changes
 	struct Settings
 	{

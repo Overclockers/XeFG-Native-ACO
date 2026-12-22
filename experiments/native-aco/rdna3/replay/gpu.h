@@ -16,7 +16,17 @@ struct Queue {
             HR(factory->EnumAdapters1(i,&adapter));
             DXGI_ADAPTER_DESC1 desc;
             HR(adapter->GetDesc1(&desc));
-            if (desc.VendorId==0x1002 && desc.DeviceId==settingU("TEST_PCI",0x744c)) {
+            bool match=desc.VendorId==0x1002 && desc.DeviceId==settingU("TEST_PCI",0x744c);
+#ifdef MIDPOINT_REPLAY
+            // The OptiScaler integration test pairs runs on the same physical
+            // adapter, even when DXGI reports a different vendor to the host.
+            if (auto expected=getenv("LAB_OPTI_LUID")) {
+                char luid[24]{};
+                snprintf(luid,sizeof(luid),"%08x:%08x",unsigned(desc.AdapterLuid.HighPart),desc.AdapterLuid.LowPart);
+                match=std::string(expected)==luid;
+            }
+#endif
+            if (match) {
                 fprintf(harnessLog,"adapter=%04x:%04x luid=%08x:%08x\n",desc.VendorId,desc.DeviceId,
                        desc.AdapterLuid.HighPart,desc.AdapterLuid.LowPart);
                 break;

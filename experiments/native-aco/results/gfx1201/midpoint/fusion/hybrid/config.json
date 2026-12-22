@@ -1,0 +1,17 @@
+{
+  "route": "hybrid",
+  "samples": 192,
+  "verify": 8,
+  "scenes": [
+    "canopy",
+    "walk",
+    "traverse"
+  ],
+  "multipliers": [
+    2,
+    3,
+    4,
+    5,
+    6
+  ]
+}

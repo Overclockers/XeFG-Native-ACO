@@ -1015,7 +1015,11 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	data.jitterOffset[0] = params.GetOr("DLSSG.JitterOffsetX", 0.0f);
 	data.jitterOffset[1] = params.GetOr("DLSSG.JitterOffsetY", 0.0f);
 
-	const bool reset = params.GetOr<uint32_t>("DLSSG.Reset", 0) != 0;
+	bool reset = params.GetOr<uint32_t>("DLSSG.Reset", 0) != 0;
+#ifdef FSR_FIELDS_PREVIEW
+	// Do not interpolate against the last XeFG frame from before a switch.
+	reset |= std::exchange(previewXeReset, false);
+#endif
 	data.resetHistory = reset;
 
 	// XeFG needs both frames to have hudless or neither
@@ -1277,6 +1281,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	return InterpolateResult::Failed;
 }
 
+#ifdef FSR_FIELDS_PREVIEW
+#include "FsrFieldsPreview.inl"
+#endif
 NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
 {
 	auto backbuffer = params.GetOr<ID3D12Resource*>("DLSSG.Backbuffer", nullptr);
@@ -1331,6 +1338,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 
 	if (!params.GetOr<uint32_t>("DLSSG.EnableInterp", 1))
 	{
+#ifdef FSR_FIELDS_PREVIEW
+		previewReset = true;
+		previewBatch = false;
+#endif
 		copyReal();
 		if (context)
 			context->pairValid = false;
@@ -1352,6 +1363,10 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	const uint32_t frameCount = std::clamp(params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1), 1u, MaxFrames);
 	const uint32_t frameIndex = std::clamp(params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1), 1u, frameCount);
 
+#ifdef FSR_FIELDS_PREVIEW
+	if (TryPreview(cmdList, params, frameIndex, frameCount))
+		return NGX_SUCCESS;
+#endif
 	if (frameIndex == 1)
 	{
 		aco = NetworkPort::AcoStatus::Waiting;
@@ -1366,10 +1381,14 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		DrawProgressBar(cmdList, outputReal, progress.done, progress.total);
 
 	const auto result = Interpolate(cmdList, output, output != backbuffer, frameIndex, frameCount, time);
-	Plugin::Report({ settings.width, settings.height, frameCount,
+	Plugin::Status status{ settings.width, settings.height, frameCount,
 		settings.uiMode != XEFGD_UI_MODE_AUTO, settings.model == XeFGXmxModel, settings.waveMatrix, context == nullptr,
 		settings.format == DXGI_FORMAT_R16G16B16A16_FLOAT, aco, acoReason, phaseInfo, frameIndex,
-		result == InterpolateResult::Failed });
+		result == InterpolateResult::Failed };
+#ifdef FSR_FIELDS_PREVIEW
+	status.manualXe = previewManualXe;
+#endif
+	Plugin::Report(status);
 
 	// Without a usable pair (first frame, reset) the real frame is shown again, that's not an error
 	if (result == InterpolateResult::Interpolated)

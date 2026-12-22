@@ -12,6 +12,12 @@ inline float angle(unsigned f) { return (f%period)*(6.28318530718f/period); }
 inline Vec4 camera(float t,bool moving) {
 #ifdef GFX1201_REPLAY
     static const std::string scene = getenv("GFX12_SCENE") ? getenv("GFX12_SCENE") : "walk";
+#ifdef MIDPOINT_REPLAY
+    // The scored span is frames 64-71. Keep yaw linear through it, including
+    // the independent subframe renders in scoreMidpoints.
+    if(scene=="yaw" || scene=="fastyaw")
+        return {2.f,6.f,-8.f,(t*(period/6.28318530718f)-67.f)*(scene=="yaw"?.0125f:.0375f)};
+#endif
     if(scene=="pan") return {5.0f*sinf(t),4.0f,-13.25f,0};
     if(scene=="canopy") return {2.0f,6.0f,-8.0f,.8f*sinf(5*t)};
     if(scene=="traverse") {
@@ -107,7 +113,7 @@ struct Street {
         pd.DepthStencilState.DepthEnable=FALSE;
         HR(dev->CreateGraphicsPipelineState(&pd,IID_PPV_ARGS(&post)));
     }
-    void draw(ID3D12GraphicsCommandList* cmd,unsigned frame,View view) {
+    void draw(ID3D12GraphicsCommandList* cmd,unsigned frame,View view,unsigned animationStep=1) {
         unsigned i=frame%2; auto& f=input[i];
         auto target=cpu(rtv.Get(),4*i,rtStep),depth=dsv->GetCPUDescriptorHandleForHeapStart();
         bar(cmd,albedo.Get(),pixel,rt); bar(cmd,f.color.Get(),read,rt);
@@ -127,8 +133,8 @@ struct Street {
         auto atlas=srv->GetGPUDescriptorHandleForHeapStart();atlas.ptr+=4*svStep;
         cmd->SetGraphicsRootDescriptorTable(4,atlas);
         cmd->SetGraphicsRootShaderResourceView(3,model->bones->GetGPUVirtualAddress());
-        view.base=(frame%model->animationFrames)*model->jointCount;
-        view.sphere=((frame+model->animationFrames-1)%model->animationFrames)*model->jointCount;
+        view.base=(frame*animationStep%model->animationFrames)*model->jointCount;
+        view.sphere=((frame*animationStep+model->animationFrames-animationStep)%model->animationFrames)*model->jointCount;
         cmd->SetGraphicsRoot32BitConstants(0,sizeof(View)/4,&view,0);
         cmd->IASetIndexBuffer(&model->indexView);cmd->DrawIndexedInstanced(model->indexCount,1,0,0,0);
         bar(cmd,albedo.Get(),rt,pixel); bar(cmd,f.depth.Get(),rt,pixel); bar(cmd,f.motion.Get(),rt,dest);
