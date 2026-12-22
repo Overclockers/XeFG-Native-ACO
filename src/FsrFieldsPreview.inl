@@ -82,6 +82,9 @@ struct FrameGenerator::Preview {
     UINT64 id=0;
     UINT count=0,next=1,serial=0;
     bool reset=true;
+#ifdef FSR_FIELDS_P3
+    bool protectHud=false;
+#endif
     ~Preview() { if (ctx) api.DestroyContext(&ctx,nullptr); }
 
     void init(ID3D12Device* device,FsrPreview::Profile profile) {
@@ -106,7 +109,7 @@ struct FrameGenerator::Preview {
         versions.resize(size_t(n));
         if (std::ranges::find(versions,wanted)==versions.end()) {
             for (size_t i=0;i<versions.size();++i)
-                Log::Warn("FSR Fields P1.3 | available FG {:#018x} {}",versions[i],names[i]?names[i]:"(unnamed)");
+                Log::Warn("FSR Fields " FIELDS_VERSION " | available FG {:#018x} {}",versions[i],names[i]?names[i]:"(unnamed)");
             throw std::runtime_error("FSR FG 4.0.2 unavailable");
         }
         ffxOverrideVersion selected{{FFX_API_DESC_TYPE_OVERRIDE_VERSION},wanted};
@@ -125,12 +128,12 @@ struct FrameGenerator::Preview {
         static_assert(offsetof(ffxQueryGetProviderVersion,versionId)==sizeof(ffxApiHeader));
         active.versionId=FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
         check(api.Query(&ctx,&active.header),"active provider");
-        Log::Info("FSR Fields P1.3 | requested FG {:#018x} | active {:#018x} {}",
+        Log::Info("FSR Fields " FIELDS_VERSION " | requested FG {:#018x} | active {:#018x} {}",
                   wanted,active.versionId,active.versionName?active.versionName:"(unnamed)");
         require(active.versionId==wanted && active.versionName && strstr(active.versionName,"4.0.2"),"wrong provider");
         auto loaded=GetModuleHandleW(rt.core.c_str());
         require(loaded && std::filesystem::equivalent(ModulePath(loaded),rt.core),"AMD core path");
-        Log::Info("FSR Fields P1.3 | provider 4.0.2 | {}x{} -> {}x{} | flags {} | HDR10 {}",
+        Log::Info("FSR Fields " FIELDS_VERSION " | provider 4.0.2 | {}x{} -> {}x{} | flags {} | HDR10 {}",
                   size.rw,size.rh,size.w,size.h,size.flags,bool(size.flags&FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE));
     }
 
@@ -198,6 +201,10 @@ struct FrameGenerator::Preview {
         dispatch.minMaxLuminance[1]=hdr?1000.f:100.f;
         ProbeList list(cmd,fields);
         fields.captured=false;
+#ifdef FSR_FIELDS_P3
+        fields.omitMidpoint=!reset && (phases==2 || phases==4);
+        protectHud=multi && Plugin::options.fsrStaticHud.load();
+#endif
         if (multi && !reset) dispatch.commandList=static_cast<ID3D12GraphicsCommandList*>(&list);
         Barrier(cmd,depth,InputState,BackbufferState);
         Barrier(cmd,mv,InputState,BackbufferState);
@@ -208,7 +215,7 @@ struct FrameGenerator::Preview {
         check(result,"generate");
         require(!multi || reset || fields.captured,"pass190 unavailable");
         if (id<2 || changed || cut || id%1800==0)
-            Log::Info("FSR Fields P1.3 | {}x | id {} | reset {} | captured {} | phase count {}",
+            Log::Info("FSR Fields " FIELDS_VERSION " | {}x | id {} | reset {} | captured {} | phase count {}",
                       phases+1,id,reset,fields.captured,phases);
         ++id;
     }
@@ -228,7 +235,7 @@ bool FrameGenerator::TryPreview(ID3D12GraphicsCommandList* cmd,const NGXParamete
         if (manualXe!=previewManualXe) {
             previewManualXe=manualXe;
             Timing::ResetWindow(true);
-            Log::Info("FSR Fields P1.3 | {}x | selected by menu {}",count+1,
+            Log::Info("FSR Fields " FIELDS_VERSION " | {}x | selected by menu {}",count+1,
                       manualXe?"XeFG":count==1?"native FSR 2x":"FSR Fields");
         }
         if (manualXe) {
@@ -245,8 +252,8 @@ bool FrameGenerator::TryPreview(ID3D12GraphicsCommandList* cmd,const NGXParamete
                 desc.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count==1 &&
                 desc.MipLevels==1 && desc.DepthOrArraySize==1 && !(desc.Flags&D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE);
         };
-        // Match CaptureRealFrame: a supplied HUDLess texture is optional when
-        // UI interpolation is enabled. Do not read or transition it in that mode.
+        // HUDLess is optional with UI interpolation. P3 validates it separately
+        // on each phase before using it to identify static overlay pixels.
         auto hud=p.GetOr<ID3D12Resource*>("DLSSG.HUDLess",nullptr);
         Plugin::hudlessProvided=hud!=nullptr;
         const bool useHud=hud && !Plugin::options.uiInterpolation;
@@ -263,7 +270,7 @@ bool FrameGenerator::TryPreview(ID3D12GraphicsCommandList* cmd,const NGXParamete
         if (!supported) {
             if (!previewReset || !preview) {
                 static std::atomic_uint warned{};
-                if (!previewReset || warned.fetch_add(1)<6) Log::Warn("FSR Fields P1.3 | XeFG fallback | {}x{} fmt {} depth {}x{} fmt {} mv {}x{} fmt {} HUDLess {} useHUD {} fullSRV {} output {}x{} fmt {} flags {} inPlace {} inverted {} jittered {} ortho {} time {}",
+                if (!previewReset || warned.fetch_add(1)<6) Log::Warn("FSR Fields " FIELDS_VERSION " | XeFG fallback | {}x{} fmt {} depth {}x{} fmt {} mv {}x{} fmt {} HUDLess {} useHUD {} fullSRV {} output {}x{} fmt {} flags {} inPlace {} inverted {} jittered {} ortho {} time {}",
                     color.Width,color.Height,int(color.Format),z.Width,z.Height,int(z.Format),m.Width,m.Height,int(m.Format),
                     bool(hud),useHud,shapes,o.Width,o.Height,int(o.Format),UINT(o.Flags),output==bb,
                     p.GetOr<unsigned>("DLSSG.DepthInverted",0),p.GetOr<unsigned>("DLSSG.MvecJittered",0),
@@ -286,13 +293,13 @@ bool FrameGenerator::TryPreview(ID3D12GraphicsCommandList* cmd,const NGXParamete
                 previewReset=true;
             }
         } catch (const std::exception& e) {
-            Log::Warn("FSR Fields P1.3 | XeFG fallback | {}",e.what());
+            Log::Warn("FSR Fields " FIELDS_VERSION " | XeFG fallback | {}",e.what());
             previewDisabled=true;
             return false;
         }
         previewBatch=true;
         if (previewReset || preview->count!=count)
-            Log::Info("FSR Fields P1.3 | selected {}x | HUDLess {} | UI interpolated | OutputReal {}",
+            Log::Info("FSR Fields " FIELDS_VERSION " | selected {}x | HUDLess {} | UI interpolated | OutputReal {}",
                       count+1,bool(hud),!real?"none":real==output?"shared":real==bb?"input":"separate");
         // Retain both initialized pipelines across A/B switches. The first
         // capture on re-entry resets XeFG history before any phase can use it.
@@ -313,13 +320,30 @@ bool FrameGenerator::TryPreview(ID3D12GraphicsCommandList* cmd,const NGXParamete
         require(output!=bb && o.Width==g.size.w && o.Height==g.size.h && o.Format==DXGI_FORMAT_R10G10B10A2_UNORM &&
                 (o.Flags&D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),"phase output shape");
         if (g.reset && count>1) Copy(cmd,output,OutputState,bb,BackbufferState);
-        else if (count>1) g.compose.synth(g.gpu,cmd,g.history,g.fields.mirror,g.serial,index-1,count+1,output);
+        else if (count>1) {
+            ID3D12Resource* clean=nullptr;
+#ifdef FSR_FIELDS_P3
+            auto hud=p.GetOr<ID3D12Resource*>("DLSSG.HUDLess",nullptr);
+            if (g.protectHud && index*2!=count+1 && hud && hud!=bb && hud!=output && hud!=real && hud!=depth && hud!=mv) {
+                const auto h=hud->GetDesc();
+                const auto rect=Subrect(p,"HUDLess",hud);
+                if (h.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D && h.Format==o.Format &&
+                    h.Width==o.Width && h.Height==o.Height && h.MipLevels==1 && h.DepthOrArraySize==1 &&
+                    h.SampleDesc.Count==1 && !(h.Flags&D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) &&
+                    !rect.base.x && !rect.base.y && rect.size.x==h.Width && rect.size.y==h.Height)
+                    clean=hud;
+            }
+            if (index==1 && (g.id==2 || g.id%1800==0))
+                Log::Info("FSR Fields P3 | static HUD mask {} | omit midpoint {}",bool(clean),g.fields.omitMidpoint);
+#endif
+            g.compose.synth(g.gpu,cmd,g.history,g.fields.mirror,g.serial,index-1,count+1,output,clean);
+        }
         ++g.next;
         Plugin::Status status{g.size.w,g.size.h,count};
         status.fsrFields=true; status.frameIndex=index;
         Plugin::Report(status);
     } catch (const std::exception& e) {
-        if (!previewDisabled) Log::Warn("FSR Fields P1.3 | batch cancelled, falling back to XeFG next frame | {}",e.what());
+        if (!previewDisabled) Log::Warn("FSR Fields " FIELDS_VERSION " | batch cancelled, falling back to XeFG next frame | {}",e.what());
         previewDisabled=true;
         if (output!=bb) Copy(cmd,output,OutputState,bb,BackbufferState);
         Plugin::Report({});

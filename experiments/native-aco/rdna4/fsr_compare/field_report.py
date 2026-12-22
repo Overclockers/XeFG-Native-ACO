@@ -4,9 +4,7 @@ import json
 import math
 import statistics as st
 from pathlib import Path
-import numpy as np
 from field_run import CASES, ARMS
-from probe_math import load, positions, candidates, reconstruct, rgb
 from probe_run import CORE, PIN, FIELDS
 from run import require, rows, sha, images, check_route, metrics, check_schedule
 from report import write
@@ -19,6 +17,8 @@ def verify_assets(folder):
 
 
 def probe_stats(root):
+    import numpy as np
+    from probe_math import load, positions, candidates, reconstruct, rgb
     stats,manifest=[],[]
     for n,size in [(6,'4k'),(2,'4k'),(2,'qhd')]:
         for scene in CASES:

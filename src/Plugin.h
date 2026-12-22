@@ -34,10 +34,19 @@ namespace Plugin
 	inline constexpr bool DefaultNavi31TailFusion = false;
 #endif
 
+#ifdef FSR_FIELDS_P3
+#define FIELDS_VERSION "P3"
+#elif defined(FSR_FIELDS_PREVIEW)
+#define FIELDS_VERSION "P1.3"
+#endif
+
 	struct Options
 	{
 #ifdef FSR_FIELDS_PREVIEW
 		std::atomic_bool fsrFieldsMfg = true;
+#ifdef FSR_FIELDS_P3
+		std::atomic_bool fsrStaticHud = false;
+#endif
 #endif
 		// Only matters where XeFG would pick the XMX network itself
 		std::atomic_bool xmxNetwork = true;

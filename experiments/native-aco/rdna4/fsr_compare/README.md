@@ -2,6 +2,32 @@
 
 这个目录只构建 Windows D3D12 离线回放程序。选用 AMD FidelityFX Frame Generation 4.0.2 或当前项目 E96F，使用同一套 Tokyo 绘制和计时逻辑。完整结果见 [9070 XT 对照](../../results/gfx1201/midpoint/README.md)。
 
+## P3 插件与独立宿主
+
+见 [P3 测量、开关和适用条件](../../results/gfx1201/midpoint/fields/p3/README.md)。使用已有的本地编译依赖，在仓库根目录的 Windows 命令提示符运行。R、D 指向新的目录。OPTI 指向已有的 OptiScaler 运行库目录。OLD 指向保存的 P1.3 插件 DLL。构建和回放不会写入游戏目录。
+
+```bat
+set "P=experiments\native-aco\rdna4\fsr_compare"
+set "R=obj\fields-p3"
+set "D=obj\fields-p3-report"
+set "DLL=%R%\release\bin\dlssg_to_xefg_intel_is_better.dll"
+python -B %P%\build.py %R%\fields --fields
+for %V in (direct fused edges hud guard clean) do python -B %P%\build.py %R%\%V --fields --experiment %V
+python -B %P%\build.py %R%\paced --fields --experiment owned
+python -B %P%\p3_run.py %R%\runs %D% --builds %R%
+python -B %P%\p3_validate.py %R% %D% --collect --pace
+python -B %P%\build.py %R%\host
+python -B %P%\preview_build.py %R%\release --p3
+python -B %P%\preview_check.py %R%\host %DLL% "%OPTI%" %R%\check
+python -B %P%\preview_opti.py %R%\host %DLL% "%OPTI%" %R%\off --game-inputs
+python -B %P%\preview_opti.py %R%\host %DLL% "%OPTI%" %R%\on --game-inputs --static-hud
+python -B %P%\preview_opti.py %R%\host %DLL% "%OPTI%" %R%\toggle --game-inputs --toggle-hud %R%\off %R%\on
+python -B %P%\preview_opti.py %R%\host %DLL% "%OPTI%" %R%\xe --game-inputs --toggle --static-hud
+python -B %P%\p3_plugin.py %R%\check\hud-4x-separate "%OLD%" %DLL% %R%\plugin-ab %D%\plugin.csv
+```
+
+在批处理文件里将循环变量写为 `%%V`。独立宿主的 `--pace` 默认使用离屏 DXGI 交换链。加上 `--window` 会打开单独的回放窗口。两种方式都不能用来直接推断游戏的显示间隔。已有数据可省略 `--builds`、`--collect` 和 `--pace`，给定新的报告目录重新核算。正式计时应关闭其他 GPU 负载。
+
 ## P1 插件与 P2 单队列对照
 
 见 [测量和限制](../../results/gfx1201/midpoint/fields/p2/README.md)。P1 需要本机 VS、已构建的 dxil-spirv 及 ACO 头文件，另外需要原 OptiScaler 安装中的 AMD 和 XeFG 运行库。默认 Release 不含该入口。在仓库根目录的 Windows 命令提示符执行。将 OPTI 指向包含两个 AMD DLL、libxess_fg.dll、libxell.dll 的文件夹。离线测试全部在新建目录中进行。
@@ -10,7 +36,7 @@
 set "P=experiments\native-aco\rdna4\fsr_compare"
 set "R=obj\fields-preview"
 python -B %P%\preview_build.py %R%\p1
-python -B %P%\build.py %R%\host --fusion
+python -B %P%\build.py %R%\host
 python -B %P%\preview_check.py %R%\host %R%\p1\bin\dlssg_to_xefg_intel_is_better.dll "%OPTI%" %R%\smoke
 python -B %P%\build.py %R%\fields --fields
 python -B %P%\build.py %R%\direct --fields --experiment direct

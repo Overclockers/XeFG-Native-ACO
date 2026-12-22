@@ -16,11 +16,16 @@ def main():
     p.add_argument('--no-ffx-input',action='store_true')
     p.add_argument('--expect-mismatch',action='store_true')
     p.add_argument('--toggle',action='store_true',help='Click Fields after phase one every other sampled frame')
+    p.add_argument('--static-hud',action='store_true',help='Start P3 with static HUD protection enabled')
+    p.add_argument('--toggle-hud',nargs=2,type=Path,metavar=('OFF','ON'),
+                   help='Toggle HUD after phase one and check whole batches against two steady runs')
     p.add_argument('--start-xe',action='store_true',help='Read a saved off setting at startup')
     p.add_argument('--game-inputs',action='store_true',help='Use HDR flag and separate real output as in YYSLS')
     p.add_argument('--cadence',choices=['yaw','fastyaw'],help='Capture generated and true image strips at constant angular velocity')
     p.add_argument('--dxgi-reference',type=Path,help='Enable DXGI spoofing and compare to this non-spoofed run')
     a=p.parse_args()
+    if a.toggle_hud and (a.toggle or a.static_hud or a.start_xe or a.n<3):
+        p.error('HUD switching requires steady Fields starting with HUD protection off at 3x-6x')
     out=a.out.resolve()
     opti=out/'OptiScaler'
     plugin=opti/'custom/dlssg-to-xefg/dlssg'
@@ -52,6 +57,7 @@ OverrideInterpolationCount={a.n-1}
 DedicatedAco=1
 NetworkPort=1
 UiInterpolation=1
+FsrStaticHud={int(a.static_hud)}
 {'FsrFieldsMfg=0' if a.start_xe else ''}
 """)
     env={k:v for k,v in os.environ.items() if not k.upper().startswith(('DLSSG_TO_XEFG_','LAB_','GFX12_','STREET_','TEST_','XEFG_'))}
@@ -66,6 +72,8 @@ UiInterpolation=1
         env.update(LAB_REFERENCE='1',LAB_ZERO='1',LAB_CADENCE='1',GFX12_SCENE=a.cadence)
     if a.toggle:
         env['LAB_FIELDS_TOGGLE']='1'
+    if a.toggle_hud:
+        env['LAB_HUD_TOGGLE']='1'
     if a.dxgi_reference:
         reference=rows(a.dxgi_reference/'host-only.csv')
         env['LAB_OPTI_LUID']=reference[0][0].split('luid=')[1]
@@ -102,6 +110,13 @@ UiInterpolation=1
             require(('XeFG selected' if xe else 'FSR FG 4.0.2') in line,(f,line))
     outputs=a.n if a.game_inputs else a.n-1
     img=images(data,outputs,8,True)
+    if a.toggle_hud:
+        require([r[1] for r in data if r[0]=='hudMenu']==['1','0']*2,'HUD switch writes')
+        off,on=[images(rows(folder/'host-only.csv'),outputs,8,True) for folder in a.toggle_hud]
+        require(off!=on,'HUD toggle controls have identical outputs')
+        for k,v in img.items():
+            ref=on if k[1]>=64 and k[1]%4 in (1,2) else off
+            require(v==ref[k],('HUD changed within a batch',k))
     if a.dxgi_reference:
         require(img==images(reference,outputs,8,True),'DXGI changed images')
     for f in range(64,72):

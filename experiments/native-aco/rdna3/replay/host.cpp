@@ -52,6 +52,7 @@ static const bool hud=flag("LAB_HUD"),forwardZ=flag("LAB_FORWARD"),zeroJ=flag("L
 #ifdef MIDPOINT_REPLAY
 #ifdef MLFG_FIELDS
 #include "../../rdna4/fsr_compare/field.h"
+#include "../../rdna4/fsr_compare/present.h"
 #elif defined(FUSION_REPLAY)
 #include "../../rdna4/fsr_compare/fusion.h"
 #else
@@ -111,6 +112,11 @@ int wmain(int argc,wchar_t** argv) {
         Street street(gpu,path.parent_path()/L"tokyo.mesh");
         Parameters params;
 #ifdef MIDPOINT_REPLAY
+#ifdef FIELD_CLEAN
+        const bool unsupportedHud=!hud;
+#else
+        const bool unsupportedHud=hud;
+#endif
 #ifdef HYBRID_REPLAY
         const bool anchorMode=multi>2;
 #else
@@ -125,7 +131,7 @@ int wmain(int argc,wchar_t** argv) {
 #endif
 #ifdef FUSION_REPLAY
         if ((multi==2 && (anchorMode || DUAL_MID)) || (DUAL_MID && !anchorMode) ||
-            noReal || shared || hud || forwardZ || mvJ || padded)
+            noReal || shared || unsupportedHud || forwardZ || mvJ || padded)
             throw std::runtime_error("Unsupported fusion setup");
         fprintf(harnessLog,"fusion,%d,%d\n",int(anchorMode),DUAL_MID);
 #else
@@ -141,7 +147,7 @@ int wmain(int argc,wchar_t** argv) {
         constexpr bool anchorMode=false, quality=false;
 #endif
 #ifdef FSR4_COMPARE
-        if ((!anchorMode && multi != 2) || noReal || shared || hud || forwardZ || mvJ || padded ||
+        if ((!anchorMode && multi != 2) || noReal || shared || unsupportedHud || forwardZ || mvJ || padded ||
             cf != DXGI_FORMAT_R10G10B10A2_UNORM)
             throw std::runtime_error("FSR comparison requires the standard R10 2x setup");
         Mlfg mlfg(gpu.device.Get());
@@ -157,6 +163,8 @@ int wmain(int argc,wchar_t** argv) {
         ngx(init(0x1337,L".",gpu.device.Get(),0x13,nullptr));
         static OptiPluginApi menu{}; menu.size=sizeof menu; menu.version=1;
         menu.GetBool=[](OptiPlugin*,const char* key,bool fallback) {
+            if(!strcmp(key,"FsrStaticHud"))
+                return GetPrivateProfileIntW(L"Plugin.dlssg-to-xefg",L"FsrStaticHud",fallback,L".\\OptiScaler.ini")!=0;
             if(!strcmp(key,"FsrFieldsMfg"))
                 return GetPrivateProfileIntW(L"Plugin.dlssg-to-xefg",L"FsrFieldsMfg",fallback,L".\\OptiScaler.ini")!=0;
             if(!strcmp(key,"DedicatedAco")){
@@ -183,6 +191,10 @@ int wmain(int argc,wchar_t** argv) {
         menu.TextColored=[](float,float,float,float,const char* t){menu.Text(t);};
         menu.TextDisabled=menu.Text;
         menu.Checkbox=[](const char* k,bool* v){
+            if(flag("LAB_HUD_TOGGLE") && !strcmp(k,"Protect static HUD (FSR Fields)") && click && !disabled) {
+                *v=!*v;
+                return true;
+            }
             if(flag("LAB_FIELDS_TOGGLE") && !strcmp(k,"FSR Fields MFG (3x-6x)") && click && !disabled) {
                 *v=!*v;
                 return true;
@@ -191,6 +203,7 @@ int wmain(int argc,wchar_t** argv) {
             *v=!*v;fprintf(harnessLog,"switch,%d\n",*v);return true;};
         menu.Combo=[](const char*,int32_t*,const char* const*,int32_t,const bool*){return false;};
         menu.SetBool=[](OptiPlugin*,const char* key,bool value){
+            if(!strcmp(key,"FsrStaticHud")) fprintf(harnessLog,"hudMenu,%d\n",int(value));
             if(!strcmp(key,"FsrFieldsMfg")) fprintf(harnessLog,"fieldsMenu,%d\n",int(value));
         };
         menu.SaveSettings=[](OptiPlugin*){return true;};
@@ -218,6 +231,13 @@ int wmain(int argc,wchar_t** argv) {
 #ifdef MIDPOINT_REPLAY
         Anchor anchor;
         if (anchorMode) anchor.init(gpu.device.Get(),output);
+#ifdef MLFG_FIELDS
+        FieldsPresenter presenter;
+        if (flag("LAB_PRESENT_FPS")) {
+            if (verify || passes || !anchorMode) throw std::runtime_error("presentation requires a separate MFG run");
+            presenter.init(gpu,flag("LAB_PRESENT_WINDOW"));
+        }
+#endif
 #endif
         params.Set("DLSSG.EnableInterp",1u); params.Set("DLSSG.MultiFrameCount",anchorMode?1u:phases);
         params.Set("DLSSG.CameraAspectRatio",float(W)/H); params.Set("DLSSG.CameraNear",.1f);
@@ -325,6 +345,12 @@ int wmain(int argc,wchar_t** argv) {
 #else
             const unsigned activePhases=phases;
 #endif
+#ifdef FIELD_OWNED
+            if (anchorMode) {
+                anchor.bindOutputs(slot,multi,generated[slot]);
+                mlfg.probe.omitMidpoint=multi%2!=0;
+            }
+#endif
             for(unsigned k=0;k<activePhases;++k){
 #ifdef GFX1201_REPLAY
                 if(passes) traffic.begin(gpu,f,k+1);
@@ -358,12 +384,15 @@ int wmain(int argc,wchar_t** argv) {
 #ifdef MIDPOINT_REPLAY
                 }
 #ifdef MLFG_FIELDS
-                if(anchorMode) anchor.synth(gpu,cmd,street,mlfg.probe.mirror,f,k,multi,generated[slot][k].Get());
+                if(anchorMode) anchor.synth(gpu,cmd,street,mlfg.probe.mirror,f,k,multi,generated[slot][k].Get(),in.clean.Get());
 #else
                 if(anchorMode) anchor.synth(gpu,cmd,street,view,f,k,multi,generated[slot][k].Get());
 #endif
 #endif
                 QueryPerformanceCounter(&b);stamp(cmd,idx+1);
+#ifdef MLFG_FIELDS
+                if (presenter.chain && f>=warmup) presenter.copy(cmd,generated[slot][k].Get());
+#endif
                 fprintf(harnessLog,"cpu,%u,%u,%lld,%lld\n",f,k+1,a.QuadPart,b.QuadPart);
 #ifdef GFX1201_REPLAY
                 if(profile && f>=warmup) resolve(cmd);
@@ -371,9 +400,12 @@ int wmain(int argc,wchar_t** argv) {
                 QueryPerformanceCounter(&submitStart);
 #endif
                 gpu.submit(k+1);
+#ifdef MLFG_FIELDS
+                if (presenter.chain && f>=warmup) presenter.present(f,k+1);
+#endif
 #if defined(MIDPOINT_REPLAY) && !defined(FSR4_COMPARE)
                 // Change the menu while other phases of this batch are still pending.
-                if(flag("LAB_FIELDS_TOGGLE") && f>=64 && k==0) {
+                if((flag("LAB_FIELDS_TOGGLE") || flag("LAB_HUD_TOGGLE")) && f>=64 && k==0) {
                     fprintf(harnessLog,"fieldsFrame,%u\n",f);
                     click=(f%2==0);
                     tab(nullptr);
@@ -393,7 +425,13 @@ int wmain(int argc,wchar_t** argv) {
             auto finish=gpu.open(6);
             for(unsigned q=2+2*activePhases;q<stride;++q) stamp(finish,base+q);
             finish->ResolveQueryData(stamps.Get(),D3D12_QUERY_TYPE_TIMESTAMP,base,stride,times.Get(),UINT64(base)*8);
+#ifdef MLFG_FIELDS
+            if (presenter.chain && f>=warmup) presenter.copy(finish,real[slot].Get());
+#endif
             gpu.submit(6);
+#ifdef MLFG_FIELDS
+            if (presenter.chain && f>=warmup) presenter.present(f,multi);
+#endif
             bool sample=verify && (f>=warmup || (flag("LAB_COLD") && f<4));
             if(sample) {
                 std::vector<ImageAudit::Image> images;

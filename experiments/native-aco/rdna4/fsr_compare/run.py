@@ -25,7 +25,7 @@ def check_off(data, log):
             'gfx1201' in log and '[error]' not in log, 'unexpected off route')
 
 
-def launch(folder, key, backend, size, load, count, verify, scene='walk', n=2, anchor=False, quality=False, capture=False, fixed_fields=False):
+def launch(folder, key, backend, size, load, count, verify, scene='walk', n=2, anchor=False, quality=False, capture=False, fixed_fields=False, *, clean=False, present_fps=None, window=False):
     w,h,x,y = SIZES[size]
     env = {k:v for k,v in os.environ.items() if not k.upper().startswith(
         ('DLSSG_TO_XEFG_', 'RTXMFG_', 'XEFG_', 'GFX12_', 'STREET_', 'LAB_', 'TEST_', 'R6', 'R5', 'R4', 'PICK_', 'DUMP_'))}
@@ -36,6 +36,13 @@ def launch(folder, key, backend, size, load, count, verify, scene='walk', n=2, a
                R611_SCHEDULE='cal', R611_NOPROBE='1', GFX12_SCENE=scene)
     if anchor:
         env['LAB_ANCHOR']='1'
+    if clean:
+        env['LAB_HUD']='1'
+    if present_fps is not None:
+        require(not verify and anchor and load=='idle' and 24<=present_fps<=500, 'invalid presentation run')
+        env['LAB_PRESENT_FPS']=str(present_fps)
+        if window:
+            env['LAB_PRESENT_WINDOW']='1'
     if fixed_fields:
         env['LAB_FIXED_FIELDS']='1'
     if quality:
@@ -67,7 +74,7 @@ def launch(folder, key, backend, size, load, count, verify, scene='walk', n=2, a
     if exe == 'dual':
         require(['fusion','1','1'] in data and anchor,'dual fusion inactive')
     if verify:
-        img = images(data,n,count,False)
+        img = images(data,n,count,clean)
         for f in [*range(4), *range(64,64+count)]:
             require(img['pix',f,n-1] == img['input',f,0], 'real frame copy mismatch')
             if f >= 64:
@@ -77,6 +84,9 @@ def launch(folder, key, backend, size, load, count, verify, scene='walk', n=2, a
                     require(img['input',f-1,0] not in gen, 'generated frame duplicates previous input')
         return {k:v for k,v in img.items() if k[0]=='input'}
     require(not any(r[0] in ('input','pix') for r in data),'readback during timing')
+    if present_fps is not None:
+        require(sum(r[0]=='present' for r in data)==n*count,'present count')
+        return data
     return metrics(data,n,count)
 
 

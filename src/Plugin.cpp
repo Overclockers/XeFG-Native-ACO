@@ -126,13 +126,13 @@ namespace
 		if (active && current.fsrFields)
 		{
 			Green(current.generatedFrames == 1 ? "FSR FG 4.0.2 | native 2x" : "FSR FG 4.0.2 | Fields MFG active");
-			api->Text(std::format("{}x{} | {}x | Preview P1.3", current.width, current.height, current.generatedFrames+1).c_str());
+			api->Text(std::format("{}x{} | {}x | Preview " FIELDS_VERSION, current.width, current.height, current.generatedFrames+1).c_str());
 			api->Text("UI interpolated. Separate HUD composition switches to XeFG.");
 			DrawGpuTime();
 			return;
 		}
 		if (active)
-			api->Text(current.manualXe ? "Preview P1.3 | XeFG selected" : "Preview P1.3 | XeFG fallback");
+			api->Text(current.manualXe ? "Preview " FIELDS_VERSION " | XeFG selected" : "Preview " FIELDS_VERSION " | XeFG fallback");
 #endif
 		if (state == XeFG::LoadState::Failed)
 		{
@@ -259,6 +259,16 @@ namespace
 		api->ItemTooltip("On uses FSR Fields. Off uses XeFG with the settings below.\n"
 			"Changes apply at the next real frame. 2x keeps native FSR FG on supported inputs.");
 		api->TextDisabled("On = FSR Fields   |   Off = XeFG   |   2x = native FSR FG");
+#ifdef FSR_FIELDS_P3
+		bool protectHud = Plugin::options.fsrStaticHud;
+		if (api->Checkbox("Protect static HUD (FSR Fields)", &protectHud))
+		{
+			Plugin::options.fsrStaticHud = protectHud;
+			api->SetBool(self, "FsrStaticHud", protectHud);
+		}
+		api->ItemTooltip("Use a matching HUD-less image to protect stationary, opaque UI on off-center frames.\n"
+			"Costs extra GPU time. No effect on native 2x, the original midpoint or XeFG.");
+#endif
 #endif
 		const bool noXmx = Plugin::xmx == Plugin::Xmx::Unsupported;
 		bool xmxNetwork = Plugin::options.xmxNetwork && !noXmx;
@@ -499,6 +509,9 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 
 #ifdef FSR_FIELDS_PREVIEW
 	Plugin::options.fsrFieldsMfg = api->GetBool(self, "FsrFieldsMfg", true);
+#ifdef FSR_FIELDS_P3
+	Plugin::options.fsrStaticHud = api->GetBool(self, "FsrStaticHud", false);
+#endif
 #endif
 	Plugin::options.xmxNetwork = api->GetBool(self, "XmxNetwork", Plugin::options.xmxNetwork);
 	Plugin::options.uiInterpolation = api->GetBool(self, "UiInterpolation", Plugin::options.uiInterpolation);

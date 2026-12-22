@@ -14,6 +14,9 @@ struct ProbeData {
     Res mirror[5];
 #endif
     bool captured=false;
+#if defined(FIELD_OWNED) || defined(FSR_FIELDS_P3)
+    bool omitMidpoint=false;
+#endif
     bool reported=false;
 #ifndef FSR_FIELDS_PREVIEW
     static void save(ID3D12Resource* r, const std::string& path, UINT64 offset,
@@ -201,6 +204,11 @@ struct ProbeList final : ID3D12GraphicsCommandList {
             if (!data.reported) fprintf(harnessLog,"synthesis,%u,%u,%u,%u\n",count,x,y,z);
             if (x!=W/8 || y!=H/8 || z!=1) throw std::runtime_error("MLFI dispatch dimensions");
             capture();
+#endif
+#if defined(FIELD_OWNED) || defined(FSR_FIELDS_P3)
+            // A failed capture must still execute the original pass.
+            // Keep every other provider dispatch and all resource transitions.
+            if (data.captured && data.omitMidpoint) return;
 #endif
         }
         cmd->Dispatch(x,y,z);

@@ -1,0 +1,42 @@
+{
+  "ownership": {
+    "tokyo.mesh": "3d8c87acdab8574108592e595a173838cb84ec3a47a82b8eb83fac509790fa28",
+    "D3D12/D3D12Core.dll": "07d286c306f8117321422affd9e6388c12d0fb4be1c7fc689d9e899324feeb24",
+    "amd_fidelityfx_loader_dx12.dll": "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb",
+    "amd_fidelityfx_framegeneration_dx12.dll": "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6",
+    "fsr.exe": "66349f4ffbcfc35b3585505730c64f64440059b2de74de7887c119913f129a61",
+    "variant.txt": "f5e6d024c05c9cc2746a3e127408b91a8b7a7f2a30da0c259bc54265502ddef4"
+  },
+  "direct": {
+    "tokyo.mesh": "3d8c87acdab8574108592e595a173838cb84ec3a47a82b8eb83fac509790fa28",
+    "D3D12/D3D12Core.dll": "07d286c306f8117321422affd9e6388c12d0fb4be1c7fc689d9e899324feeb24",
+    "amd_fidelityfx_loader_dx12.dll": "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb",
+    "amd_fidelityfx_framegeneration_dx12.dll": "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6",
+    "fsr.exe": "c7c1a04fbe60b26bb37d0a21381ffe9c17cc788c15c9d86dd87b2c141e8e1c9b",
+    "variant.txt": "d15690f08a575024650b01ffac892cfd2b93e6c57c140f1b6d9e47753cabd579"
+  },
+  "clean": {
+    "tokyo.mesh": "3d8c87acdab8574108592e595a173838cb84ec3a47a82b8eb83fac509790fa28",
+    "D3D12/D3D12Core.dll": "07d286c306f8117321422affd9e6388c12d0fb4be1c7fc689d9e899324feeb24",
+    "amd_fidelityfx_loader_dx12.dll": "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb",
+    "amd_fidelityfx_framegeneration_dx12.dll": "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6",
+    "fsr.exe": "ac1f38d938fbc2edef411bef8c98f48c29aafe5dc8f20dd0ff82ce425b7f8f3c",
+    "variant.txt": "3b066804f6d1d077173cfe4d06002e6a61e6f21c2b2e648417962115f1afcd8e"
+  },
+  "runs/fields": {
+    "tokyo.mesh": "3d8c87acdab8574108592e595a173838cb84ec3a47a82b8eb83fac509790fa28",
+    "D3D12/D3D12Core.dll": "07d286c306f8117321422affd9e6388c12d0fb4be1c7fc689d9e899324feeb24",
+    "amd_fidelityfx_loader_dx12.dll": "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb",
+    "amd_fidelityfx_framegeneration_dx12.dll": "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6",
+    "fsr.exe": "150a39560ac1e6429764e7c0c0f2a2616730108e239758a296def8cbdd7df515",
+    "variant.txt": "bfe5d697162d90298c67c1933908741be8395838aa230408e04710909c576806"
+  },
+  "runs/fused": {
+    "tokyo.mesh": "3d8c87acdab8574108592e595a173838cb84ec3a47a82b8eb83fac509790fa28",
+    "D3D12/D3D12Core.dll": "07d286c306f8117321422affd9e6388c12d0fb4be1c7fc689d9e899324feeb24",
+    "amd_fidelityfx_loader_dx12.dll": "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb",
+    "amd_fidelityfx_framegeneration_dx12.dll": "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6",
+    "fsr.exe": "b92e5482a894fd2bf98bd87771272fe788319c2883d85aa6eea9861227ef0556",
+    "variant.txt": "e5a24816c17e8d4854aef2bab3edfc2d2d54a5cf01694eb9b488d5c2b3e6784f"
+  }
+}

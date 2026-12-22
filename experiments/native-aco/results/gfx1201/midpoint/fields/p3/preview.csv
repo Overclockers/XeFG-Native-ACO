@@ -1,0 +1,16 @@
+case,outputs,matches
+2x-0,24,24
+2x-1,24,24
+3x-1,36,36
+4x-1,48,48
+5x-1,60,60
+6x-0,72,72
+6x-1,72,72
+fallback,24,24
+hud-2x-shared,12,12
+hud-4x-none,36,36
+hud-4x-separate,48,48
+hud-4x-shared,36,36
+hud-6x-shared,60,60
+hud-composite,24,24
+qhd,48,48

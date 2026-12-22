@@ -52,7 +52,7 @@ def build():
     variant.add_argument('--hybrid', action='store_true', help='FSR FG at 2x, add XeFG projection at 3x to 6x')
     variant.add_argument('--probe', action='store_true', help='Isolated FSR 4.0.2 resource validation')
     variant.add_argument('--fields', action='store_true', help='GPU reconstruction from FSR 4.0.2 fields')
-    parser.add_argument('--experiment',choices=['direct','batch','visibility'])
+    parser.add_argument('--experiment',choices=['direct','batch','visibility','fused','edges','hud','guard','owned','clean'])
     parser.add_argument('--opti', type=Path, default=Path('F:/code/OptiScaler'))
     parser.add_argument('--vcvars', type=Path, default=Path('G:/Environment/VS2026/VC/Auxiliary/Build/vcvars64.bat'))
     parser.add_argument('--runtime', type=Path, default=GFX/'E96/confirm-u2')
@@ -60,9 +60,13 @@ def build():
     args = parser.parse_args()
     if args.experiment and not args.fields:
         parser.error('--experiment requires --fields')
-    extra=['FIELD_DIRECT=1'] if args.experiment else []
-    if args.experiment in ('batch','visibility'):
+    extra=['FIELD_DIRECT=1'] if args.experiment and args.experiment!='clean' else []
+    if args.experiment in ('batch','visibility','fused','edges','hud','clean'):
         extra.append('FIELD_'+args.experiment.upper()+'=1')
+    if args.experiment=='guard':
+        extra.extend(['FIELD_EDGES=1','FIELD_HUD=1'])
+    if args.experiment=='owned':
+        extra.extend(['FIELD_FUSED=1','FIELD_OWNED=1'])
     standalone=args.hybrid or args.probe or args.fields
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
