@@ -2,6 +2,23 @@
 
 这个目录只构建 Windows D3D12 离线回放程序。选用 AMD FidelityFX Frame Generation 4.0.2 或当前项目 E96F，使用同一套 Tokyo 绘制和计时逻辑。完整结果见 [9070 XT 对照](../../results/gfx1201/midpoint/README.md)。
 
+## P4 独立交换链与 Frame Index
+
+[4K 160 Hz 实测](../../results/gfx1201/midpoint/fields/p4/README.md)包含两轮 4× 对照、逐段统计和本地交互图。只在独立程序上运行，沿用 P3 的 owned 路线。构建需要本机 OptiScaler 树中的 `OptiScaler/hooks/AmdExtFlipMeter.h`。脚本默认使用 AMD 软件目录内的 PresentMon，可用 `--tool` 指定支持相同命令和 CSV 列的版本。
+
+以下命令用于 Windows 命令提示符。两条 `p4_display.py` 命令会短暂覆盖主屏幕，按 Esc 中止。主屏须为 3840×2160，使用新的构建和采集目录。仅复算数据时只需执行最后一条。
+
+```bat
+set "P=experiments\native-aco\rdna4\fsr_compare"
+set "R=obj\fields-p4"
+python -B %P%\build.py %R%\build --fields --experiment owned --flip-meter
+python -B %P%\p4_display.py %R%\build %R%\auto2 --frames 64 --plan SLIEEILS
+python -B %P%\p4_display.py %R%\build %R%\limit144 --frames 64 --plan SUDIIDUS --fps 144
+python -B %P%\p4_report.py %R%\report %R%\auto2 %R%\limit144
+```
+
+默认输出上限为主屏标称刷新率乘 0.96 后向下取整。显式设置更低的 `--fps` 会进一步下调。U、D 区段跳过软件定时。启动顺序、通知错误和 PresentMon 覆盖由报告程序复核。用 `python -B -m unittest discover -s %P% -p "test_*.py"` 运行离线测试。
+
 ## P3 插件与独立宿主
 
 见 [P3 测量、开关和适用条件](../../results/gfx1201/midpoint/fields/p3/README.md)。使用已有的本地编译依赖，在仓库根目录的 Windows 命令提示符运行。R、D 指向新的目录。OPTI 指向已有的 OptiScaler 运行库目录。OLD 指向保存的 P1.3 插件 DLL。构建和回放不会写入游戏目录。

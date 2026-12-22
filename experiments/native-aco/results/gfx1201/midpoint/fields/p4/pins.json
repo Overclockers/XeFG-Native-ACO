@@ -1,0 +1,16 @@
+{
+  "auto2": {
+    "host-only.csv": "002b3f2ef5bea4209cdf363a3f940bcfe75c592a4be4fd4e01f276d9eabd5d97",
+    "display.csv": "8131298ab0fd5ef3b91f6fbdd95f4c95ed37e65be6d6b736ac8aa6eff1b80f17",
+    "fsr.exe": "2b2e00bf995c20a556182e89ce9a8b9593ef55b726572c5c18100d3b0339ad5f",
+    "flip-meter.txt": "64a96e8f53640e426939c28610baef5eb355f9c0c90620e465cce8793498f2e7",
+    "variant.txt": "f5e6d024c05c9cc2746a3e127408b91a8b7a7f2a30da0c259bc54265502ddef4"
+  },
+  "limit144": {
+    "host-only.csv": "3a4bc6de41eb8ce4a1453e39c4ca2826b2368fdf7d6bbff2c2a82baaaf64fd87",
+    "display.csv": "243e3357b190e04964c4c58d85fc384d0150a9067018600c6202415fb9232c13",
+    "fsr.exe": "e29c047266c6869a548926beca94209b9858a79aa1e703f534bf5d357511f111",
+    "flip-meter.txt": "64a96e8f53640e426939c28610baef5eb355f9c0c90620e465cce8793498f2e7",
+    "variant.txt": "f5e6d024c05c9cc2746a3e127408b91a8b7a7f2a30da0c259bc54265502ddef4"
+  }
+}

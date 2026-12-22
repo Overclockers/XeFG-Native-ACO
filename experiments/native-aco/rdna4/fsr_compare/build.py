@@ -52,6 +52,7 @@ def build():
     variant.add_argument('--hybrid', action='store_true', help='FSR FG at 2x, add XeFG projection at 3x to 6x')
     variant.add_argument('--probe', action='store_true', help='Isolated FSR 4.0.2 resource validation')
     variant.add_argument('--fields', action='store_true', help='GPU reconstruction from FSR 4.0.2 fields')
+    parser.add_argument('--flip-meter',action='store_true',help='Build the independent P4 display replay with the OptiScaler AMD extension header')
     parser.add_argument('--experiment',choices=['direct','batch','visibility','fused','edges','hud','guard','owned','clean'])
     parser.add_argument('--opti', type=Path, default=Path('F:/code/OptiScaler'))
     parser.add_argument('--vcvars', type=Path, default=Path('G:/Environment/VS2026/VC/Auxiliary/Build/vcvars64.bat'))
@@ -60,6 +61,8 @@ def build():
     args = parser.parse_args()
     if args.experiment and not args.fields:
         parser.error('--experiment requires --fields')
+    if args.flip_meter and not args.fields:
+        parser.error('--flip-meter requires --fields')
     extra=['FIELD_DIRECT=1'] if args.experiment and args.experiment!='clean' else []
     if args.experiment in ('batch','visibility','fused','edges','hud','clean'):
         extra.append('FIELD_'+args.experiment.upper()+'=1')
@@ -124,6 +127,7 @@ def build():
               *(['/DFUSION_REPLAY'] if args.fusion or standalone else []),
               *(['/DHYBRID_REPLAY'] if standalone else []), '/DDUAL_MID='+str(int(name=='dual')),
               *(['/DMLFG_FIELDS'] if args.fields else []),
+              *(['/DFIELDS_METER','/I',args.opti.resolve()/'OptiScaler/hooks'] if args.flip_meter else []),
               *['/D'+flag for flag in extra],
               *(['/DMLFG_PROBE'] if args.probe else []),
               '/O2','/EHsc','/std:c++20','/I.',
@@ -132,6 +136,9 @@ def build():
     kind=next((k for k in ('fields','probe','hybrid','fusion','splat','refine') if getattr(args,k)),'base')
     (out/'variant.txt').write_text(args.experiment or kind)
     names = [*files, *(name+'.exe' for name in hosts), 'variant.txt']
+    if args.flip_meter:
+        (out/'flip-meter.txt').write_text(sha(args.opti.resolve()/'OptiScaler/hooks/AmdExtFlipMeter.h'))
+        names.append('flip-meter.txt')
     (out/'pins.json').write_text(json.dumps({k: sha(out/k) for k in names}, indent=2))
 
 

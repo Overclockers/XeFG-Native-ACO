@@ -235,7 +235,7 @@ int wmain(int argc,wchar_t** argv) {
         FieldsPresenter presenter;
         if (flag("LAB_PRESENT_FPS")) {
             if (verify || passes || !anchorMode) throw std::runtime_error("presentation requires a separate MFG run");
-            presenter.init(gpu,flag("LAB_PRESENT_WINDOW"));
+            presenter.init(gpu,flag("LAB_PRESENT_WINDOW"),multi,samples,warmup);
         }
 #endif
 #endif
@@ -279,7 +279,13 @@ int wmain(int argc,wchar_t** argv) {
 #if !defined(FSR4_COMPARE) || DUAL_MID
             if((f==16 || f==40) && flag("LAB_TAB")){gpu.drain();click=flag("LAB_TOGGLE");tab(nullptr);click=false;} if(f==frames-1 || f==32)tab(nullptr);
 #endif
-            if(f==warmup){gpu.drain();QueryPerformanceCounter(&start);}
+            if(f==warmup){
+                gpu.drain();
+#ifdef FIELDS_METER
+                presenter.startCapture();
+#endif
+                QueryPerformanceCounter(&start);
+            }
             const unsigned slot=f%depth; wait(submitted[slot]); gpu.slot=slot;
 #ifdef GFX1201_TRAFFIC_TRACE
             if(passes && f==warmup) traffic.calibrate(gpu,"begin");
@@ -451,6 +457,9 @@ int wmain(int argc,wchar_t** argv) {
 #endif
         }
         gpu.drain(); QueryPerformanceCounter(&end);
+#ifdef FIELDS_METER
+        if (!presenter.meter.disable()) throw std::runtime_error("final Frame Index disable failed");
+#endif
 #ifdef GFX1201_TRAFFIC_TRACE
         if(passes) {
             traffic.calibrate(gpu,"end");

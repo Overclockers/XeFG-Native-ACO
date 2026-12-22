@@ -1,4 +1,7 @@
 #pragma once
+#ifdef FIELDS_METER
+#include "meter.h"
+#endif
 // Standalone replay only. The NGX provider never sleeps or owns a swap chain.
 struct FieldsPresenter {
     ComPtr<IDXGISwapChain3> chain;
@@ -7,8 +10,30 @@ struct FieldsPresenter {
     LONGLONG hz=0, epoch=0;
     UINT fps=0, flags=0;
     UINT64 index=0;
+#ifdef FIELDS_METER
+    ReplayMeter meter;
+    unsigned warmup=0;
+    bool fullscreen=false;
+    void startCapture() {
+        if (!meter.length) return;
+        if (flag("LAB_P4_GATE")) {
+            std::ofstream("ready.tmp")<<GetCurrentProcessId()<<" "<<fps;
+            std::filesystem::rename("ready.tmp","ready.flag");
+            const auto timeout=now()+10*hz;
+            while (!std::filesystem::exists("start.flag")) {
+                if (now()>timeout) throw std::runtime_error("capture gate timeout");
+                Sleep(10);
+            }
+        }
+        if (fullscreen) ShowWindow(window,SW_SHOW);
+    }
+#endif
 
     ~FieldsPresenter() {
+#ifdef FIELDS_METER
+        meter.disable();
+        meter.api.Reset();
+#endif
         if (latency) CloseHandle(latency);
         if (timer) CloseHandle(timer);
         chain.Reset();
@@ -21,8 +46,27 @@ struct FieldsPresenter {
         return t.QuadPart;
     }
 
-    void init(Queue& gpu, bool visible) {
+    void init(Queue& gpu, bool visible, unsigned mult, unsigned samples, unsigned skip) {
         fps=settingU("LAB_PRESENT_FPS",0);
+#ifndef FIELDS_METER
+        if (flag("LAB_P4_PLAN")) throw std::runtime_error("rebuild with --flip-meter");
+#endif
+#ifdef FIELDS_METER
+        warmup=skip;
+        fullscreen=flag("LAB_P4_PLAN") && visible;
+        if (flag("LAB_P4_PLAN") && !visible && !flag("LAB_P4_HIDDEN"))
+            throw std::runtime_error("P4 requires an HWND");
+        if (fullscreen || flag("LAB_P4_HIDDEN")) {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            DEVMODEW dm{};
+            dm.dmSize=sizeof(dm);
+            if (!EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&dm) || dm.dmDisplayFrequency<30 ||
+                dm.dmPelsWidth!=W || dm.dmPelsHeight!=H) throw std::runtime_error("primary display mode mismatch");
+            const UINT ceiling=dm.dmDisplayFrequency*96/100;
+            fps=fps?std::min(fps,ceiling):ceiling;
+            fprintf(harnessLog,"display,%u,%u,%u,%u,%u\n",W,H,dm.dmDisplayFrequency,ceiling,fps);
+        }
+#endif
         if (fps<24 || fps>500) throw std::runtime_error("presentation FPS must be 24..500");
         LARGE_INTEGER freq;
         QueryPerformanceFrequency(&freq);
@@ -39,7 +83,19 @@ struct FieldsPresenter {
         d.Scaling=DXGI_SCALING_STRETCH;
         d.AlphaMode=DXGI_ALPHA_MODE_IGNORE;
         ComPtr<IDXGISwapChain1> base;
-        if (visible) {
+        bool hwnd=visible;
+#ifdef FIELDS_METER
+        hwnd=hwnd || flag("LAB_P4_HIDDEN");
+#endif
+        if (hwnd) {
+#ifdef FIELDS_METER
+            if (flag("LAB_P4_PLAN")) {
+                window=CreateWindowExW(0,L"STATIC",L"FSR Fields P4 - Esc to stop",WS_POPUP,
+                    0,0,W,H,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+                d.SwapEffect=DXGI_SWAP_EFFECT_FLIP_DISCARD;
+                d.BufferCount=mult+1;
+            } else
+#endif
             window=CreateWindowExW(0,L"STATIC",L"FSR Fields replay",WS_OVERLAPPEDWINDOW,
                 CW_USEDEFAULT,CW_USEDEFAULT,1280,720,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
             if (!window) throw std::runtime_error("presentation window");
@@ -52,18 +108,21 @@ struct FieldsPresenter {
             }
             HR(factory->CreateSwapChainForHwnd(gpu.queue.Get(),window,&d,nullptr,nullptr,&base));
             HR(factory->MakeWindowAssociation(window,DXGI_MWA_NO_ALT_ENTER));
-            ShowWindow(window,SW_SHOWNOACTIVATE);
+            if (visible && !flag("LAB_P4_PLAN")) ShowWindow(window,SW_SHOWNOACTIVATE);
         } else {
             // No window or desktop changes. This validates Present calls, not scanout.
             HR(factory->CreateSwapChainForComposition(gpu.queue.Get(),&d,nullptr,&base));
         }
         HR(base.As(&chain));
-        if (visible) {
+        if (hwnd) {
             HR(chain->SetMaximumFrameLatency(1));
             latency=chain->GetFrameLatencyWaitableObject();
             if (!latency) throw std::runtime_error("swap chain waitable object");
         }
-        fprintf(harnessLog,"presentMode,%s,%u,%lld\n",visible?"window":"composition",fps,hz);
+#ifdef FIELDS_METER
+        if (flag("LAB_P4_PLAN")) meter.init(gpu.device.Get(),chain.Get(),mult,samples);
+#endif
+        fprintf(harnessLog,"presentMode,%s,%u,%lld\n",visible?"window":hwnd?"hidden":"composition",fps,hz);
     }
 
     void copy(ID3D12GraphicsCommandList* list,ID3D12Resource* image) {
@@ -74,6 +133,7 @@ struct FieldsPresenter {
                 DispatchMessageW(&msg);
             }
             if (!IsWindow(window)) throw std::runtime_error("presentation window closed");
+            if (GetAsyncKeyState(VK_ESCAPE)&0x8000) throw std::runtime_error("presentation cancelled");
             if (WaitForSingleObject(latency,2000)!=WAIT_OBJECT_0)
                 throw std::runtime_error("presentation queue timeout");
         }
@@ -87,8 +147,16 @@ struct FieldsPresenter {
     }
 
     void present(unsigned f,unsigned phase) {
+        LONGLONG lead=0;
+        bool unlimited=false;
+#ifdef FIELDS_METER
+        if (meter.begin(f-warmup,phase)) index=0;
+        lead=meter.advance(phase,hz/fps);
+        unlimited=meter.unrestricted();
+#endif
         const auto start=now();
-        if (!index) epoch=start;
+        if (!index || unlimited) epoch=start;
+        if (unlimited) index=0;
         auto deadline=epoch+LONGLONG(index*hz/fps);
         // Rebase after a stall. Never catch up by firing several Presents at once.
         bool late=(start-deadline)>hz/(4*fps);
@@ -96,8 +164,8 @@ struct FieldsPresenter {
             index=0;
             epoch=deadline=start;
         }
-        for (;;) {
-            const auto left=deadline-now();
+        while (!unlimited) {
+            const auto left=deadline-lead-now();
             if (left<=0) break;
             const auto us=left*1000000/hz;
             if (us<=150) {
@@ -110,12 +178,17 @@ struct FieldsPresenter {
                 WaitForSingleObject(timer,2000)!=WAIT_OBJECT_0)
                 throw std::runtime_error("presentation timer");
         }
-        const auto before=now();
-        if (before-deadline>hz/(4*fps)) {
+        const auto wake=now();
+        if (wake-deadline>hz/(4*fps)) {
             late=true;
-            epoch=before;
+            epoch=wake;
             index=0;
         }
+#ifdef FIELDS_METER
+        if (late) meter.discontinuity=true;
+        meter.notify(chain.Get(),f,phase,late?wake:deadline,fps);
+#endif
+        const auto before=now();
         HRESULT status=chain->Present(0,flags);
         HR(status);
         const auto after=now();
