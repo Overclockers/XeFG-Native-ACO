@@ -1,0 +1,7 @@
+build,mode,route,presents,resize,test_calls,warnings
+stock,normal,stock,40,1,1,41
+stock,test-first,stock,40,1,2,42
+stock,direct,stock,40,1,1,0
+fixed,normal,SL base,40,1,1,0
+fixed,test-first,SL base,40,1,2,0
+fixed,direct,unchanged,40,1,1,0

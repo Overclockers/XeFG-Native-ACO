@@ -1,0 +1,94 @@
+--- a/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.cpp
++++ b/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.cpp
+@@ -3,4 +3,5 @@
+
+ #include <Util.h>
++#include <State.h>
+ #include <low_latency/input/input_common.h>
+ #include <hooks/Amdxc64_Hooks.h>
+@@ -231,4 +232,25 @@
+     }
+
++    // An SL game proxy may wrap the FG proxy, which in turn owns another
++    // SL proxy. Only the outer chain should advance SL's game-frame tracking.
++    // Resolve once before publishing the presenter. Never change the game's
++    // swap chain or redirect calls from other FG inputs.
++    if (State::Instance().activeFgInput == FGInput::DLSSG)
++    {
++        IUnknown* borrowed = nullptr;
++        ComPtr<IDXGISwapChain1> base;
++        DXGI_SWAP_CHAIN_DESC desc {};
++        ComPtr<IUnknown> originalBuffer, baseBuffer;
++        if (Util::CheckForRealObject(__FUNCTION__, real, &borrowed) && borrowed != nullptr &&
++            SUCCEEDED(borrowed->QueryInterface(IID_PPV_ARGS(&base))) && base && base.Get() != real &&
++            SUCCEEDED(base->GetDesc(&desc)) && desc.OutputWindow == hwnd && hwnd != nullptr &&
++            SUCCEEDED(real->GetBuffer(0, IID_PPV_ARGS(&originalBuffer))) &&
++            SUCCEEDED(base->GetBuffer(0, IID_PPV_ARGS(&baseBuffer))) && originalBuffer && originalBuffer.Get() == baseBuffer.Get())
++        {
++            swapChain->_presentBase = base;
++        }
++    }
++    LOG_INFO("Fields P6 queued Present route: {}, inner: {:X}, base: {:X}",
++             swapChain->_presentBase ? "SL base" : "unchanged", (size_t)real, (size_t)swapChain->_presentBase.Get());
+     swapChain->_presenter = std::thread(&FlipMeterSwapChain::PresenterLoop, swapChain);
+
+@@ -611,4 +633,9 @@
+     if (flags & DXGI_PRESENT_TEST)
+     {
++        // A nested TEST can otherwise select the presenter's chain as SL's
++        // primary swap chain before the game's first normal frame.
++        if (_presentBase)
++            return presentParameters == nullptr ? _presentBase->Present(syncInterval, flags)
++                                                : _presentBase->Present1(syncInterval, flags, presentParameters);
+         return presentParameters == nullptr ? _real->Present(syncInterval, flags)
+                                             : _real1->Present1(syncInterval, flags, presentParameters);
+@@ -778,6 +805,14 @@
+             const auto meterResult = _flipMeter->Present(target.Get(), &info, &status);
+
+-            if (FAILED(meterResult))
+-                LOG_DEBUG("Flip meter present failed: {:X}, status: {}", (UINT) meterResult, status);
++            ++_driverNotices;
++            if (FAILED(meterResult) || status != 0)
++            {
++                ++_driverRejected;
++                if (_driverRejected <= 3 || _driverRejected % 1024 == 0)
++                    LOG_WARN("Fields P6 driver notification rejected: {:X}, status: {}, count: {}",
++                             (UINT)meterResult, status, _driverRejected);
++            }
++            if (_driverNotices == 32 || _driverNotices % 2048 == 0)
++                LOG_INFO("Fields P6 driver notifications: {}, rejected: {}", _driverNotices, _driverRejected);
+         }
+
+@@ -788,5 +823,9 @@
+             InputCommon::fg_frame_type(isGenerated);
+
+-        result = _real->Present(frame.syncInterval, frame.flags);
++        auto* output = _presentBase ? _presentBase.Get() : _real;
++        result = output->Present(frame.syncInterval, frame.flags);
++        ++_queuedPresents;
++        if (_queuedPresents == 1 || _queuedPresents % 2048 == 0 || (FAILED(result) && _queuedPresents <= 3))
++            LOG_INFO("Fields P6 queued flips: {}, Present result: {:X}", _queuedPresents, (UINT)result);
+
+         if (FAILED(result))
+@@ -947,4 +986,8 @@
+ {
+     StopPresenter();
++    if (_real != nullptr)
++        LOG_INFO("Fields P6 shutdown, queued flips: {}, driver notifications: {}, rejected: {}",
++                 _queuedPresents, _driverNotices, _driverRejected);
++    _presentBase.Reset();
+     WaitForGpu();
+
+--- a/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h
++++ b/OptiScaler/framegen/flipmeter/FlipMeterSwapChain.h
+@@ -226,4 +226,10 @@
+
+     IDXGISwapChain* _real = nullptr;
++    // Retain the inner interface only for Present and Present1. The existing proxy
++    // remains the owner of all other operations and of the AMD interface.
++    Microsoft::WRL::ComPtr<IDXGISwapChain1> _presentBase;
++    UINT64 _driverNotices = 0;
++    UINT64 _driverRejected = 0;
++    UINT64 _queuedPresents = 0;
+     IDXGISwapChain1* _real1 = nullptr;
+     IDXGISwapChain2* _real2 = nullptr;

@@ -5,16 +5,50 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 #include <cstdio>
+#ifdef P6_STREAMLINE
+#include <sl.h>
+#include <filesystem>
+#endif
 using Microsoft::WRL::ComPtr;
 #define TRY(op) do { HRESULT hr=(op); if (FAILED(hr)) { std::fprintf(stderr,"%s: %08x\n",#op,unsigned(hr)); return 1; } } while(0)
 
 int main() {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+#ifdef P6_STREAMLINE
+    auto dir=std::filesystem::absolute(L"Streamline");
+    auto slModule=LoadLibraryW((dir/L"sl.interposer.dll").c_str());
+    if (!slModule) return 10;
+    auto init=reinterpret_cast<PFun_slInit*>(GetProcAddress(slModule,"slInit"));
+    auto setDevice=reinterpret_cast<PFun_slSetD3DDevice*>(GetProcAddress(slModule,"slSetD3DDevice"));
+    auto stop=reinterpret_cast<PFun_slShutdown*>(GetProcAddress(slModule,"slShutdown"));
+    auto createFactory=reinterpret_cast<decltype(&CreateDXGIFactory1)>(GetProcAddress(slModule,"CreateDXGIFactory1"));
+    if (!init || !setDevice || !stop || !createFactory) return 11;
+    const wchar_t* pluginPath=dir.c_str();
+    sl::Feature features[]={sl::kFeaturePCL};
+    sl::Preferences pref{};
+    pref.pathsToPlugins=&pluginPath;
+    pref.numPathsToPlugins=1;
+    pref.featuresToLoad=features;
+    pref.numFeaturesToLoad=1;
+    pref.flags=sl::PreferenceFlags::eDisableCLStateTracking;
+    pref.renderAPI=sl::RenderAPI::eD3D12;
+    pref.projectId="5d7873f3-672c-4d3d-a211-ef2c39169604";
+    pref.engineVersion="1.0";
+    const auto started=init(pref,sl::kSDKVersion);
+    std::fprintf(stderr,"slInit %d\n",int(started));
+    if (started!=sl::Result::eOk) return 12;
+#endif
     HWND hwnd=CreateWindowExW(0,L"STATIC",L"FSR Fields P5",WS_POPUP,0,0,3840,2160,
                               nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     if (!hwnd) return 1;
     {
         ComPtr<IDXGIFactory4> factory;
+#ifdef P6_STREAMLINE
+        // Keep the import of dxgi.dll and allow a non-interposed control.
+        if (!GetEnvironmentVariableW(L"P6_DIRECT_FACTORY",nullptr,0))
+            TRY(createFactory(IID_PPV_ARGS(&factory)));
+        else
+#endif
         TRY(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
         ComPtr<IDXGIAdapter1> adapter;
         for (UINT i=0;;++i) {
@@ -26,6 +60,11 @@ int main() {
         }
         ComPtr<ID3D12Device> device;
         TRY(D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&device)));
+#ifdef P6_STREAMLINE
+        const auto deviceResult=setDevice(device.Get());
+        std::fprintf(stderr,"slSetD3DDevice %d\n",int(deviceResult));
+        if (deviceResult!=sl::Result::eOk) return 13;
+#endif
         D3D12_COMMAND_QUEUE_DESC q{};
         ComPtr<ID3D12CommandQueue> queue;
         TRY(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)));
@@ -49,9 +88,29 @@ int main() {
             TRY(chain->GetBuffer(i,IID_PPV_ARGS(&buffer)));
             if (!buffer || buffer->GetDesc().Format!=d.Format) return 3;
         }
+#ifdef P6_STREAMLINE
+        std::fprintf(stderr,"game swapchain %p\n",chain.Get());
+        const bool testFirst=GetEnvironmentVariableW(L"P6_TEST_FIRST",nullptr,0)!=0;
+        if (testFirst) TRY(chain->Present(0,DXGI_PRESENT_TEST));
+        for (int i=0;i<40;++i) {
+            if (i==20) {
+                DXGI_PRESENT_PARAMETERS params{};
+                TRY(chain->Present1(0,DXGI_PRESENT_TEST,&params));
+                TRY(chain->ResizeBuffers(3,d.Width,d.Height,d.Format,d.Flags));
+            }
+            TRY(chain->Present(0,DXGI_PRESENT_ALLOW_TEARING));
+            Sleep(10);
+        }
+        Sleep(200);
+        std::fprintf(stderr,"40 presents, resize, Present1 test OK\n");
+#else
         TRY(chain->Present(0,DXGI_PRESENT_TEST));
+#endif
         TRY(device->GetDeviceRemovedReason());
     }
     DestroyWindow(hwnd);
+#ifdef P6_STREAMLINE
+    if (stop()!=sl::Result::eOk) return 14;
+#endif
     std::puts("P5 chain OK");
 }
