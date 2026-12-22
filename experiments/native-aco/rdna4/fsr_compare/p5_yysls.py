@@ -39,7 +39,7 @@ def game_pid():
     return ids[0] if ids else None
 
 
-def settings(raw,mode=None):
+def settings(raw,mode=None,fps=None,*,read_limit=False):
     # Update value bytes only. Preserve comments, other sections, encoding and line endings.
     lines=raw.splitlines(keepends=True)
     observed={}
@@ -54,26 +54,37 @@ def settings(raw,mode=None):
                 continue
             check(key not in observed,'配置项重复 '+key)
             observed[key]=m[2].decode().lower()
-            if mode and key in KEYS:
+            if (mode and key in KEYS) or (fps is not None and key==LIMIT):
                 start,end=m.span(2)
-                lines[i]=line[:start]+PROFILES[mode][KEYS.index(key)].encode()+line[end:]
+                value=f'{fps:.6f}' if key==LIMIT else PROFILES[mode][KEYS.index(key)]
+                lines[i]=line[:start]+value.encode()+line[end:]
+    if fps is not None:
+        check(LIMIT in observed and fps in (0,153),'请检查 FramerateLimit 配置')
+    value=observed.get(LIMIT,'auto')
+    limit=0.0 if value=='auto' else float(value)
+    if read_limit:
+        return limit
     if mode=='B':
         for key,expected in FIXED.items():
             check(observed.get(key)==expected,'请核对测试前提 '+key+' = '+expected)
-        check(float(observed.get(LIMIT,'0'))==153,'请先确认输出限帧为 153 FPS')
+        if fps is None:
+            check(limit==153,'请先确认输出限帧为 153 FPS')
     route=tuple(observed.get(key) for key in KEYS)
     profile=next((k for k,v in PROFILES.items() if tuple(s.lower() for s in v)==route),None)
     check(profile,'当前配置不属于测试的 A 或 B，已保留原设置')
     return profile,b''.join(lines)
 
 
-def switch(game,mode):
+def switch(game,mode,fps=None):
     check(not game_pid(),'请先正常退出 yysls.exe')
     ini=game/'OptiScaler.ini'
     check((game/'yysls.exe').is_file() and (game/DLL).is_file() and (game/'dxgi.dll').is_file(),
           '缺少游戏或现有插件')
     original=ini.read_bytes()
-    old,changed=settings(original,mode)
+    old,changed=settings(original,mode,fps)
+    if fps is not None:
+        check(settings(changed,read_limit=True)==fps,'限帧设置校验失败')
+        print('OptiScaler 限帧',str(fps)+' FPS' if fps else '关闭')
     if changed==original:
         print('已经是',mode,PROFILES[mode])
         return
@@ -121,7 +132,8 @@ def logs(game):
     paths=[game/'OptiScaler.log',(game/DLL).with_suffix('.log')]
     data=[p.read_text(errors='replace') for p in paths]
     result=evidence(*data)
-    result.update(ini=settings((game/'OptiScaler.ini').read_bytes())[0],
+    raw=(game/'OptiScaler.ini').read_bytes()
+    result.update(ini=settings(raw)[0],configured_fps=settings(raw,read_limit=True),
                   log_mtime=[datetime.fromtimestamp(p.stat().st_mtime).isoformat() for p in paths],
                   plugin_sha256=hashlib.sha256((game/DLL).read_bytes()).hexdigest())
     result['matches_profile']=matches_profile(result)
@@ -129,7 +141,13 @@ def logs(game):
 
 
 def matches_profile(data):
-    if data['last_generation']!='Fields 4x' or data['last_limit_us']!='26144':
+    if data['last_generation']!='Fields 4x':
+        return False
+    # Some driver sessions never log a transition when the limiter starts at zero.
+    if data['configured_fps']==0:
+        if data['last_limit_us'] not in ('','0'):
+            return False
+    elif data['configured_fps']!=153 or data['last_limit_us']!='26144':
         return False
     if data['ini']=='A':
         return data['input']=='NvngxFG' and not data['chain_created']
@@ -168,7 +186,8 @@ def capture(game):
         return active.value==pid
     check(foreground(),'游戏未在前台，本次未采集')
     start=logs(game)
-    out=HERE/'captures'/(start['ini']+datetime.now().strftime('-%Y%m%d-%H%M%S'))
+    label=start['ini']+'-'+(str(start['configured_fps']) if start['configured_fps'] else 'uncapped')
+    out=HERE/'captures'/(label+datetime.now().strftime('-%Y%m%d-%H%M%S'))
     out.mkdir(parents=True,exist_ok=False)
     dest=out/'present.csv'
     session=f'FieldsP5_{os.getpid()}'
@@ -193,7 +212,7 @@ def capture(game):
     with dest.open(encoding='utf-8-sig',newline='') as f:
         result=summarize(list(csv.DictReader(f)),pid)
     result.update(start=start,end=logs(game),foreground=focused)
-    result['profile_consistent']=focused and result['end']['ini']==start['ini'] and all(
+    result['profile_consistent']=focused and all(result['end'][k]==start[k] for k in ('ini','configured_fps')) and all(
         r['matches_profile'] for r in (start,result['end']))
     (out/'summary.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
     print(out)
@@ -206,6 +225,7 @@ if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('action',choices=['A','B','status','capture'])
     p.add_argument('--game',type=Path,default=GAME)
+    p.add_argument('--fps',type=int,choices=[0,153])
     a=p.parse_args()
     try:
         if a.action=='status':
@@ -214,6 +234,6 @@ if __name__=='__main__':
         elif a.action=='capture':
             capture(a.game)
         else:
-            switch(a.game,a.action)
+            switch(a.game,a.action,a.fps)
     except (OSError,ValueError,subprocess.SubprocessError) as error:
         raise SystemExit(str(error))

@@ -52,6 +52,23 @@ class TestSwitch(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ab.settings(bad,'B')
 
+    def test_uncapped_and_restore(self):
+        _,b=ab.settings(RAW,'B',0)
+        self.assertEqual(ab.settings(b)[0],'B')
+        self.assertEqual(ab.settings(b,read_limit=True),0)
+        self.assertIn(b'FramerateLimit = 0.000000',b)
+        self.assertEqual(ab.settings(b,'B',153)[1],ab.settings(RAW,'B')[1])
+        self.assertEqual(ab.settings(b,'A',153)[1],RAW)
+        with self.assertRaises(ValueError):
+            ab.settings(RAW.replace(b'FramerateLimit',b'Missing'),'B',0)
+
+    def test_uncapped_meter(self):
+        data=dict(ini='B',input='DLSSG',output='FlipMeter',chain_created=True,frame_index_4x=True,
+                  last_generation='Fields 4x',configured_fps=0,last_limit_us='0')
+        self.assertTrue(ab.matches_profile(data))
+        self.assertFalse(ab.matches_profile(dict(data,last_limit_us='26144')))
+        self.assertFalse(ab.matches_profile(dict(data,frame_index_4x=False)))
+
     def test_latest_activity(self):
         msg='FSR Fields P3 | 4x | id 838 | reset false | captured true | phase count 3'
         proxy='FlipMeterSwapChain::ApplyConfig Flip meter mode: 1, generated frames: 3, flags: 2, pacer: 0, status: 0, result: 0'
