@@ -501,6 +501,7 @@ namespace
 		bool pairProjection = false;
 		UINT markedWidth = 0;
 		UINT plainTailWidth = 0; // Full output width confirmed by the generic feature pass.
+		UINT plainTailHeight = 0;
 		PendingTail tail;
 		D3D12_GPU_DESCRIPTOR_HANDLE camera[2]{};
 		UINT cameraX = 0, cameraY = 0;
@@ -2869,8 +2870,11 @@ namespace
 						(W == 1920 && H == 1080 && (r.markedWidth == 3840 || r.plainTailWidth == 3840)) ||
 						(W == 1280 && H == 720 && r.plainTailWidth == 2560);
 					const bool qhdTail = !NativeAco::ReducedSet() && W == 1280 && H == 720 && tail.resource == 681;
-					if (scope && (scope->fuseTail || (scope->motionMap && r.mapped)) && r.activeHeap && !audit && rows == 16 &&
-						(cell || (compatibleTail && (tail.resource == 680 || qhdTail) && columns == 32)))
+					const bool mapTailMatch = scope && scope->motionMap && r.mapped && !NativeAco::ReducedSet() &&
+						r.plainTailWidth && r.plainTailHeight && W * 2 == r.plainTailWidth && H * 2 == r.plainTailHeight &&
+						(tail.resource == 680 || tail.resource == 681 || tail.resource == 508);
+					if (scope && r.activeHeap && !audit && rows == 16 &&
+						(mapTailMatch || (scope->fuseTail && (cell || (compatibleTail && (tail.resource == 680 || qhdTail) && columns == 32)))))
 					{
 						auto& pending = r.tail;
 						r.diagTailReason = "pending-compose";
@@ -4335,15 +4339,16 @@ namespace
 		if (id == ID_ACO_LUMA && CachedLuma(r, x, y, z))
 			return;
 		auto& port = CurrentPort();
-		const bool plain = id == ID_ACO_COMPOSE && r.plainTailWidth && r.tail.pso;
+		const bool plain = (id == ID_ACO_COMPOSE || (id == ID_ACO_COMPOSE_8BIT && r.mapped)) && r.plainTailWidth && r.tail.pso;
 		const bool compose = id == ID_ACO_COMPOSE_CAMERA || id == ID_ACO_COMPOSE || id == ID_ACO_COMPOSE_8BIT;
 		const auto* words = compose ? Constants(r) : nullptr;
 		// This SDK variant uses the same composition for modes 0 and 1. Other modes read HUD textures.
 		const auto* fusionScope = DirectOutput::Scope::current;
 		const UINT fullWidth = plain ? r.plainTailWidth : 3840;
-		const UINT fullHeight = plain && r.tail.cell ? r.tail.cell->height : fullWidth == 2560 ? 1440 : 2160;
+		const UINT fullHeight = plain && r.plainTailHeight ? r.plainTailHeight :
+			plain && r.tail.cell ? r.tail.cell->height : fullWidth == 2560 ? 1440 : 2160;
 		const bool full = (id == ID_ACO_COMPOSE_CAMERA || plain) && words && words->size() == 18 &&
-			x == fullWidth / 8 && y == fullHeight / 8 && z == 1 &&
+			x == (fullWidth + 7) / 8 && y == (fullHeight + 7) / 8 && z == 1 &&
 			(*words)[12] == fullWidth && (*words)[13] == fullHeight && (*words)[14] <= 1 && (*words)[15] == 0 &&
 			((!NativeAco::ReducedSet() && fullWidth == 3840) || ((*words)[10] == fullWidth / 2 && (*words)[11] == fullHeight / 2 &&
 				(*words)[17] == fullWidth / 2 && fusionScope && (*words)[16] == fusionScope->outputIndex)) &&
@@ -4359,7 +4364,7 @@ namespace
 		// C.a == 1 means D is exactly C. Import both decoders before omitting
 		// any writes, since a later barrier can still force the split path.
 		const auto* mapFeat = (!NativeAco::ReducedSet() && r.nativeImages &&
-			id == ID_ACO_FEATURE_HUDLESS_SDK_ROUNDING && z == 1) ? Constants(r, 6) : nullptr;
+			(id == ID_ACO_FEATURE_HUDLESS_SDK_ROUNDING || id == ID_ACO_FEATURE_8BIT) && z == 1) ? Constants(r, 6) : nullptr;
 		const bool pairEligible = fullFrame && fusionScope && fusionScope->pairProjection && r.plainTailWidth == 3840 &&
 			r.shader->sdkElf == ID_ACO_FEATURE && (*featureConstants)[48] == 0 &&
 			!(*featureConstants)[0] && !(*featureConstants)[1] && !(*featureConstants)[4] && !(*featureConstants)[5] &&
@@ -4367,7 +4372,8 @@ namespace
 			(*featureConstants)[12] == 2560 && (*featureConstants)[13] == 1440 &&
 			(*featureConstants)[16] == 2560 && (*featureConstants)[17] == 1440;
 		const bool mapEligible = fusionScope && fusionScope->motionMap && r.plainTailWidth &&
-			r.shader->sdkElf == ID_ACO_FEATURE && mapFeat && mapFeat->size() == 51 && (*mapFeat)[48] <= 1 &&
+			(r.shader->sdkElf == ID_ACO_FEATURE || r.shader->sdkElf == ID_ACO_FEATURE_8BIT) &&
+			mapFeat && mapFeat->size() == 51 && (*mapFeat)[48] <= 1 &&
 			!(*mapFeat)[0] && !(*mapFeat)[1] && !(*mapFeat)[4] && !(*mapFeat)[5] &&
 			!(*mapFeat)[34] && !(*mapFeat)[35] &&
 			(*mapFeat)[8] == r.plainTailWidth && (*mapFeat)[38] == r.plainTailWidth &&
@@ -4506,13 +4512,15 @@ namespace
 	void ImagePass(Recording& r, UINT x, UINT y, UINT z)
 	{
 		const bool sdkMotionFeature = r.shader->sdkElf == ID_ACO_FEATURE_FORWARD || r.shader->sdkElf == ID_ACO_FEATURE_JITTER;
-        const bool feature = r.shader->layer == Layer::FeaturePack || sdkMotionFeature;
+		const bool eightBitFeature = r.shader->sdkElf == ID_ACO_FEATURE_8BIT;
+        const bool feature = r.shader->layer == Layer::FeaturePack || sdkMotionFeature || eightBitFeature;
 		if (feature)
 		{
 			r.pairProjection = false;
 			r.mapped = false;
 			r.markedWidth = 0;
 			r.plainTailWidth = 0;
+			r.plainTailHeight = 0;
 			r.camera[0] = r.camera[1] = {};
 		}
 		if (!r.strict || !NativeAco::Dedicated(NativeAco::current))
@@ -4623,7 +4631,10 @@ namespace
 				c[28] == 1280 && c[29] == 720 && c[30] >= 1280 && c[31] >= 720 &&
 				c[36] == 640 && c[37] == 360 && c[38] == 2560 && c[39] == 1440 &&
 				c[46] >= 640 && c[48] <= 1)
+			{
 				r.plainTailWidth = 2560;
+				r.plainTailHeight = 1440;
+			}
 			if (activeScope && (activeScope->cellTailWidth || allowAnyScale) && r.nativeImages && r.shader->sdkElf == ID_ACO_FEATURE &&
 				r.colorMark == NetworkPort::ColorMark::WithCamera && c.size() == 51 && alignedBase &&
 				!c[0] && !c[1] && !c[4] && !c[5] && c[48] <= 1)
@@ -4638,7 +4649,10 @@ namespace
 						c[8] == w && c[9] == h && scaleMatch &&
 						c[28] == w / 2 && c[29] == h / 2 && c[30] >= w / 2 && c[31] >= h / 2 &&
 						c[36] == w / 4 && c[37] == ((h / 4 + 3) & ~3u) && c[38] == w && c[39] == h && c[46] >= w / 4)
+					{
 						r.plainTailWidth = w;
+						r.plainTailHeight = h;
+					}
 				}
 			}
 			const bool fullGeometry = fullOutput && c[12] == 2560 && c[13] == 1440 && c[16] == 2560 && c[17] == 1440;
@@ -4650,7 +4664,27 @@ namespace
 				(r.shader->sdkElf == ID_ACO_FEATURE || sdkMotionFeature) && r.colorMark == NetworkPort::ColorMark::WithCamera &&
 				c.size() > 48 && c[48] <= 1 && c[30] >= c[28] && c[31] >= c[29] &&
 				c[0] == 0 && c[1] == 0 && c[4] == 0 && c[5] == 0)
+			{
 				r.plainTailWidth = 3840;
+				r.plainTailHeight = 2160;
+			}
+			if (allowAnyScale && !r.plainTailWidth && r.nativeImages &&
+				(r.shader->sdkElf == ID_ACO_FEATURE || eightBitFeature) &&
+				(eightBitFeature || r.colorMark == NetworkPort::ColorMark::WithCamera) &&
+				c.size() == 51 && alignedBase && !c[0] && !c[1] && !c[4] && !c[5] && c[48] <= 1)
+			{
+				const UINT mw = c[38], mh = c[39];
+				if (mw >= 1280 && mh >= 720 && (mw & 1) == 0 && (mh & 1) == 0 &&
+					x == (mw + 15) / 16 && y == (mh + 31) / 32 &&
+					c[8] == mw && c[9] == mh &&
+					c[12] > 0 && c[13] > 0 && c[12] < mw && c[13] < mh && c[12] == c[16] && c[13] == c[17] &&
+					c[28] == mw / 2 && c[29] == mh / 2 && c[30] >= mw / 2 && c[31] >= mh / 2 &&
+					c[36] == mw / 4 && c[37] >= mh / 4 && c[37] <= ((mh / 4 + 3) & ~3u) && c[46] >= mw / 4)
+				{
+					r.plainTailWidth = mw;
+					r.plainTailHeight = mh;
+				}
+			}
             if (!sdkMotionFeature && (wide || tiled))
 			{
 				width = c[38];
@@ -4770,7 +4804,11 @@ namespace
 			r->diagLayers |= 1u << unsigned(r->shader->layer);
 		else
 			++r->diagUnknown;
-		if (r->tail.pso && (!r->shader || r->shader->layer != Layer::Compose))
+		if (r->tail.pso && (!r->shader || (r->shader->layer != Layer::Compose
+#ifdef XEFG_NATIVE_ACO
+			&& r->shader->sdkElf != ID_ACO_COMPOSE_8BIT
+#endif
+			)))
 			FinishTail(*r, "other-dispatch");
 		if (Shared(*r, x, y, z))
 			return;
@@ -4861,7 +4899,8 @@ namespace
 				Log::Error("Unidentified compute dispatch on the native image path");
 				return;
 			}
-			if (r->shader->sdkElf == ID_ACO_FEATURE_FORWARD || r->shader->sdkElf == ID_ACO_FEATURE_JITTER)
+			if (r->shader->sdkElf == ID_ACO_FEATURE_FORWARD || r->shader->sdkElf == ID_ACO_FEATURE_JITTER ||
+				r->shader->sdkElf == ID_ACO_FEATURE_8BIT)
                 return ImagePass(*r, x, y, z);
             if (r->shader->layer == Layer::SdkImage)
                 return NativeImagePass(*r, r->shader->sdkElf, x, y, z);

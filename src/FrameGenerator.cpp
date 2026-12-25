@@ -1578,9 +1578,10 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const bool cellTail = !navi31 && (frameCount == 3 || defaultTiming) && timedShare && time == 0.0f &&
 		inverted && tenBit && prevSize.x == rw && prevSize.y == rh &&
 		((uwqhd && rw == 2293 && rh == 960));
-	const bool mapCandidate = !runCmFlows && !navi31 && (uhd || qhd || uwqhd) && defaultTiming &&
-		inverted && tenBit && rw > 0 && rh > 0 && rw < w && rh < h && prevSize.x == rw && prevSize.y == rh &&
-		useOutputHooks && settings.uiMode == XEFGD_UI_MODE_AUTO && mark == NetworkPort::ColorMark::WithCamera && !debugLines;
+	const bool mapCandidate = !runCmFlows && !navi31 && supportedOutput && defaultTiming &&
+		inverted && (tenBit || eightBit) && rw > 0 && rh > 0 && rw < w && rh < h && prevSize.x == rw && prevSize.y == rh &&
+		useOutputHooks && settings.uiMode == XEFGD_UI_MODE_AUTO &&
+		(eightBit || mark == NetworkPort::ColorMark::WithCamera) && !debugLines;
 	const bool fuseTail = !runCmFlows &&
 		(navi31 ? settings.navi31TailFusion && nativeImages : (uhd || qhdTail || cellTail) && useOutputHooks) &&
 		settings.uiMode == XEFGD_UI_MODE_AUTO && mark == NetworkPort::ColorMark::WithCamera && !debugLines;

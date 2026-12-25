@@ -21,6 +21,7 @@ Windows x64 D3D12，RX 9070 XT，PCI 1002:7550，驱动 32.0.32031.5009。所有
 | E96 | 八组倍率候选中七组通过四档负载判据，复用现有内核 | [倍率扩展](E96/README.md) · [逐项判定](E96/qualification.csv) |
 | E97 | MotionMap 参数化扩展至 1440p / 3440×1440 / 4K 2× / 4K 超分缩放与 PQ（FG 降 9.38%–14.74%）；四项内核微架构候选证伪回退 | [MotionMap 泛化与证伪](E97/README.md) |
 | E98 | 解除 1440p / 3440×1440 固定渲染分辨率门控（平衡/性能档 FG 降 7.20%–21.62%）；全管线定向 UAV Barrier 证伪回退（async 慢 2.4%–2.9%） | [任意缩放与屏障证伪](E98/README.md) |
+| E99 | MotionMap 扩展至全部 15 档 SupportedAcoOutput 分辨率与 8-bit（RGBA8/BGRA8）输出（1080p/3840×1600/5120×1440/8-bit FG 降 6.87%–22.29%） | [全分辨率与 8-bit 解锁](E99/README.md) |
 
 ## 本地复现
 
