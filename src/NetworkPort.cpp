@@ -2856,20 +2856,20 @@ namespace
 					auto* scope = DirectOutput::Scope::current;
 					r.diagTail = tail.resource;
                     r.diagHeap = r.activeHeap != nullptr; r.diagMark = r.markedWidth;
-                    r.diagTailReason = !scope ? "no-direct-scope" : !scope->fuseTail ? "frame-gate" :
+                    r.diagTailReason = !scope ? "no-direct-scope" : (!scope->fuseTail && !(scope->motionMap && r.mapped)) ? "frame-gate" :
                         !r.activeHeap ? "no-sdk-heap" : (r.markedWidth!=3840 && !r.plainTailWidth) ? "feature-geometry" :
                         audit ? "tensor-audit" : tail.resource!=680 ? "different-tail" : "tail-grid";
 					const CellTail* cell = nullptr;
-					if (scope && scope->cellTailWidth && !NativeAco::ReducedSet() && tail.resource == 508 && columns == 16)
+					if (scope && (scope->cellTailWidth || r.mapped) && !NativeAco::ReducedSet() && tail.resource == 508 && columns == 16)
 						for (const auto& spec : cellTails)
-							if (scope->cellTailWidth == spec.width && r.plainTailWidth == spec.width &&
+							if ((scope->cellTailWidth == spec.width || r.mapped) && r.plainTailWidth == spec.width &&
 								W * 2 == spec.width && H * 2 == spec.height)
 								cell = &spec;
 					const bool compatibleTail =
 						(W == 1920 && H == 1080 && (r.markedWidth == 3840 || r.plainTailWidth == 3840)) ||
 						(W == 1280 && H == 720 && r.plainTailWidth == 2560);
 					const bool qhdTail = !NativeAco::ReducedSet() && W == 1280 && H == 720 && tail.resource == 681;
-					if (scope && scope->fuseTail && r.activeHeap && !audit && rows == 16 &&
+					if (scope && (scope->fuseTail || (scope->motionMap && r.mapped)) && r.activeHeap && !audit && rows == 16 &&
 						(cell || (compatibleTail && (tail.resource == 680 || qhdTail) && columns == 32)))
 					{
 						auto& pending = r.tail;
@@ -4612,26 +4612,30 @@ namespace
 				c[28] == 1920 && c[29] == 1080 && c.size() >= 47 && c[46] >= 960;
 			// Generic 735 uses unmarked projections. Check the producer geometry
 			// independently of the frame gate and the subsequent compose arguments.
+			const auto* activeScope = DirectOutput::Scope::current;
+			const bool allowAnyScale = activeScope && activeScope->motionMap;
 			if (r.nativeImages && r.shader->sdkElf == ID_ACO_FEATURE &&
 				r.colorMark == NetworkPort::ColorMark::WithCamera && c.size() == 51 &&
 				alignedBase && x == 160 && y == 45 && c[8] == 2560 && c[9] == 1440 &&
 				!c[0] && !c[1] && !c[4] && !c[5] &&
-				c[12] == 1706 && c[13] == 960 && c[16] == 1706 && c[17] == 960 &&
+				((c[12] == 1706 && c[13] == 960 && c[16] == 1706 && c[17] == 960) ||
+				 (allowAnyScale && c[12] > 0 && c[13] > 0 && c[12] < 2560 && c[13] < 1440 && c[12] == c[16] && c[13] == c[17])) &&
 				c[28] == 1280 && c[29] == 720 && c[30] >= 1280 && c[31] >= 720 &&
 				c[36] == 640 && c[37] == 360 && c[38] == 2560 && c[39] == 1440 &&
 				c[46] >= 640 && c[48] <= 1)
 				r.plainTailWidth = 2560;
-			const auto* activeScope = DirectOutput::Scope::current;
-			if (activeScope && activeScope->cellTailWidth && r.nativeImages && r.shader->sdkElf == ID_ACO_FEATURE &&
+			if (activeScope && (activeScope->cellTailWidth || allowAnyScale) && r.nativeImages && r.shader->sdkElf == ID_ACO_FEATURE &&
 				r.colorMark == NetworkPort::ColorMark::WithCamera && c.size() == 51 && alignedBase &&
 				!c[0] && !c[1] && !c[4] && !c[5] && c[48] <= 1)
 			{
 				for (const auto& spec : cellTails)
 				{
 					const UINT w = spec.width, h = spec.height;
-					if (activeScope->cellTailWidth == w && x == (w + 15) / 16 && y == (h + 31) / 32 &&
-						c[8] == w && c[9] == h && c[12] == spec.renderWidth && c[13] == spec.renderHeight &&
-						c[16] == spec.renderWidth && c[17] == spec.renderHeight &&
+					const bool scaleMatch = (c[12] == spec.renderWidth && c[13] == spec.renderHeight &&
+						c[16] == spec.renderWidth && c[17] == spec.renderHeight) ||
+						(allowAnyScale && c[12] > 0 && c[13] > 0 && c[12] < w && c[13] < h && c[12] == c[16] && c[13] == c[17]);
+					if ((activeScope->cellTailWidth == w || allowAnyScale) && x == (w + 15) / 16 && y == (h + 31) / 32 &&
+						c[8] == w && c[9] == h && scaleMatch &&
 						c[28] == w / 2 && c[29] == h / 2 && c[30] >= w / 2 && c[31] >= h / 2 &&
 						c[36] == w / 4 && c[37] == ((h / 4 + 3) & ~3u) && c[38] == w && c[39] == h && c[46] >= w / 4)
 						r.plainTailWidth = w;
