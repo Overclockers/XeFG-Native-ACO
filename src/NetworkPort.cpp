@@ -717,7 +717,7 @@ namespace
 		ComPtr<ID3D12PipelineState> fullCameraCompose;
 		ComPtr<ID3D12PipelineState> wideFeature, fullFrameFeature;
 		NativeAco::Pipeline tailCompose, tailCompose1440;
-		NativeAco::Pipeline pairFeature, pairTail, pairCompose;
+		NativeAco::Pipeline pairFeature, pairTail, pairCompose, mapTail, acoMotionMap, acoStemMap, acoStemMapPq;
 		NativeAco::Pipeline cellCompose[std::size(cellTails)];
 		bool triedPair = false;
 		NativeAco::Pipeline flow;
@@ -4249,6 +4249,7 @@ namespace
 		constexpr UINT keepTail = 0;
 #endif
 		auto& pipe = t.cell ? CurrentPort().cellCompose[t.cell - cellTails] :
+			(r.mapped && CurrentPort().mapTail.pso) ? CurrentPort().mapTail :
 			r.pairProjection ? CurrentPort().pairTail :
 			qhd ? CurrentPort().tailCompose1440 : CurrentPort().tailCompose;
 		if (r.pairProjection && (!pipe.pso || qhd)) return false;
@@ -4260,9 +4261,10 @@ namespace
 				t.cell ? t.cell->resource : qhd ? ID_ACO_TAIL_COMPOSE_1440 : ID_ACO_TAIL_COMPOSE, 128, 1);
 			if (!pipe.pso) return false;
 		}
+		const bool useMapTail = r.mapped && CurrentPort().mapTail.pso && CurrentPort().motionMap && Constants(r.stem, 6);
 		setRootSignature(r.list, pipe.root.Get());
 		setPipelineState(r.list, pipe.pso.Get());
-		setTable(r.list, 0, {r.args[0].value});
+		setTable(r.list, 0, useMapTail ? Descriptor(r.stem, Srv, 0) : D3D12_GPU_DESCRIPTOR_HANDLE{r.args[0].value});
 		setTable(r.list, 1, {r.args[1].value});
 		setTable(r.list, 2, output);
 		setTable(r.list, 3, t.skip);
@@ -4273,7 +4275,22 @@ namespace
 		setConstants(r.list, 8, 6, t.addresses.data(), 0);
 		const UINT layout[] = {t.words[2], keepTail};
 		setConstants(r.list, 8, 2, layout, 6);
-		r.diagTailReason = t.cell ? t.cell->reason : r.pairProjection ? "fused-785-pair" :
+		if (useMapTail)
+		{
+			const auto* s = Constants(r.stem, 6);
+			const UINT64 mapVa = CurrentPort().motionMap->GetGPUVirtualAddress();
+			const float tVal = std::bit_cast<float>((*s)[50]);
+			const float backVal = tVal / (1.0f - tVal);
+			const UINT mapArgs[9] = {
+				UINT(mapVa), UINT(mapVa >> 32),
+				(*s)[46], (*s)[47],
+				(*s)[36], (*s)[37],
+				(*s)[22], (*s)[23],
+				std::bit_cast<UINT>(backVal),
+			};
+			setConstants(r.list, 8, 9, mapArgs, 8);
+		}
+		r.diagTailReason = t.cell ? t.cell->reason : useMapTail ? "fused-793-map" : r.pairProjection ? "fused-785-pair" :
 			qhd ? "fused-759-plain" : r.plainTailWidth ? "fused-758-plain" : "fused-758";
 		// Edge workgroups clip all image stores to the exact half-resolution extent.
 		dispatch(r.list, (t.words[0] + 15) / 16, (t.words[1] + 7) / 8, 1);
@@ -4346,9 +4363,67 @@ namespace
 					port.pairCompose = NativeAco::Import(device.Get(), 0, ID_ACO_COMPOSE_PAIR, 8, 8);
 					port.pairTail = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_PAIR, 128, 1);
 					port.pairFeature = NativeAco::Import(device.Get(), 0, ID_ACO_FEATURE_PAIR, 16, 8);
+					port.mapTail = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP, 128, 1);
+					port.acoMotionMap = NativeAco::Import(device.Get(), 0, ID_ACO_MOTION_MAP_NOEDGE, 8, 8);
+					port.acoStemMap = NativeAco::Import(device.Get(), 0, ID_ACO_STEM_MAP_WHOLE, 8, 16);
+					port.acoStemMapPq = NativeAco::Import(device.Get(), 0, ID_ACO_STEM_MAP_WHOLE_PQ, 8, 16);
 				}
 			}
 			r.pairProjection = port.pairCompose.pso && port.pairTail.pso && port.pairTail.root && port.pairFeature.pso;
+			static const bool acoMotionMapEnabled = [] {
+				char buf[8]{};
+				return !GetEnvironmentVariableA("XEFG_ACO_MAP", buf, sizeof(buf)) || atoi(buf) != 0;
+			}();
+			if (r.pairProjection && acoMotionMapEnabled &&
+				port.mapTail.pso && port.acoMotionMap.pso && port.acoStemMap.pso &&
+				WholeFrames(*featureConstants))
+			{
+				const float tVal = std::bit_cast<float>((*featureConstants)[50]);
+				if (tVal > 0.0f && tVal < 1.0f)
+				{
+					const auto flowDesc = Descriptor(r, Srv, 0);
+					const UINT mw = (*featureConstants)[12], mh = (*featureConstants)[13];
+					const UINT64 mapBytes = UINT64(mw + 2) * (mh + 2) * 16;
+					UINT b6Param = UINT_MAX;
+					for (UINT i = 0; i < r.shader->params.size(); i++)
+					{
+						const auto& p = r.shader->params[i];
+						if (p.type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS && p.reg == 6 && p.space == 0)
+						{
+							b6Param = i;
+							break;
+						}
+					}
+					if (flowDesc.ptr && b6Param != UINT_MAX)
+					{
+						if (!port.motionMap || port.motionMap->GetDesc().Width < mapBytes)
+						{
+							if (port.motionMap) port.retired.push_back(std::move(port.motionMap));
+							port.motionMap = CreateBuffer(mapBytes);
+						}
+						if (port.motionMap)
+						{
+							static bool loggedMap = false;
+							if (!std::exchange(loggedMap, true))
+								Log::Info("Full Native ACO MotionMap active ({}x{}, b6={})", mw, mh, b6Param);
+							r.stem = { r.shader, r.rootSignature, r.pso, r.args, { x, y, z } };
+							const UINT64 mapAddr = port.motionMap->GetGPUVirtualAddress();
+							const uint32_t addrWords[2] = { uint32_t(mapAddr), uint32_t(mapAddr >> 32) };
+							setConstants(r.list, b6Param, 2, addrWords, 14);
+							setPipelineState(r.list, port.acoMotionMap.pso.Get());
+							dispatch(r.list, (mw + 2 + 15) / 16, (mh + 2 + 15) / 16, 1);
+							UavBarrier(r.list);
+							const bool usePq = (*featureConstants)[48] == 1 && port.acoStemMapPq.pso;
+							setPipelineState(r.list, usePq ? port.acoStemMapPq.pso.Get() : port.acoStemMap.pso.Get());
+							dispatch(r.list, x, y, z);
+							setPipelineState(r.list, r.pso);
+							r.mapped = true;
+							r.recordedFeature = true;
+							return;
+						}
+					}
+				}
+			}
 		}
 		auto& pipeline = r.pairProjection && fullFrame ? port.pairFeature.pso :
 			r.pairProjection && id == ID_ACO_COMPOSE ? port.pairCompose.pso :
@@ -4414,6 +4489,7 @@ namespace
 		if (feature)
 		{
 			r.pairProjection = false;
+			r.mapped = false;
 			r.markedWidth = 0;
 			r.plainTailWidth = 0;
 			r.camera[0] = r.camera[1] = {};
