@@ -171,6 +171,8 @@ private:
 	NetworkPort::PhaseInfo phaseInfo;
 	uint32_t timedCount = 0;
 	bool timedShare = false, timedHalf = false, timedPort = false;
+	bool timedSharp = false, timedClean = false;
+	int32_t timedMotionMap = 0;
 	bool debugLines = false;
 	Settings settings;
 	std::shared_ptr<Context> context;

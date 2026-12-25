@@ -435,6 +435,7 @@ namespace
 		api->ItemTooltip(forcedOff ? "The startup environment has disabled Network port or wave matrices." :
 			overridden ? "The startup environment controls the network backend." :
 			block ? block :
+			!model.ownKernels ? notForModel.c_str() :
 			unsupported ? NetworkPort::AcoBlockReason(NetworkPort::AcoSupport::Unsupported) :
 			!amdPath ? "Select Auto or WMMA (AMD) under Variant." :
 			"Use dedicated ACO for the network and compatible image passes. New drivers run a GPU self-test. Recreates the XeFG context. Saves automatically.");

@@ -205,19 +205,70 @@ namespace
 	std::mutex grownLock;
 	std::vector<Grown> grown;
 
+	template <class T> void Patch(void** vtable, size_t slot, void* hook, T& original)
+	{
+		original = reinterpret_cast<T>(vtable[slot]);
+		VtableHooks::Patch(vtable, slot, hook);
+	}
+
+#ifdef XEFG_NATIVE_ACO
+	using HeapDescFn = D3D12_DESCRIPTOR_HEAP_DESC*(STDMETHODCALLTYPE*)(ID3D12DescriptorHeap*, D3D12_DESCRIPTOR_HEAP_DESC*);
+	HeapDescFn heapDesc;
+	std::mutex heapClassLock;
+	void** heapClass = nullptr;
+
+	D3D12_DESCRIPTOR_HEAP_DESC* STDMETHODCALLTYPE LogicalHeapDesc(ID3D12DescriptorHeap* heap, D3D12_DESCRIPTOR_HEAP_DESC* out)
+	{
+		auto* desc = heapDesc(heap, out);
+		// Preserve the capacity advertised to the original SDK allocator.
+		UINT count = 0, bytes = sizeof(count);
+		if (SUCCEEDED(heap->GetPrivateData(DirectOutput::LogicalHeapSize, &bytes, &count)))
+			desc->NumDescriptors = count;
+		return desc;
+	}
+#endif
+
 	__declspec(noinline) HRESULT CreateXeFGHeap(ID3D12Device* self, const D3D12_DESCRIPTOR_HEAP_DESC* desc, REFIID riid, void** out)
 	{
 		auto larger = *desc;
-		larger.NumDescriptors += WaveMatrix::RoomSize;
+		uint32_t extra = 0;
+#ifdef XEFG_NATIVE_ACO
+		const bool direct = DirectOutput::Scope::current && riid == __uuidof(ID3D12DescriptorHeap) &&
+			desc->NumDescriptors <= D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - DirectOutput::Slots;
+		if (direct)
+			extra = DirectOutput::Slots;
+#endif
+		const bool room = desc->NumDescriptors <= D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - extra - WaveMatrix::RoomSize;
+		larger.NumDescriptors += extra + (room ? WaveMatrix::RoomSize : 0);
 		ComPtr<ID3D12DescriptorHeap> heap;
 		if (FAILED(originalCreateDescriptorHeap(self, &larger, IID_PPV_ARGS(&heap))))
 			return originalCreateDescriptorHeap(self, desc, riid, out);
 
-		std::scoped_lock guard(grownLock);
-		// The ones XeFG released, which only this list holds
-		std::erase_if(grown, [](const Grown& g) { g.heap->AddRef(); return g.heap->Release() == 1; });
-		grown.push_back({ heap, heap->GetGPUDescriptorHandleForHeapStart().ptr, heap->GetCPUDescriptorHandleForHeapStart().ptr,
-			desc->NumDescriptors, self->GetDescriptorHandleIncrementSize(desc->Type) });
+#ifdef XEFG_NATIVE_ACO
+		if (direct)
+		{
+			auto v = *reinterpret_cast<void***>(heap.Get());
+			{
+				std::scoped_lock guard(heapClassLock, VtableHooks::lock);
+				if (!heapClass)
+				{
+					Patch(v, 8, reinterpret_cast<void*>(&LogicalHeapDesc), heapDesc);
+					heapClass = v;
+				}
+			}
+			if (v == heapClass)
+				heap->SetPrivateData(DirectOutput::LogicalHeapSize, sizeof(UINT), &desc->NumDescriptors);
+		}
+#endif
+
+		if (room)
+		{
+			std::scoped_lock guard(grownLock);
+			// The ones XeFG released, which only this list holds
+			std::erase_if(grown, [](const Grown& g) { g.heap->AddRef(); return g.heap->Release() == 1; });
+			grown.push_back({ heap, heap->GetGPUDescriptorHandleForHeapStart().ptr, heap->GetCPUDescriptorHandleForHeapStart().ptr,
+				desc->NumDescriptors + extra, self->GetDescriptorHandleIncrementSize(desc->Type) });
+		}
 		return heap->QueryInterface(riid, out);
 	}
 
@@ -715,12 +766,6 @@ namespace
 		return found;
 	}
 
-	template <class T> void Patch(void** vtable, size_t slot, void* hook, T& original)
-	{
-		original = reinterpret_cast<T>(vtable[slot]);
-		VtableHooks::Patch(vtable, slot, hook);
-	}
-
 #ifdef XEFG_NATIVE_ACO
 	using CreateResourceFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_HEAP_PROPERTIES*,
 		D3D12_HEAP_FLAGS, const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*, REFIID, void**);
@@ -783,9 +828,6 @@ namespace
 		return createResource(device, props, flags, desc, state, clear, iid, out);
 	}
 
-	using CreateHeapFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_DESCRIPTOR_HEAP_DESC*, REFIID, void**);
-	using HeapDescFn = D3D12_DESCRIPTOR_HEAP_DESC*(STDMETHODCALLTYPE*)(ID3D12DescriptorHeap*, D3D12_DESCRIPTOR_HEAP_DESC*);
-	CreateHeapFn createHeap;
 	void (STDMETHODCALLTYPE *createUav)(ID3D12Device*, ID3D12Resource*, ID3D12Resource*,
 		const D3D12_UNORDERED_ACCESS_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE);
 
@@ -804,44 +846,6 @@ namespace
 		scope->scatterViews[0] = scope->scatter == resource ? scope->scatterViews[1] : D3D12_CPU_DESCRIPTOR_HANDLE{};
 		scope->scatterViews[1] = handle;
 		scope->scatter = resource;
-	}
-	HeapDescFn heapDesc;
-	std::mutex heapClassLock;
-	void** heapClass = nullptr;
-
-	D3D12_DESCRIPTOR_HEAP_DESC* STDMETHODCALLTYPE LogicalHeapDesc(ID3D12DescriptorHeap* heap, D3D12_DESCRIPTOR_HEAP_DESC* out)
-	{
-		auto* desc = heapDesc(heap, out);
-		// Preserve the capacity advertised to the original SDK allocator.
-		UINT count = 0, bytes = sizeof(count);
-		if (SUCCEEDED(heap->GetPrivateData(DirectOutput::LogicalHeapSize, &bytes, &count)))
-			desc->NumDescriptors = count;
-		return desc;
-	}
-
-	HRESULT STDMETHODCALLTYPE CreateOutputHeap(ID3D12Device* device, const D3D12_DESCRIPTOR_HEAP_DESC* desc, REFIID iid, void** out)
-	{
-		if (!DirectOutput::Scope::current || !desc || !out ||
-			iid != __uuidof(ID3D12DescriptorHeap) || desc->Type != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV ||
-			!(desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) || !FromXeFG(_ReturnAddress()) ||
-			desc->NumDescriptors > D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - DirectOutput::Slots)
-			return createHeap(device, desc, iid, out);
-		auto physical = *desc;
-		physical.NumDescriptors += DirectOutput::Slots;
-		ComPtr<ID3D12DescriptorHeap> heap;
-		if (SUCCEEDED(createHeap(device, &physical, IID_PPV_ARGS(&heap)))) {
-			auto v = *reinterpret_cast<void***>(heap.Get());
-			std::scoped_lock guard(heapClassLock);
-			if (!heapClass) {
-				Patch(v, 8, reinterpret_cast<void*>(&LogicalHeapDesc), heapDesc);
-				heapClass = v;
-			}
-			if (v == heapClass && SUCCEEDED(heap->SetPrivateData(DirectOutput::LogicalHeapSize, sizeof(UINT), &desc->NumDescriptors))) {
-				*out = heap.Detach();
-				return S_OK;
-			}
-		}
-		return createHeap(device, desc, iid, out);
 	}
 #endif
 } // namespace
@@ -938,9 +942,10 @@ void WaveMatrix::EnableAcoHooks(ID3D12Device* device)
 	static std::once_flag outputHooks;
 	std::call_once(outputHooks, [device] {
 		auto vtable = *reinterpret_cast<void***>(device);
+		std::scoped_lock guard(VtableHooks::lock);
+		VtableHooks::See(vtable);
 		Patch(vtable, 28, reinterpret_cast<void*>(&TakeInitHeap), createMemoryHeap);
 		Patch(vtable, 27, reinterpret_cast<void*>(&PlaceInitUpload), createResource);
-		Patch(vtable, 14, reinterpret_cast<void*>(&CreateOutputHeap), createHeap);
 		Patch(vtable, 19, reinterpret_cast<void*>(&TrackScatterView), createUav);
 	});
 #else

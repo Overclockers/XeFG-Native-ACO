@@ -157,7 +157,6 @@ namespace
 		{ 3916, 0xcaeef87fbb7e0959ULL, Layer::SdkImage, 0, ID_ACO_SDK_7424 },
 		{ 3832, 0x651fedbd5c1b1bdbULL, Layer::SdkImage, 0, ID_ACO_SDK_7481 },
 		{ 3216, 0x282eb50221c695ebULL, Layer::SdkImage, 0, ID_ACO_SDK_7467 },
-		{ 4004, 0x93ba36c35641a467ULL, Layer::SdkImage, 0, ID_ACO_SDK_7456 },
 #endif
 		{ 6468, 0x021b07c6f988f1b3, Layer::CoarseIn, 65536 },
 		{ 11764, 0xd4442f2667a7866c, Layer::CoarseDown, 131072 },
@@ -350,11 +349,18 @@ namespace
 		uint64_t hash;
 		std::span<const uint8_t> padded;
 		bool cmFlows; // of the network whose flows BeginCm scales
+		WORD nativeElf = 0;
+		WORD nativePaddedElf = 0;
 	};
 
 	constexpr SplatShader SplatShaders[] = {
+#ifdef XEFG_NATIVE_ACO
+		{ 4000, 0xde5e3e4d72bb12dc, XeFGSplatPadded, false, ID_ACO_FORWARD_SCATTER, ID_ACO_FORWARD_PADDED }, // model 18
+		{ 4004, 0x93ba36c35641a467, XeFGSplatPaddedInverted, false, ID_ACO_SDK_7456, ID_ACO_SDK_7456 }, // and with inverted depth
+#else
 		{ 4000, 0xde5e3e4d72bb12dc, XeFGSplatPadded, false }, // model 18
 		{ 4004, 0x93ba36c35641a467, XeFGSplatPaddedInverted, false }, // and with inverted depth
+#endif
 		{ 4016, 0x038bee45bfe0ecb3, XeFGSplatPadded17, true },
 		{ 4020, 0xda46b1d8e75e9201, XeFGSplatPadded17Inverted, true },
 		{ 4008, 0x96c0a820a9ba5709, XeFGSplatPadded15, false },
@@ -367,6 +373,8 @@ namespace
 		// XeFGFlowScale.hlsl, only with a splat of the network BeginCm is for
 		ComPtr<ID3D12RootSignature> scaleRootSignature;
 		ComPtr<ID3D12PipelineState> scale;
+		WORD nativeElf = 0;
+		WORD nativePaddedElf = 0;
 	};
 	auto& splats = *new std::list<Splat>; // the entries stay where they are, a recording points to its own
 	std::mutex splatLock;
@@ -388,7 +396,7 @@ namespace
 
 	// Of each command list class XeFG has recorded into
 	enum Method { SetPipelineState, SetRootSignature, SetTable, SetConstant, SetConstants, SetCbv, SetSrv, SetUav,
-		Dispatch, Barrier, SetHeaps, ClearUint, CopyFull, IndirectCall, BundleCall, Methods };
+		Dispatch, SetHeaps, ClearUint, CopyFull, IndirectCall, BundleCall, Methods };
 	VtableHooks::Classes<Methods> listClasses;
 
 #if defined(XEFG_LAYER_PROBE) && defined(XEFG_NATIVE_ACO)
@@ -1440,11 +1448,16 @@ namespace
 	}
 
 	struct MissingNativeKernel {};
+	void UsePass(ID3D12GraphicsCommandList* list, const Kernel& kernel)
+	{
+		setRootSignature(list, kernel.rootSignature.Get());
+		setPipelineState(list, kernel.pso.Get());
+	}
+
 	void Use(ID3D12GraphicsCommandList* list, const Kernel& kernel)
 	{
 		if (recording && recording->strict) throw MissingNativeKernel{};
-		setRootSignature(list, kernel.rootSignature.Get());
-		setPipelineState(list, kernel.pso.Get());
+		UsePass(list, kernel);
 	}
 
 	// The cooperative matrices of list's device have the kernels' layout. Until the self-test has answered they don't:
@@ -2698,7 +2711,7 @@ namespace
 		const bool vulkan = r.path == Path::CooperativeMatrix || (dot && !port.dxilDots);
 		if (port.rdna4 < 0)
 			port.rdna4 = IsRdna4(device.Get());
-		const bool quads = OwnShaders(Plugin::options.rdna4Shaders, port.rdna4 != 0, "DLSSG_TO_XEFG_QUAD_UPS");
+		const bool quads = !r.strict && OwnShaders(Plugin::options.rdna4Shaders, port.rdna4 != 0, "DLSSG_TO_XEFG_QUAD_UPS");
 		const Blob upKernel = vulkan ? quads ? B(PortUNetUpQuadCoop) : B(PortUNetUpCoop)
 			: quads ? B(PortUNetUpQuad) : B(PortUNetUp);
 		const Blob upTexKernel = vulkan ? quads ? B(PortUNetUpTexQuadCoop) : B(PortUNetUpTexCoop)
@@ -3196,35 +3209,6 @@ namespace
         Original<decltype(&ObserveBundle), BundleCall>{}(list,bundle);
     }
 
-	void STDMETHODCALLTYPE HookResourceBarrier(ID3D12GraphicsCommandList* list, UINT count, const D3D12_RESOURCE_BARRIER* barriers)
-	{
-#ifdef XEFG_LAYER_PROBE
-		if (ProjectionAudit::pending && On(list)) ProjectionAudit::Observe(list, count, barriers, barrier);
-#endif
-		if (auto* r = On(list); r && r->tail.pso)
-		{
-			if (!r->tail.transition.Transition.pResource && count == 1 &&
-				barriers->Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION && !barriers->Flags)
-			{
-				const auto& t = barriers->Transition;
-				if (t.pResource && t.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES &&
-					t.StateBefore == D3D12_RESOURCE_STATE_UNORDERED_ACCESS && t.StateAfter == D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
-				{
-					const auto desc = t.pResource->GetDesc();
-					const UINT w = r->tail.words[0], h = r->tail.words[1];
-					if (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.Width == w &&
-						desc.Height >= h && desc.Height <= ((h + 15u) & ~15u) &&
-						desc.DepthOrArraySize == 1 && desc.SampleDesc.Count == 1)
-					{
-						r->tail.transition = *barriers;
-						return;
-					}
-				}
-			}
-			FinishTail(*r, "barrier-before-compose");
-		}
-		barrier(list, count, barriers);
-	}
 
 	// XeFG's own dispatches as captured, when the port can't take them
 	void Replay(Recording& r)
@@ -3449,7 +3433,7 @@ namespace
 		if (!std::exchange(logged, true))
 			Log::Info("Stem: by a motion map of {}x{}, the sharp blend warps the frames itself", width, height);
 
-		Use(r.list, K(map.data));
+		UsePass(r.list, K(map.data));
 		setConstants(r.list, 0, 51, s->data(), 0);
 		for (UINT i = 0; i < std::size(mapInputs); i++)
 			setTable(r.list, 1 + i, mapInputs[i]);
@@ -3458,7 +3442,7 @@ namespace
 		dispatch(r.list, (width + 2 + 15) / 16, (height + 2 + 15) / 16, 1);
 		UavBarrier(r.list);
 
-		Use(r.list, K(stem.data));
+		UsePass(r.list, K(stem.data));
 		setConstants(r.list, 0, 51, s->data(), 0);
 		for (UINT i = 0; i < std::size(inputs); i++)
 			setTable(r.list, 1 + i, inputs[i]);
@@ -3544,7 +3528,7 @@ namespace
 			Log::Info("Sharp blend: {}x{}, motion vectors {}x{}, {} bit floats", constants[0], constants[1], constants[16],
 				constants[17], HalfFloats(device.Get()) ? 16 : 32);
 
-		Use(r.list, K(kernel.data));
+		UsePass(r.list, K(kernel.data));
 		setConstants(r.list, 0, UINT(constants.size()), constants.data(), 0);
 		for (UINT i = 0; i < inputs.size(); i++)
 			setTable(r.list, 1 + i, inputs[i]);
@@ -3618,7 +3602,7 @@ namespace
 
 		if (!port.uiMasked)
 		{
-			Use(r.list, K(XeFGUiMask));
+			UsePass(r.list, K(XeFGUiMask));
 			setConstants(r.list, 0, 2, constants.data(), 0);
 			setTable(r.list, 1, Descriptor(r.stem, Srv, 2));
 			setTable(r.list, 2, Descriptor(r.stem, Srv, 3));
@@ -3627,7 +3611,7 @@ namespace
 			setUav(r.list, 5, port.uiMask->GetGPUVirtualAddress());
 			dispatch(r.list, columns, rows, 1);
 			UavBarrier(r.list);
-			Use(r.list, K(XeFGUiMaskGrow));
+			UsePass(r.list, K(XeFGUiMaskGrow));
 			setConstants(r.list, 0, 2, constants.data(), 0);
 			setUav(r.list, 1, port.uiMask->GetGPUVirtualAddress());
 			dispatch(r.list, (columns + 7) / 8, (rows + 7) / 8, 1);
@@ -3635,7 +3619,7 @@ namespace
 		}
 		UavBarrier(r.list);
 
-		Use(r.list, K(kernel.data));
+		UsePass(r.list, K(kernel.data));
 		setConstants(r.list, 0, UINT(constants.size()), constants.data(), 0);
 		const D3D12_GPU_DESCRIPTOR_HANDLE inputs[] = { bare[0], bare[1], Descriptor(r.stem, Srv, 4), Descriptor(r.stem, Srv, 6),
 			Descriptor(blend, Srv, 0), Descriptor(r.stem, Srv, 0), Descriptor(blend, Srv, 5), Descriptor(blend, Srv, 6),
@@ -3882,10 +3866,19 @@ namespace
 		Apply(r.list, r.rootSignature, r.pso, r.args);
 	}
 
+	bool IsStemShader(const Shader& s)
+	{
+		return s.layer == Layer::Stem || s.layer == Layer::StemLow || s.layer == Layer::FeaturePack
+#ifdef XEFG_NATIVE_ACO
+			|| s.sdkElf == ID_ACO_FEATURE_FORWARD || s.sdkElf == ID_ACO_FEATURE_8BIT
+#endif
+			;
+	}
+
 	void CmDispatch(Recording& r, UINT x, UINT y, UINT z)
 	{
 		if (r.pending)
-			CmResolve(r, r.shader && (r.shader->layer == Layer::Stem || r.shader->layer == Layer::StemLow));
+			CmResolve(r, r.shader && IsStemShader(*r.shader));
 		else if (!r.passed && r.splat)
 		{
 			r.passed = r.splat;
@@ -4685,11 +4678,7 @@ namespace
 		if (r->sharp && !r->nativeImages && r->shader && r->captured.empty())
 		{
 			const Layer layer = r->shader->layer;
-			const bool isStem = layer == Layer::Stem || layer == Layer::StemLow || layer == Layer::FeaturePack
-#ifdef XEFG_NATIVE_ACO
-				|| r->shader->sdkElf == ID_ACO_FEATURE_FORWARD || r->shader->sdkElf == ID_ACO_FEATURE_8BIT
-#endif
-				;
+			const bool isStem = IsStemShader(*r->shader);
 			const bool isBlend = layer == Layer::Blend || layer == Layer::Compose
 #ifdef XEFG_NATIVE_ACO
 				|| r->shader->sdkElf == ID_ACO_COMPOSE_8BIT
@@ -4757,7 +4746,7 @@ namespace
 					std::scoped_lock guard(splatLock);
 					for (const auto& splat : splats)
 						if (splat.xefg.Get() == r->pso) {
-							scatter = padSplat && splat.padded ? ID_ACO_FORWARD_PADDED : ID_ACO_FORWARD_SCATTER;
+							scatter = padSplat && splat.padded && splat.nativePaddedElf ? splat.nativePaddedElf : splat.nativeElf;
 							break;
 						}
 				}
@@ -4910,7 +4899,7 @@ namespace
 			{ "SetComputeRootDescriptorTable", &HookSetTable }, { "SetComputeRoot32BitConstant", &HookSetConstant },
 			{ "SetComputeRoot32BitConstants", &HookSetConstants }, { "SetComputeRootConstantBufferView", &HookSetCbv },
 			{ "SetComputeRootShaderResourceView", &HookSetSrv }, { "SetComputeRootUnorderedAccessView", &HookSetUav },
-			{ "Dispatch", &HookDispatch }, { "ResourceBarrier", &HookResourceBarrier }, { "SetDescriptorHeaps", &HookSetHeaps },
+			{ "Dispatch", &HookDispatch }, { "SetDescriptorHeaps", &HookSetHeaps },
 			{ "ClearUnorderedAccessViewUint", &HookClearUint },
 			{ "CopyResource", &ObserveFullCopy }, { "ExecuteIndirect", &ObserveIndirect }, { "ExecuteBundle", &ObserveBundle },
 		};
@@ -4920,8 +4909,12 @@ namespace
 			if (!off.exchange(true))
 				Log::Warn("Network port: XeFG records into a command list class that can't be hooked ({} are), not ported", count);
 		}
-		else if (count > 0 && listClasses.Size() > count)
-			Log::Info("Network port: XeFG records into another command list class ({} so far)", listClasses.Size());
+		else
+		{
+			BarrierHook::Install(list);
+			if (count > 0 && listClasses.Size() > count)
+				Log::Info("Network port: XeFG records into another command list class ({} so far)", listClasses.Size());
+		}
 	}
 
 	// 0 in an environment variable of the dll's turns something off for good
@@ -4999,12 +4992,13 @@ void NetworkPort::OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t 
 			};
 
 		Splat splat{ pso };
+		splat.nativeElf = known.nativeElf;
+		splat.nativePaddedElf = known.nativePaddedElf;
 		// XeFG's shaders carry their root signature
 		ComPtr<ID3D12RootSignature> rootSignature;
 
 		if (!create(blob, size, known.padded, rootSignature, splat.padded))
 			Log::Warn("Padded motion vector splat: the pipeline couldn't be created, XeFG's own is used");
-
 
 		if ((known.cmFlows || CmFlowsOnHlsl()) &&
 			!create(XeFGFlowScale, sizeof(XeFGFlowScale), XeFGFlowScale, splat.scaleRootSignature, splat.scale))
@@ -5353,6 +5347,9 @@ bool NetworkPort::CmFlowsOnHlsl()
 
 float NetworkPort::BeginCm(ID3D12GraphicsCommandList* list, float time, Pair pair, bool paddedSplat)
 {
+#ifdef XEFG_NATIVE_ACO
+	NativeAco::SelectArm(false);
+#endif
 	for (auto& ported : partPorted)
 		ported = false;
 
@@ -5360,13 +5357,7 @@ float NetworkPort::BeginCm(ID3D12GraphicsCommandList* list, float time, Pair pai
 		PadSplat(list);
 	DropSplats();
 
-	const auto isStem = [](const auto& s) {
-		return s.second.layer == Layer::Stem || s.second.layer == Layer::StemLow || s.second.layer == Layer::FeaturePack
-#ifdef XEFG_NATIVE_ACO
-			|| s.second.sdkElf == ID_ACO_FEATURE_FORWARD || s.second.sdkElf == ID_ACO_FEATURE_8BIT
-#endif
-			;
-	};
+	const auto isStem = [](const auto& s) { return IsStemShader(s.second); };
 	const auto scales = [](const Splat& s) { return s.scale != nullptr; };
 	{
 		std::scoped_lock guard(lock, splatLock);
@@ -5383,7 +5374,6 @@ float NetworkPort::BeginCm(ID3D12GraphicsCommandList* list, float time, Pair pai
 	Hook(list);
 	if (off)
 		return 0.0f;
-	BarrierHook::Install(list);
 
 	auto& r = current;
 	r = Recording{ list, Path::None, time };
@@ -5404,7 +5394,37 @@ float NetworkPort::BeginCm(ID3D12GraphicsCommandList* list, float time, Pair pai
 bool NetworkPort::TakeBarriers(ID3D12GraphicsCommandList* list, UINT count, const D3D12_RESOURCE_BARRIER* barriers)
 {
 	auto r = On(list);
-	if (!r || !r->cm)
+	if (!r || !barriers)
+		return false;
+
+#ifdef XEFG_LAYER_PROBE
+	if (ProjectionAudit::pending)
+		ProjectionAudit::Observe(list, count, barriers, barrier);
+#endif
+	if (r->tail.pso)
+	{
+		if (!r->tail.transition.Transition.pResource && count == 1 &&
+			barriers->Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION && !barriers->Flags)
+		{
+			const auto& t = barriers->Transition;
+			if (t.pResource && t.Subresource == D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES &&
+				t.StateBefore == D3D12_RESOURCE_STATE_UNORDERED_ACCESS && t.StateAfter == D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+			{
+				const auto desc = t.pResource->GetDesc();
+				const UINT w = r->tail.words[0], h = r->tail.words[1];
+				if (desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.Width == w &&
+					desc.Height >= h && desc.Height <= ((h + 15u) & ~15u) &&
+					desc.DepthOrArraySize == 1 && desc.SampleDesc.Count == 1)
+				{
+					r->tail.transition = *barriers;
+					return true;
+				}
+			}
+		}
+		FinishTail(*r, "barrier-before-compose");
+	}
+
+	if (!r->cm)
 		return false;
 
 	if (r->pending)
@@ -5441,7 +5461,7 @@ NetworkPort::AcoStatus NetworkPort::End(bool generated, UINT frameIndex, UINT fr
 			cmPairFlows.key = r.pair;
 			std::ranges::copy(r.before | std::views::drop(1), cmPairFlows.pipelines.begin());
 		}
-		return AcoStatus::Off;
+		return generated ? AcoStatus::Off : AcoStatus::Waiting;
 	}
 
     if (recording && recording->strict) {

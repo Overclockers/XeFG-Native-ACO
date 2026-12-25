@@ -196,64 +196,6 @@ static bool Capture(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, ID
 	return true;
 }
 
-struct InputCopy
-{
-	ID3D12Resource* source;
-	ID3D12Resource* destination;
-	D3D12_RESOURCE_STATES sourceState;
-};
-
-// Each private texture is distinct. Transition all independent inputs before
-// copying and restore their original states before XeFG records its first pass.
-static void CopyInputs(ID3D12GraphicsCommandList* list, const std::array<InputCopy,4>& inputs, bool batch,
-	ID3D12Resource* outputReal)
-{
-	for (size_t i = 0; batch && i < inputs.size(); ++i)
-		for (size_t j = 0; j < i; ++j)
-			if (inputs[i].source && inputs[i].source == inputs[j].source)
-				batch = false;
-
-	if (!batch)
-	{
-		if (outputReal)
-			Copy(list, outputReal, OutputState, inputs[0].source, BackbufferState);
-		for (const auto& input : inputs)
-			if (input.destination)
-				Copy(list, input.destination, XeFGInputState, input.source, input.sourceState);
-		return;
-	}
-
-	std::array<D3D12_RESOURCE_BARRIER,10> barriers{};
-	UINT count = 0;
-	auto transition = [&](ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
-	{
-		auto& barrier = barriers[count++];
-		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-		barrier.Transition = { resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after };
-	};
-	for (const auto& input : inputs)
-	{
-		if (!input.destination) continue;
-		transition(input.destination, XeFGInputState, D3D12_RESOURCE_STATE_COPY_DEST);
-		transition(input.source, input.sourceState, D3D12_RESOURCE_STATE_COPY_SOURCE);
-	}
-	// The caller's real output and the private backbuffer read the same live source.
-	if (outputReal)
-	{
-		transition(outputReal, OutputState, D3D12_RESOURCE_STATE_COPY_DEST);
-		if (!inputs[0].destination)
-			transition(inputs[0].source, BackbufferState, D3D12_RESOURCE_STATE_COPY_SOURCE);
-	}
-	if (!count) return;
-	list->ResourceBarrier(count, barriers.data());
-	if (outputReal) list->CopyResource(outputReal, inputs[0].source);
-	for (const auto& input : inputs)
-		if (input.destination) list->CopyResource(input.destination, input.source);
-	for (UINT i = 0; i < count; ++i)
-		std::swap(barriers[i].Transition.StateBefore, barriers[i].Transition.StateAfter);
-	list->ResourceBarrier(count, barriers.data());
-}
-
 // The format a shader reads a depth buffer's depth through, UNKNOWN for what isn't one
 static DXGI_FORMAT DepthViewFormat(DXGI_FORMAT format)
 {
@@ -1215,14 +1157,21 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 
 	const bool debug = Plugin::options.debugLines;
 	const bool share = Plugin::options.shareFlows;
+	const bool sharp = Plugin::options.sharpBlend;
+	const bool clean = Plugin::options.cleanUi;
+	const int32_t motionMap = Plugin::options.motionMap;
 	const auto count = std::clamp(params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1), 1u, MaxFrames);
 	if (wanted != settings || timedCount != count || timedShare != share || debugLines != debug ||
-		timedHalf != Plugin::options.halfInputs || timedPort != portEnabled)
+		timedHalf != Plugin::options.halfInputs || timedPort != portEnabled ||
+		timedSharp != sharp || timedClean != clean || timedMotionMap != motionMap)
 		Timing::ResetWindow(wanted != settings);
 	timedCount = count;
 	timedShare = share;
 	timedHalf = Plugin::options.halfInputs;
 	timedPort = portEnabled;
+	timedSharp = sharp;
+	timedClean = clean;
+	timedMotionMap = motionMap;
 	debugLines = debug;
 	if (wanted != settings)
 	{
@@ -1346,8 +1295,15 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		clamp(data.motionVectors, mvecs->GetDesc());
 	}
 
+	static const bool forceHalfInputs = []
+		{
+			char setting[8]{};
+			return GetEnvironmentVariableA("DLSSG_TO_XEFG_HALF_INPUTS", setting, sizeof(setting)) && setting[0] == '1';
+		}();
 	const auto outputSize = data.backBuffer.size;
-	frame.resized = inputPasses && Plugin::options.halfInputs && HalfUsable(depth, mvecs, data) &&
+	const bool acoScaledInputs = settings.dedicatedAco && !forceHalfInputs && sameSize() &&
+		data.depth.size.x < outputSize.x && data.depth.size.y < outputSize.y;
+	frame.resized = inputPasses && Plugin::options.halfInputs && !acoScaledInputs && HalfUsable(depth, mvecs, data) &&
 		CaptureInputs(cmdList, depth, mvecs, depthInverted, { (outputSize.x + 1) / 2, (outputSize.y + 1) / 2 }, frame);
 
 	// XeFG turns down a frame with depth and motion vectors of different sizes, like an upscaler's depth with motion vectors
