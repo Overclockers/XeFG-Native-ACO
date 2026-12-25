@@ -10,7 +10,8 @@
 
 // Runs whole parts of XeFG's default network with the dll's own kernels on int8 wave matrices (native D3D12, and
 // Vulkan's cooperative matrices through D3D12OnVk, once a self-test on the GPU found the layout the kernels need), or on
-// int8 dot products (DXIL kernels on D3D12, SPIR-V ones through D3D12OnVk): while
+// int8 dot products (DXIL kernels on D3D12, SPIR-V ones through D3D12OnVk), or with its convolutions on NVIDIA's tensor
+// cores through CUDA kernels in the command list (NvCuda.h, after a self-test too; the rest as on dot products): while
 // XeFG records a frame into the game's command list, the dispatches of a ported part are captured instead of recorded
 // (their bindings and root constants), and at the part's last one the port records its own chain, which reads XeFG's
 // inputs and writes XeFG's output of that part through XeFG's own descriptors, same bits. XeFG's weights are repacked
@@ -24,11 +25,13 @@ namespace NetworkPort
 	void OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t size);
 
 	// The dll's shader for one of XeFG's (blob) that is replaced whatever the path, empty for every other: the flow
-	// upsample, which then scales its flows (XeFGFlowUp.hlsl)
-	std::span<const uint8_t> Replacement(const void* blob, size_t size);
+	// upsample, which then scales its flows (XeFGFlowUp.hlsl), and the stem, which gives the same bits in less time
+	// (XeFGStem.hlsl) on the GPUs it's faster on. DLSSG_TO_XEFG_STEM=0 or 1 decides that for any
+	std::span<const uint8_t> Replacement(ID3D12Device* device, const void* blob, size_t size);
 
-	// The replacement's pipeline couldn't be created, XeFG's shader runs: flows aren't scaled from now on
-	void ReplacementFailed();
+	// The pipeline of a shader Replacement gave couldn't be created, XeFG's own runs from now on. Without the dll's flow
+	// upsample flows aren't scaled. why: for the log
+	void ReplacementFailed(std::span<const uint8_t> replacement, const char* why);
 
 	// XeFG records into list between Begin and End on this thread; path: the wave matrices or dot products the port's
 	// kernels use, None records XeFG's own dispatches. time: the generated frame's interpolation time when it isn't one of those
@@ -50,8 +53,25 @@ namespace NetworkPort
 	//
 	// paddedSplat: XeFG's motion vector splat is recorded as the dll's own (shaders/XeFGSplatPadded.hlsl), for depth
 	// and motion vectors smaller than the output. DLSSG_TO_XEFG_PADDED_SPLAT=0 keeps XeFG's
+	//
+	// sharp: the generated frame's final blend is the dll's (shaders/SharpBlend.hlsl), which keeps the detail of moving
+	// textures
+	//
+	// bare: the two real frames without interface, for Cleaner UI
+	struct Bare
+	{
+		ID3D12Resource* older = nullptr;
+		ID3D12Resource* newer = nullptr;
+		bool first = true; // of the pair's evaluations
+	};
 	bool Begin(ID3D12GraphicsCommandList* list, WaveMatrix::Path path, float time, bool dedicatedAco,
-		Pair pair = {}, bool paddedSplat = false, ColorMark colorMark = ColorMark::None, bool nativeImages = false, ID3D12Resource* cutSource = nullptr, ID3D12Resource* cutTarget = nullptr);
+		Pair pair = {}, bool paddedSplat = false, bool sharp = false, Bare bare = {},
+		ColorMark colorMark = ColorMark::None, bool nativeImages = false,
+		ID3D12Resource* cutSource = nullptr, ID3D12Resource* cutTarget = nullptr);
+	// Begin for XeFG's model 17, whose flow nets are Intel's CM kernels: they run at 0.5 for every frame, the flows are
+	// scaled to time (the generated frame's, always given) and with a key shared like above. Returns the time XeFG has to
+	// be given for it, 0 where it has to run as it is. DLSSG_TO_XEFG_FLOW_TIME=0 turns this off too
+	float BeginCm(ID3D12GraphicsCommandList* list, float time, Pair pair, bool paddedSplat);
 	enum class AcoSupport { Unsupported, Known, NeedsTest, Passed, MatrixFailed, ImportFailed, DispatchFailed, CacheFailed, ReplayOnly, MatrixReadbackFailed };
 	struct AcoDeviceInfo
 	{
@@ -81,6 +101,13 @@ namespace NetworkPort
 	};
 	AcoStatus End(bool generated, UINT frameIndex, UINT frameCount, PhaseInfo& info);
 
+	// BarrierHook got a call. True: it's recorded later
+	bool TakeBarriers(ID3D12GraphicsCommandList* list, UINT count, const D3D12_RESOURCE_BARRIER* barriers);
+
+	// DLSSG_TO_XEFG_CM_FLOWS=18, for development: model 18's evaluations go through BeginCm too, which has to give the
+	// images its own scaling gives
+	bool CmFlowsOnHlsl();
+
 	// Drops everything the port holds of device (kernels, buffers, XeFG's pipelines) and waits for the worker to be
 	// done with it: for a device whose owner is about to destroy what it stands on (D3D12OnVk)
 	void Release(ID3D12Device* device);
@@ -92,6 +119,10 @@ namespace NetworkPort
 	// The cooperative matrix self-test found another layout than the kernels', or never answered: XeFG's shaders run
 	// on that device from now on
 	bool MatricesFailed();
+
+	// Something of the CUDA kernels failed on device (a kernel's creation, a launch, the self-test): XeFG's shaders run
+	// there while they stay the path, so Auto goes on to what it has after them
+	bool CudaFailed(ID3D12Device* device);
 
 	// How many of the network's 3 parts (coarse flow net, refinement flow net, fusion U-Net) the port's kernels ran
 	// when XeFG last recorded them

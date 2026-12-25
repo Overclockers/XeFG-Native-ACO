@@ -31,7 +31,7 @@ v6 主包为 RX 7900 默认开启[尾部融合](experiments/native-aco/results/n
    custom\dlssg-to-xefg\dlssg\dlssg_to_xefg_intel_is_better.dll
    ```
 
-2. 打开 **OptiScaler → Plugins → dlssg-to-xefg**，开启 `Network port`，将 `Wave matrices` 设为 `Auto`，勾选 `Dedicated ACO`。
+2. 打开 **OptiScaler → Plugins → dlssg-to-xefg**，将 `Variant` 设为 `Auto`（或 `WMMA (AMD)`），勾选 `Dedicated ACO`。
 3. 进入游戏，看到 **`Full ACO: active (dedicated)`** 就说明完整加速已生效。
 
 <details>

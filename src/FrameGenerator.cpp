@@ -1,22 +1,30 @@
 #include "DirectOutput.h"
 #include "FrameGenerator.h"
+#include "Diagnostics.h"
 #include "RealVendor.h"
 #include "WaveMatrix.h"
 #include "D3D12OnVk.h"
 #include "Log.h"
 #include "NetworkPort.h"
+#include "NvCuda.h"
 #include "Plugin.h"
 #include "Util.h"
+#include "XeFGModel16.h"
+#include "XeFGModels.h"
 #include "shaders/HalfInputs.h"
+#include "shaders/HdrConvert.h"
 
 #include <DirectXMath.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <mutex>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 using namespace DirectX;
 
@@ -28,11 +36,9 @@ constexpr auto OutputState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 // What XeFG wants for its inputs, our copies always rest in this state
 constexpr auto XeFGInputState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
-// XeFG's default network. libxess_fg.dll doesn't ship its multi frame variant (16), which Init would switch to
-constexpr int32_t XeFGModel = 18;
-
-// XeFG's XMX network, which it only picks itself on Intel GPUs with XMX
-constexpr int32_t XeFGXmxModel = 17;
+// XeFG's model override is one for the process, and the model tables XeFGModel16 adds to are read while a context is
+// created: one creation at a time
+static std::mutex creation;
 
 FrameGenerator::Context::~Context()
 {
@@ -105,6 +111,11 @@ static void MakeReadableDepth(D3D12_RESOURCE_DESC& desc)
 		desc.Format = TypedFormat(desc.Format);
 		desc.Flags &= ~D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
 		break;
+	// Streamline's copy of the game's depth (kBufferTypeDepth, as in Cyberpunk 2077): the floats' bits. XeFG would read them
+	// through a view of integers
+	case DXGI_FORMAT_R32_UINT:
+		desc.Format = DXGI_FORMAT_R32_FLOAT;
+		break;
 	default:
 		break;
 	}
@@ -174,6 +185,17 @@ static bool PrepareCapture(ID3D12Device* device, ID3D12Resource* source, ComPtr<
 	return Ensure(device, copy, desc);
 }
 
+// Copies source into copy, (re)created when the source changes, the copy is left in XeFGInputState
+static bool Capture(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, ID3D12Resource* source,
+	D3D12_RESOURCE_STATES sourceState, ComPtr<ID3D12Resource>& copy, bool isDepth = false)
+{
+	if (!PrepareCapture(device, source, copy, isDepth))
+		return false;
+
+	Copy(cmdList, copy.Get(), XeFGInputState, source, sourceState);
+	return true;
+}
+
 struct InputCopy
 {
 	ID3D12Resource* source;
@@ -241,6 +263,8 @@ static DXGI_FORMAT DepthViewFormat(DXGI_FORMAT format)
 	case DXGI_FORMAT_D32_FLOAT:
 	case DXGI_FORMAT_R32_FLOAT:
 		return DXGI_FORMAT_R32_FLOAT;
+	case DXGI_FORMAT_R32_UINT: // the floats' bits, see MakeReadableDepth
+		return DXGI_FORMAT_R32_UINT;
 	case DXGI_FORMAT_R16_TYPELESS:
 	case DXGI_FORMAT_D16_UNORM:
 	case DXGI_FORMAT_R16_UNORM:
@@ -271,20 +295,10 @@ static DXGI_FORMAT VectorViewFormat(DXGI_FORMAT format)
 	}
 }
 
-// Whether CaptureHalf can halve this depth and these motion vectors, their regions in data: plain 2D textures of the
-// back buffer's size that a shader can read as they are.
+// Whether CaptureInputs' pass can read this depth and these motion vectors: plain 2D textures of formats with a view
 // ponytail: on Vulkan the game's images are taken to allow sampling, a Vulkan image can't be asked for its usage
-bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs, const xefgd_frame_t& data) const
+static bool InputsReadable(ID3D12Resource* depth, ID3D12Resource* mvecs)
 {
-	const auto size = data.backBuffer.size;
-	const auto same = [](xefgd_2d_t a, xefgd_2d_t b) { return a.x == b.x && a.y == b.y; };
-
-	if (halfPass.failed || !same(data.depth.size, size) || !same(data.motionVectors.size, size) || size.x < 2 ||
-		size.y < 2)
-	{
-		return false;
-	}
-
 	const auto depthDesc = depth->GetDesc(), vectorDesc = mvecs->GetDesc();
 	const auto readable = [](const D3D12_RESOURCE_DESC& desc)
 		{
@@ -296,46 +310,216 @@ bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs, co
 		VectorViewFormat(vectorDesc.Format) != DXGI_FORMAT_UNKNOWN;
 }
 
-// Gives frame depth and motion vectors of half the size per axis, written by a pass that reads the game's own
-// (shaders/HalfInputs.hlsl), and their regions in frame.data. XeFG's motion vector splat is the costliest of its
-// passes at the output's size, and it runs over the motion vectors' pixels.
+// Whether CaptureInputs can lower this depth and these motion vectors, their regions in data, to half the back buffer's
+// size: ones it can read, each between the back buffer's size and 1.9 times smaller per axis. At 2 there is nothing left to
+// lower, and just below it too little to pay for the pass.
+bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs, const xefgd_frame_t& data)
+{
+	const auto size = data.backBuffer.size;
+	// Output / input is between 1.0 and 1.9
+	const auto inRange = [](uint32_t input, uint32_t output)
+		{
+			return input <= output && uint64_t(output) * 10 <= uint64_t(input) * 19;
+		};
+	const auto lowerable = [&](xefgd_2d_t input) { return inRange(input.x, size.x) && inRange(input.y, size.y); };
+
+	if (InputsPass(depth).failed || !lowerable(data.depth.size) || !lowerable(data.motionVectors.size) || size.x < 2 || size.y < 2)
+		return false;
+
+	const bool usable = InputsReadable(depth, mvecs);
+	static bool logged = false;
+	if (!usable && !std::exchange(logged, true))
+	{
+		const auto d = depth->GetDesc(), v = mvecs->GetDesc();
+		Log::Info("Lower res MVs and depth: not here, a shader can't read depth {} (flags {:X}) or motion vectors {} (flags {:X})",
+			(uint32_t)d.Format, (uint32_t)d.Flags, (uint32_t)v.Format, (uint32_t)v.Flags);
+	}
+	return usable;
+}
+
+// A view can't make floats of a texture of integers, the shader does then
+FrameGenerator::Pass& FrameGenerator::InputsPass(ID3D12Resource* depth)
+{
+	return depth->GetDesc().Format == DXGI_FORMAT_R32_UINT ? halfUintPass : halfPass;
+}
+
+// Creates pass from a shader with its root signature in it, for sets of so many views
+HRESULT FrameGenerator::CreatePass(Pass& pass, D3D12_SHADER_BYTECODE shader, uint32_t views)
+{
+	D3D12_COMPUTE_PIPELINE_STATE_DESC pipelineDesc{};
+	pipelineDesc.CS = shader;
+	const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, pass.sets * views,
+		D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
+
+	HRESULT hr = device->CreateRootSignature(0, shader.pShaderBytecode, shader.BytecodeLength,
+		IID_PPV_ARGS(&pass.rootSignature));
+	pipelineDesc.pRootSignature = pass.rootSignature.Get();
+
+	if (SUCCEEDED(hr))
+		hr = device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&pass.heap));
+
+	if (SUCCEEDED(hr))
+		hr = device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(&pass.pipeline));
+
+	pass.failed = FAILED(hr);
+	return hr;
+}
+
+// Writes source's colors into target, 16-bit HDR ones as HDR10 (toPq) or the other way around, for a target a shader can
+// write and textures of the same size (shaders/HdrConvert.hlsl). base: the frame's top left in both. Both are back in
+// their states afterwards
+void FrameGenerator::ConvertHdr(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* target,
+	D3D12_RESOURCE_STATES targetState, ID3D12Resource* source, D3D12_RESOURCE_STATES sourceState, xefgd_2d_t base, bool toPq)
+{
+	// Not a shader's state alone: the game's back buffer is in that one already, and D3D12OnVk only learns from a
+	// transition which layout an image of the game's is in
+	constexpr auto ReadState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE;
+
+	const auto targetDesc = target->GetDesc();
+	const uint32_t increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	const uint32_t first = (hdrPass.next++ % hdrPass.sets) * 2;
+	auto cpu = hdrPass.heap->GetCPUDescriptorHandleForHeapStart();
+	auto gpu = hdrPass.heap->GetGPUDescriptorHandleForHeapStart();
+	cpu.ptr += size_t(first) * increment;
+	gpu.ptr += uint64_t(first) * increment;
+
+	D3D12_SHADER_RESOURCE_VIEW_DESC read{ TypedFormat(source->GetDesc().Format), D3D12_SRV_DIMENSION_TEXTURE2D,
+		D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING };
+	read.Texture2D.MipLevels = 1;
+	device->CreateShaderResourceView(source, &read, cpu);
+	cpu.ptr += increment;
+	const D3D12_UNORDERED_ACCESS_VIEW_DESC written{ TypedFormat(targetDesc.Format), D3D12_UAV_DIMENSION_TEXTURE2D };
+	device->CreateUnorderedAccessView(target, nullptr, &written, cpu);
+
+	const uint32_t constants[5] = { (uint32_t)targetDesc.Width, targetDesc.Height, base.x, base.y, toPq };
+	ID3D12DescriptorHeap* heaps[] = { hdrPass.heap.Get() };
+
+	Barrier(cmdList, source, sourceState, ReadState);
+	Barrier(cmdList, target, targetState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	cmdList->SetDescriptorHeaps(1, heaps);
+	cmdList->SetComputeRootSignature(hdrPass.rootSignature.Get());
+	cmdList->SetPipelineState(hdrPass.pipeline.Get());
+	cmdList->SetComputeRoot32BitConstants(0, (UINT)std::size(constants), constants, 0);
+	cmdList->SetComputeRootDescriptorTable(1, gpu);
+	cmdList->Dispatch((constants[0] + 7) / 8, (constants[1] + 7) / 8, 1);
+	Barrier(cmdList, source, ReadState, sourceState);
+
+	if (targetState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+		Barrier(cmdList, target, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, targetState);
+	else
+	{
+		D3D12_RESOURCE_BARRIER uav{ D3D12_RESOURCE_BARRIER_TYPE_UAV };
+		uav.UAV.pResource = target;
+		cmdList->ResourceBarrier(1, &uav);
+	}
+}
+
+// Whether ConvertHdr can read a texture's colors as 16-bit HDR ones. What else a game with such a back buffer hands over
+// isn't scRGB
+static bool IsHdr16Color(const D3D12_RESOURCE_DESC& desc)
+{
+	switch (TypedFormat(desc.Format))
+	{
+	case DXGI_FORMAT_R16G16B16A16_FLOAT:
+	case DXGI_FORMAT_R32G32B32A32_FLOAT:
+	case DXGI_FORMAT_R11G11B10_FLOAT:
+		return desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count == 1;
+	default:
+		return false;
+	}
+}
+
+// Capture for the back buffer and the HUDless color: copy is what XeFG reads, 16-bit HDR colors become HDR10 ones in it.
+// Those are read straight from the game's texture, or from exact, a copy of it as it is, where that is wanted for more
+// (keepExact) or a shader can't read the game's.
+// On Vulkan the HUDless image is taken to allow sampling, like depth and motion vectors (HalfUsable)
+bool FrameGenerator::CaptureColor(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* source,
+	D3D12_RESOURCE_STATES sourceState, xefgd_2d_t base, ComPtr<ID3D12Resource>& copy, ComPtr<ID3D12Resource>& exact,
+	bool keepExact)
+{
+	if (!source || !Hdr16())
+		return Capture(device.Get(), cmdList, source, sourceState, copy);
+
+	const auto sourceDesc = source->GetDesc();
+	if (!IsHdr16Color(sourceDesc))
+		return false;
+
+	if (keepExact || (sourceDesc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE))
+	{
+		if (!Capture(device.Get(), cmdList, source, sourceState, exact))
+			return false;
+
+		source = exact.Get();
+		sourceState = XeFGInputState;
+	}
+
+	const D3D12_RESOURCE_DESC desc{ D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, sourceDesc.Width, sourceDesc.Height, 1, 1,
+		XeFGFormat(), { 1, 0 }, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS };
+
+	if (!Ensure(device.Get(), copy, desc))
+		return false;
+
+	ConvertHdr(cmdList, copy.Get(), XeFGInputState, source, sourceState, base, true);
+	return true;
+}
+
+// A generated frame of XeFG's into the game's output, false when a texture it takes can't be created
+bool FrameGenerator::WriteOutput(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output, ID3D12Resource* generated)
+{
+	if (!Hdr16())
+	{
+		Copy(cmdList, output, OutputState, generated, OutputState);
+		return true;
+	}
+
+	auto desc = output->GetDesc();
+	if (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+	{
+		ConvertHdr(cmdList, output, OutputState, generated, OutputState, {}, false);
+		return true;
+	}
+
+	desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+	if (!context->converted)
+		context->converted = CreateTexture(device.Get(), desc, OutputState, L"dlssg-to-xefg 16-bit output");
+
+	if (!context->converted)
+		return false;
+
+	ConvertHdr(cmdList, context->converted.Get(), OutputState, generated, OutputState, {}, false);
+	Copy(cmdList, output, OutputState, context->converted.Get(), OutputState);
+	return true;
+}
+
+// Gives frame depth and motion vectors of a size, from half the depth's per axis to all of it, written by a pass that reads
+// the game's own (shaders/HalfInputs.hlsl), and their regions in frame.data. For two reasons:
+// - XeFG's motion vector splat is the costliest of its passes at the output's size, and it runs over the motion vectors'
+//   pixels: half the back buffer's size, for inputs HalfUsable accepts;
+// - XeFG turns down depth and motion vectors of different sizes.
 //
-// For inputs HalfUsable accepts. False when the pass or its textures can't be created: the caller copies them
-bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
-	bool depthInverted, Frame& frame)
+// False when the pass or its textures can't be created: the caller copies them
+bool FrameGenerator::CaptureInputs(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* depth, ID3D12Resource* mvecs,
+	bool depthInverted, xefgd_2d_t size, Frame& frame)
 {
 	frame.luma.ready = false;
 	auto& data = frame.data;
-	const auto size = data.backBuffer.size;
+	auto& pass = InputsPass(depth);
+	const D3D12_SHADER_BYTECODE shader = &pass == &halfUintPass ? D3D12_SHADER_BYTECODE{ HalfInputsUint, sizeof(HalfInputsUint) }
+		: D3D12_SHADER_BYTECODE{ HalfInputs, sizeof(HalfInputs) };
+	const auto depthSize = data.depth.size, vectorSize = data.motionVectors.size;
 	const DXGI_FORMAT depthFormat = DepthViewFormat(depth->GetDesc().Format);
 	const DXGI_FORMAT vectorFormat = VectorViewFormat(mvecs->GetDesc().Format);
 
-	if (!halfPass.pipeline)
+	if (!pass.pipeline)
 	{
-		D3D12_COMPUTE_PIPELINE_STATE_DESC pipelineDesc{};
-		pipelineDesc.CS = { HalfInputs, sizeof(HalfInputs) };
-		const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, HalfPass::Sets * 4,
-			D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
-
-		HRESULT hr = device->CreateRootSignature(0, HalfInputs, sizeof(HalfInputs), IID_PPV_ARGS(&halfPass.rootSignature));
-		pipelineDesc.pRootSignature = halfPass.rootSignature.Get();
-
-		if (SUCCEEDED(hr))
-			hr = device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&halfPass.heap));
-
-		if (SUCCEEDED(hr))
-			hr = device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(&halfPass.pipeline));
-
-		if (FAILED(hr))
+		if (HRESULT hr = CreatePass(pass, shader, 4); FAILED(hr))
 		{
-			Log::Warn("Half-size depth and motion vectors: the pass couldn't be created ({:X}), copying them", (uint32_t)hr);
-			halfPass.failed = true;
+			Log::Warn("Resized depth and motion vectors: the pass couldn't be created ({:X}), copying them", (uint32_t)hr);
 			return false;
 		}
 	}
 
-	const xefgd_2d_t half{ (size.x + 1) / 2, (size.y + 1) / 2 };
-	D3D12_RESOURCE_DESC halfDesc{ D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, half.x, half.y, 1, 1, DXGI_FORMAT_R32_FLOAT, { 1, 0 },
+	D3D12_RESOURCE_DESC halfDesc{ D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, size.x, size.y, 1, 1, DXGI_FORMAT_R32_FLOAT, { 1, 0 },
 		D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS };
 
 	if (!Ensure(device.Get(), frame.depth, halfDesc))
@@ -348,9 +532,9 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 		return false;
 
 	const uint32_t increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-	const uint32_t first = (halfPass.next++ % HalfPass::Sets) * 4;
-	auto cpu = halfPass.heap->GetCPUDescriptorHandleForHeapStart();
-	auto gpu = halfPass.heap->GetGPUDescriptorHandleForHeapStart();
+	const uint32_t first = (pass.next++ % pass.sets) * 4;
+	auto cpu = pass.heap->GetCPUDescriptorHandleForHeapStart();
+	auto gpu = pass.heap->GetGPUDescriptorHandleForHeapStart();
 	cpu.ptr += size_t(first) * increment;
 	gpu.ptr += uint64_t(first) * increment;
 
@@ -377,30 +561,30 @@ bool FrameGenerator::CaptureHalf(ID3D12GraphicsCommandList* cmdList, ID3D12Resou
 	view(frame.depth.Get(), DXGI_FORMAT_R32_FLOAT, true);
 	view(frame.mvecs.Get(), DXGI_FORMAT_R16G16_FLOAT, true);
 
-	const uint32_t constants[7] = { data.depth.base.x, data.depth.base.y, data.motionVectors.base.x,
-		data.motionVectors.base.y, size.x, size.y, depthInverted };
-	ID3D12DescriptorHeap* heaps[] = { halfPass.heap.Get() };
+	const uint32_t constants[11] = { data.depth.base.x, data.depth.base.y, data.motionVectors.base.x,
+		data.motionVectors.base.y, depthSize.x, depthSize.y, vectorSize.x, vectorSize.y, size.x, size.y, depthInverted };
+	ID3D12DescriptorHeap* heaps[] = { pass.heap.Get() };
 
 	Barrier(cmdList, depth, InputState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	Barrier(cmdList, mvecs, InputState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	Barrier(cmdList, frame.depth.Get(), XeFGInputState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	Barrier(cmdList, frame.mvecs.Get(), XeFGInputState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	cmdList->SetDescriptorHeaps(1, heaps);
-	cmdList->SetComputeRootSignature(halfPass.rootSignature.Get());
-	cmdList->SetPipelineState(halfPass.pipeline.Get());
-	cmdList->SetComputeRoot32BitConstants(0, 7, constants, 0);
+	cmdList->SetComputeRootSignature(pass.rootSignature.Get());
+	cmdList->SetPipelineState(pass.pipeline.Get());
+	cmdList->SetComputeRoot32BitConstants(0, (UINT)std::size(constants), constants, 0);
 	cmdList->SetComputeRootDescriptorTable(1, gpu);
-	cmdList->Dispatch((half.x + 7) / 8, (half.y + 7) / 8, 1);
+	cmdList->Dispatch((size.x + 7) / 8, (size.y + 7) / 8, 1);
 	Barrier(cmdList, depth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, InputState);
 	Barrier(cmdList, mvecs, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, InputState);
 	Barrier(cmdList, frame.depth.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, XeFGInputState);
 	Barrier(cmdList, frame.mvecs.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, XeFGInputState);
 
 	// The vectors are still in pixels of their source
-	data.motionVectorScale[0] *= (float)half.x / (float)size.x;
-	data.motionVectorScale[1] *= (float)half.y / (float)size.y;
-	data.depth = { nullptr, {}, half };
-	data.motionVectors = { nullptr, {}, half };
+	data.motionVectorScale[0] *= (float)size.x / (float)vectorSize.x;
+	data.motionVectorScale[1] *= (float)size.y / (float)vectorSize.y;
+	data.depth = { nullptr, {}, size };
+	data.motionVectors = { nullptr, {}, size };
 	return true;
 }
 
@@ -670,50 +854,146 @@ static void GetProjectionMatrix(const NGXParameter& params, bool depthInverted, 
 	memcpy(out, projection, sizeof(projection));
 }
 
-// XeFG's own XMX check decides whether the XMX network can be used, every other GPU gets the default network.
-static int32_t PickModel(ID3D12Device* device)
+// Whether an Intel GPU has XMX, by PCI device id (Mesa's iris_pci_ids.h and intel_device_info.c). cm: XeFG would run its CM
+// kernels on it, which takes no more than LSC: Meteor Lake and Arrow Lake S and U have that without XMX, everything
+// newer than this list surely has both. Without cm (Vulkan) the list decides
+static bool HasXmx(uint32_t device, bool cm)
 {
-	// The XMX network needs Intel's D3D12 driver extension, which Vulkan doesn't have
-	if (D3D12OnVk::IsDevice(device))
+	switch (device)
 	{
-		Plugin::xmx = Plugin::Xmx::Unsupported;
-		return XeFGModel;
+	case 0x7D40: case 0x7D41: case 0x7D45: case 0x7D55: case 0x7D60: case 0x7D67: case 0x7DD5:
+		return false;
+	case 0x7D51: case 0x7DD1:                       // Arrow Lake H
+	case 0x6420: case 0x64A0: case 0x64B0:          // Lunar Lake
+	case 0xFD80: case 0xFD81:                       // Wildcat Lake
+		return true;
+	default:
+		return cm || (device >= 0x5690 && device <= 0x56C2) || // Alchemist
+			(device >= 0xE200 && device <= 0xE2FF) ||          // Battlemage
+			(device >= 0xB080 && device <= 0xB0BF) ||          // Panther Lake
+			(device >= 0xD740 && device <= 0xD75F);            // Nova Lake
 	}
+}
 
-	static const bool xmx = [device]
+// XeFG's own check: whether it would run its CM kernels, models 15 and 17, on device
+static bool RunsCm(ID3D12Device* device)
+{
+	// They need Intel's D3D12 driver extension, which Vulkan doesn't have
+	if (D3D12OnVk::IsDevice(device))
+		return false;
+
+	static const bool runs = [device]
 		{
-			const bool supported = XeFG::AutoModel(device) == XeFGXmxModel;
-			Log::Info("XMX network supported: {}", supported);
-			Plugin::xmx = supported ? Plugin::Xmx::Supported : Plugin::Xmx::Unsupported;
+			// The probe goes by the adapter's vendor before it looks for Intel's extension
+			RealVendor::Scope realVendor(device);
+			std::scoped_lock lock(creation);
+			const bool supported = XeFG::AutoModel(device) == XeFGModels::Cm;
+			Log::Info("Models 15 and 17 (Intel's CM kernels) supported: {}", supported);
 			return supported;
 		}();
+	return runs;
+}
 
-	return xmx && Plugin::options.xmxNetwork ? XeFGXmxModel : XeFGModel;
+// The tab's choice as far as it can run here. Auto: 17 where XeFG runs CM kernels, whatever the count, so changing it
+// keeps the context. Else 18, only on Intel GPUs without XMX the multi frame network by XeFG's own rule above one
+// generated frame
+int32_t FrameGenerator::PickModel(uint32_t frameCount)
+{
+	const bool cm = RunsCm(device.Get());
+	const bool model16 = XeFGModel16::Available() && XeFGModel16::HasShaders();
+
+	if (!autoMultiFrame)
+	{
+		const uint32_t gpu = RealVendor::PciIds(device.Get());
+		const bool intel = gpu >> 16 == RealVendor::Intel;
+		const bool xmx = intel && HasXmx(gpu & 0xFFFF, cm);
+		autoMultiFrame = intel && !xmx;
+		Plugin::intel = intel;
+		Plugin::hasXmx = xmx;
+	}
+
+	Plugin::cmModels = cm;
+	Plugin::model16 = model16;
+
+	const int32_t option = Plugin::options.model;
+	const bool changed = std::exchange(pickedModel, option) != option;
+
+	// Everyone else doesn't miss it
+	if (!model16 && (*autoMultiFrame || option == XeFGModels::HlslMultiFrame))
+	{
+		static const bool logged = (Log::Info("Model 16 isn't available: it needs igxess_fg.dll of Intel's driver 101.8531 or "
+			"101.8626 next to this dll, and a known libxess_fg.dll"), true);
+		(void)logged;
+	}
+
+	const bool automatic = option == 0 || XeFGModels::Get(option).cm;
+
+	if (cm && option == XeFGModels::CmMultiFrame && !Plugin::ModelFailed(option))
+		return option;
+
+	if (cm && automatic && !Plugin::ModelFailed(XeFGModels::Cm))
+		return XeFGModels::Cm;
+
+	if (!model16)
+		return XeFGModels::Hlsl;
+
+	int32_t model = option;
+
+	if (automatic)
+	{
+		// Changing the network takes a new context, a visible hitch: Auto only does once the count asked for the other one
+		// in this many real frames in a row, so a count that keeps changing between 1 and 2 stays with what it has
+		constexpr uint32_t AutoAfter = 120;
+		model = *autoMultiFrame && frameCount > 1 ? XeFGModels::HlslMultiFrame : XeFGModels::Hlsl;
+
+		if (*autoMultiFrame && !changed && context && settings.model != model && !XeFGModels::Get(settings.model).cm &&
+			++otherNetwork < AutoAfter)
+			model = settings.model;
+		else
+			otherNetwork = 0;
+	}
+
+	if (model != XeFGModels::HlslMultiFrame)
+		return XeFGModels::Hlsl;
+
+	std::scoped_lock lock(creation);
+	return XeFGModel16::Prepare() ? XeFGModels::HlslMultiFrame : XeFGModels::Hlsl;
 }
 
 // int8 wave matrices only run the default network: on native D3D12 AMD's intrinsics or LinAlg, on Vulkan the network
 // port's cooperative matrix kernels; or on both the port's int8 dot product kernels, ahead of those where the device
-// prefers them
-static WaveMatrix::Path PickWaveMatrix(ID3D12Device* device, int32_t model, bool verifiedRdna4)
+// prefers them, or its CUDA kernels.
+// Auto on an NVIDIA GPU, on either API: the CUDA kernels where they run and haven't failed, else LinAlg where the
+// driver has it, else XeFG's own shaders. Only DLSSG_TO_XEFG_DOT=1 puts the dot products ahead of them, as on any GPU
+static WaveMatrix::Path PickWaveMatrix(ID3D12Device* device, int32_t model, bool verifiedRdna4 = false)
 {
 	using Plugin::Xmx;
 	using enum WaveMatrix::Path;
 
-	const bool cooperative = model == XeFGModel && D3D12OnVk::CooperativeMatrices(device);
-	const auto dot = model == XeFGModel ? D3D12OnVk::IntegerDotProducts(device) : D3D12OnVk::DotProducts::None;
+	const bool kernels = XeFGModels::Get(model).ownKernels;
+	const bool cooperative = kernels && D3D12OnVk::CooperativeMatrices(device);
+	const auto dot = kernels ? D3D12OnVk::IntegerDotProducts(device) : D3D12OnVk::DotProducts::None;
 	const auto picked = Plugin::ForApi(Plugin::options.waveMatrices, D3D12OnVk::IsDevice(device));
 	Plugin::vulkan = D3D12OnVk::IsDevice(device);
 	Plugin::cooperativeMatrices = cooperative ? Xmx::Supported : Xmx::Unsupported;
 	Plugin::dotProducts = dot != D3D12OnVk::DotProducts::None ? Xmx::Supported : Xmx::Unsupported;
 
-	if (model != XeFGModel || D3D12OnVk::IsDevice(device))
+	if (!kernels || D3D12OnVk::IsDevice(device))
 	{
+		// A D3D12OnVk device's CUDA kernels go through VK_NVX_binary_import
+		const bool cuda = kernels && D3D12OnVk::IsDevice(device) && NvCuda::Supported(device, 0);
+		// An NVIDIA GPU's cooperative matrices only run when they're picked: its kernels are the CUDA ones
+		const bool nvidia = D3D12OnVk::VendorId(device) == 0x10DE;
 		Plugin::amdIntrinsics = Xmx::Unsupported;
 		Plugin::linAlg = Xmx::Unsupported;
+		Plugin::cuda = cuda ? Xmx::Supported : Xmx::Unsupported;
 		switch (picked)
 		{
 		case Plugin::WaveMatrices::Auto:
-			return dot == D3D12OnVk::DotProducts::Preferred ? DotProduct : cooperative ? CooperativeMatrix : None;
+			return dot == D3D12OnVk::DotProducts::Preferred ? DotProduct : cuda && !NetworkPort::CudaFailed(device) ? Cuda
+				: cooperative && !nvidia ? CooperativeMatrix : None;
+		case Plugin::WaveMatrices::Cuda:
+			return cuda ? Cuda : None;
 		case Plugin::WaveMatrices::CooperativeMatrix:
 			return cooperative ? CooperativeMatrix : None;
 		case Plugin::WaveMatrices::DotProduct:
@@ -728,12 +1008,18 @@ static WaveMatrix::Path PickWaveMatrix(ID3D12Device* device, int32_t model, bool
 	Plugin::amdIntrinsics = support.amdIntrinsics ? Xmx::Supported : Xmx::Unsupported;
 	Plugin::linAlg = support.linAlg ? Xmx::Supported : Xmx::Unsupported;
 	Plugin::dotProducts = dots != D3D12OnVk::DotProducts::None ? Xmx::Supported : Xmx::Unsupported;
+	// On vkd3d-proton also where its Vulkan device runs them: picking them moves XeFG there (Exports.cpp)
+	Plugin::cuda = support.cuda || Plugin::vkd3dCuda ? Xmx::Supported : Xmx::Unsupported;
 
 	switch (picked)
 	{
 	case Plugin::WaveMatrices::Auto:
-		return dots == D3D12OnVk::DotProducts::Preferred ? DotProduct : support.amdIntrinsics ? AmdIntrinsics
-			: support.linAlg ? LinAlg : None;
+		// The dot products are only preferred on RDNA2, unless DLSSG_TO_XEFG_DOT=1 says so, and the intrinsics are
+		// AMD's: an NVIDIA GPU gets its CUDA kernels, then LinAlg
+		return dots == D3D12OnVk::DotProducts::Preferred ? DotProduct : support.cuda && !NetworkPort::CudaFailed(device) ? Cuda
+			: support.amdIntrinsics ? AmdIntrinsics : support.linAlg ? LinAlg : None;
+	case Plugin::WaveMatrices::Cuda:
+		return support.cuda ? Cuda : None;
 	case Plugin::WaveMatrices::AmdIntrinsics:
 		return support.amdIntrinsics ? AmdIntrinsics : None;
 	case Plugin::WaveMatrices::LinAlg:
@@ -752,13 +1038,23 @@ bool FrameGenerator::CreateContext(uint32_t count)
     // Navi 31 only needs descriptor space for the final compose. Keep SDK allocations intact.
     const bool poolUploads = reserveOutput && !NetworkPort::ReducedAcoSet(acoDevice.expected) &&
         settings.width == 3840 && settings.height == 2160 && settings.format == DXGI_FORMAT_R10G10B10A2_UNORM;
-    const bool prepareTextureHeap = count > 1 && poolUploads && settings.model == XeFGModel &&
+    const bool prepareTextureHeap = count > 1 && poolUploads && settings.model == XeFGModels::Hlsl &&
         settings.initFlags == XEFGD_INIT_FLAG_INVERTED_DEPTH && settings.uiMode == XEFGD_UI_MODE_AUTO;
     DirectOutput::InitTextureHeap textureHeap(prepareTextureHeap ? device.Get() : nullptr);
 	auto newContext = std::make_shared<Context>();
 
+	if (Hdr16() && !hdrPass.pipeline)
+	{
+		if (HRESULT hr = CreatePass(hdrPass, { HdrConvert, sizeof(HdrConvert) }, 2); FAILED(hr))
+		{
+			Log::Error("16-bit HDR: the pass that converts it for XeFG couldn't be created ({:X})", (uint32_t)hr);
+			return false;
+		}
+	}
+
 	// XeFG reads the adapter's vendor while creating its context and pipelines
 	RealVendor::Scope realVendor(device.Get());
+	std::scoped_lock lock(creation);
 
 	// Process wide, they also affect other XeFG contexts. Must happen before the context picks its model
 	XeFG::SetMaxInterpolatedFrames(MaxFrames);
@@ -774,21 +1070,34 @@ bool FrameGenerator::CreateContext(uint32_t count)
 
 	xefgd_init_params_t initParams{};
 	initParams.outputResolution = { settings.width, settings.height };
-	initParams.backBufferFormat = settings.format;
+	initParams.backBufferFormat = XeFGFormat();
 	initParams.initFlags = settings.initFlags;
 	initParams.maxInterpolatedFrames = MaxFrames;
 	initParams.uiMode = settings.uiMode;
 
-	Log::Info("Creating XeFG context: {}x{}, format: {}, flags: {:X}, ui mode: {}, model: {}", settings.width,
-		settings.height, (uint32_t)settings.format, settings.initFlags, settings.uiMode, settings.model);
+	Log::Info("Creating XeFG context: {}x{}, format: {}{}, flags: {:X}, ui mode: {}, model: {}", settings.width,
+		settings.height, (uint32_t)XeFGFormat(), Hdr16() ? " (HDR10, converted from and to 16-bit HDR)" : "",
+		settings.initFlags, settings.uiMode, settings.model);
 
-	// Init creates the network's pipelines
-	const WaveMatrix::Scope waveMatrix(settings.waveMatrix, settings.width, settings.height);
+	const auto uploads = static_cast<XmxUploads::Mode>(Plugin::options.xmxUploads.load());
+	const bool cm = XeFGModels::Get(settings.model).cm;
+	Diagnostics::ContextCreated(settings.model, cm, uploads);
+	if (cm)
+		newContext->uploads = std::make_unique<XmxUploads::Context>(device.Get(), uploads);
+
+	// Of the CM networks only the HLSL passes come by the hooks
+	if (XeFGModels::Get(settings.model).cm)
+		WaveMatrix::HookPipelines(device.Get());
+
+	// Init creates the network's pipelines. Model 16's stay XeFG's own, whatever it shares with the others
+	std::optional<WaveMatrix::Scope> ownPipelines;
+	if (settings.model != XeFGModels::HlslMultiFrame)
+		ownPipelines.emplace();
 
     DirectOutput::Scope outputHeaps(reserveOutput);
     outputHeaps.textureHeap = prepareTextureHeap ? &textureHeap : nullptr;
-	DirectOutput::InitUploads uploads{device.Get()};
-	outputHeaps.uploads = poolUploads ? &uploads : nullptr;
+	DirectOutput::InitUploads directUploads{device.Get()};
+	outputHeaps.uploads = poolUploads ? &directUploads : nullptr;
 	if (auto result = XeFG::Init(newContext->handle, initParams); result != XEFGD_RESULT_SUCCESS)
 	{
 		Log::Error("XeFG Init error: {}", result);
@@ -799,7 +1108,10 @@ bool FrameGenerator::CreateContext(uint32_t count)
 	return true;
 }
 
-void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params, ID3D12Resource* outputReal)
+// besideLastSet: cmdList is a capture list that may run on the GPU beside the last set's evaluations. cooperative: the
+// set's later evaluations read the real frame from the dll's copy
+void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params,
+	uint32_t frameCount, bool besideLastSet, bool cooperative)
 {
 	static bool warnedCameraMotion = false;
 	if (params.GetOr<uint32_t>("DLSSG.CameraMotionIncluded", 1) == 0 && !std::exchange(warnedCameraMotion, true))
@@ -809,6 +1121,13 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	auto hudless = params.GetOr<ID3D12Resource*>("DLSSG.HUDLess", nullptr);
 	Plugin::hudlessProvided = hudless != nullptr;
 
+	// XeFG doesn't get it while it interpolates the UI, but Cleaner UI finds the UI by it
+	const auto bare = Plugin::options.uiInterpolation && Plugin::options.cleanUi && Plugin::options.sharpBlend &&
+		hudless != backbuffer ? hudless : nullptr;
+
+	if (Plugin::options.uiInterpolation)
+		hudless = nullptr;
+
 	auto depth = params.GetOr<ID3D12Resource*>("DLSSG.Depth", nullptr);
 	auto mvecs = params.GetOr<ID3D12Resource*>("DLSSG.MVecs", nullptr);
 	auto output = params.GetOr<ID3D12Resource*>("DLSSG.OutputInterpolated", nullptr);
@@ -816,11 +1135,8 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const auto backend = NetworkPort::EnvironmentBackend();
 	const bool requested = backend == NetworkPort::BackendOverride::Dedicated ||
 		(backend == NetworkPort::BackendOverride::None && Plugin::options.dedicatedAco);
-	const bool portEnabled = Plugin::options.networkPort && !NetworkPort::DisabledByEnvironment();
+	const bool portEnabled = !NetworkPort::DisabledByEnvironment();
 	const bool wantAco = portEnabled && requested;
-	const bool realAliasesInput = outputReal == backbuffer || outputReal == hudless || outputReal == depth || outputReal == mvecs;
-	if (Plugin::options.uiInterpolation)
-		hudless = nullptr;
 
 	const bool depthInverted = params.GetOr<uint32_t>("DLSSG.DepthInverted", 0) != 0;
 
@@ -829,12 +1145,23 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	wanted.width = (uint32_t)outputDesc.Width;
 	wanted.height = outputDesc.Height;
 	wanted.format = TypedFormat(outputDesc.Format);
+
+	// XeFG tells the UI by comparing the two colors, in the same encoding
+	if (hudless && wanted.format == DXGI_FORMAT_R16G16B16A16_FLOAT && !IsHdr16Color(hudless->GetDesc()))
+	{
+		static const bool logged = (Log::Warn("The HUDless color's format {} isn't 16-bit HDR like the back buffer's, it's "
+			"left out", (uint32_t)hudless->GetDesc().Format), true);
+		(void)logged;
+		hudless = nullptr;
+	}
+
 	wanted.initFlags = (depthInverted ? XEFGD_INIT_FLAG_INVERTED_DEPTH : 0) |
 		(params.GetOr<uint32_t>("DLSSG.MvecJittered", 0) ? XEFGD_INIT_FLAG_JITTERED_MV : 0);
 	wanted.uiMode = hudless ? XEFGD_UI_MODE_BACKBUFFER_HUDLESS : XEFGD_UI_MODE_AUTO;
-	wanted.model = PickModel(device.Get());
+	wanted.model = PickModel(frameCount);
 	using NetworkPort::AcoSupport;
 	wanted.waveMatrix = PickWaveMatrix(device.Get(), wanted.model, wantAco && acoDevice.support == AcoSupport::Known);
+	wanted.rdna4Shaders = Plugin::options.rdna4Shaders;
 	portPath = portEnabled ? wanted.waveMatrix : WaveMatrix::Path::None;
 	const auto matrices = Plugin::ForApi(Plugin::options.waveMatrices, false);
 	const bool amdRequested = matrices == Plugin::WaveMatrices::Auto || matrices == Plugin::WaveMatrices::AmdIntrinsics;
@@ -844,7 +1171,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		const auto& sdk = XeFG::Library();
 		if (!sdk.knownBuild || sdk.major != 1 || sdk.minor != 3 || sdk.patch != 1)
 			block = "Navi 31 ACO requires a recognized XeFG 1.3.1 build.";
-		else if (wanted.model != XeFGModel)
+		else if (wanted.model != XeFGModels::Hlsl)
 			block = "Navi 31 ACO requires the default XeFG network.";
 		else if (!SupportedAcoOutput(wanted.width, wanted.height))
 			block = "Unsupported Navi 31 ACO output resolution.";
@@ -857,7 +1184,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		// rectangles and flags can still use the network with SDK image passes.
 	}
 	if (!block && acoDevice.support == AcoSupport::NeedsTest && portEnabled && (requested || backend == NetworkPort::BackendOverride::Other) &&
-		wanted.model == XeFGModel && amdRequested && !WaveMatrix::DisabledByEnvironment())
+		wanted.model == XeFGModels::Hlsl && amdRequested && !WaveMatrix::DisabledByEnvironment())
 	{
 		acoDevice.support = NetworkPort::TestAcoDevice(device.Get());
 		block = NetworkPort::AcoBlockReason(acoDevice.support);
@@ -877,21 +1204,13 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (wanted.outputHooks && !settings.outputHooks)
 		WaveMatrix::EnableAcoHooks(device.Get());
 
-	// Decide whether to skip the real copy only after the device tests and path selection.
-	if (wanted.dedicatedAco && outputReal == output && output != backbuffer)
-		outputReal = nullptr;
-	if (outputReal && (!wanted.dedicatedAco || realAliasesInput))
-	{
-		Copy(cmdList, outputReal, OutputState, backbuffer, BackbufferState);
-		outputReal = nullptr;
-	}
 	acoReason = NetworkPort::DisabledByEnvironment() ? "Network port disabled by DLSSG_TO_XEFG_PORT=0." :
 		backend == NetworkPort::BackendOverride::Other ? "The startup environment overrides the menu." :
 		WaveMatrix::DisabledByEnvironment() ? "Wave matrices disabled by DLSSG_TO_XEFG_WMMA=0." :
 		!portEnabled ? "Network port is disabled." :
 		block ? block :
 		!requested ? "Dedicated ACO is disabled in Settings." :
-		wanted.model != XeFGModel ? "ACO needs the default XeFG network." :
+		wanted.model != XeFGModels::Hlsl ? "ACO needs the default XeFG network." :
 		!wanted.dedicatedAco ? "AMD intrinsics are unavailable or another matrix path is selected." : nullptr;
 
 	const bool debug = Plugin::options.debugLines;
@@ -914,49 +1233,79 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			DeferredDestroy::Add(std::move(context));
 	}
 
-    if (!context && !createFailed)
-    {
-        createFailed = !CreateContext(count);
-        auto desc = outputDesc;
-        desc.Format = settings.format;
-        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        const auto& sdk = XeFG::Library();
-        if (context && settings.dedicatedAco && sdk.knownBuild && sdk.major == 1 && sdk.minor == 3 && sdk.patch == 1 &&
-            count > 1 && IsStandardPrivateOutput(desc) && settings.model == XeFGModel &&
-            settings.uiMode == XEFGD_UI_MODE_AUTO && settings.initFlags == XEFGD_INIT_FLAG_INVERTED_DEPTH)
-        {
-            try
-            {
-                context->pendingOutputs = std::async(std::launch::async, [owner = device, desc, count]
-                {
-                    Context::Outputs targets{};
-                    D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
-                    for (uint32_t i = 0; i < count; ++i)
-                    {
-                        if (FAILED(owner->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, OutputState,
-                            nullptr, IID_PPV_ARGS(&targets[i]))))
-                            break;
-                        targets[i]->SetName(L"dlssg-to-xefg output");
-                    }
-                    return targets;
-                });
-            }
-            catch (const std::system_error&) {}
-            catch (const std::bad_alloc&) {}
-        }
-    }
+	if (!context && !createFailed)
+	{
+		createFailed = !CreateContext(count);
+
+		// Where only the network can't start the next simpler one runs from now on: 15 needs Intel's extension like 17, and
+		// 16 is put together at runtime
+		std::vector<int32_t> failed;
+		while (createFailed && settings.model != XeFGModels::Hlsl)
+		{
+			failed.push_back(settings.model);
+			settings.model = settings.model == XeFGModels::CmMultiFrame && !Plugin::ModelFailed(XeFGModels::Cm) ? XeFGModels::Cm
+				: XeFGModels::Hlsl;
+			settings.waveMatrix = PickWaveMatrix(device.Get(), settings.model);
+			createFailed = !CreateContext(count);
+		}
+
+		if (createFailed)
+			settings = wanted;
+		else
+		{
+			for (int32_t model : failed)
+			{
+				Log::Warn("Model {} couldn't start, model {} runs instead from now on", model, settings.model);
+				if (model == XeFGModels::HlslMultiFrame)
+					XeFGModel16::Disable();
+				else
+					Plugin::SetModelFailed(model);
+			}
+
+			auto desc = outputDesc;
+			desc.Format = XeFGFormat();
+			desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+			const auto& sdk = XeFG::Library();
+			if (context && settings.dedicatedAco && sdk.knownBuild && sdk.major == 1 && sdk.minor == 3 && sdk.patch == 1 &&
+				count > 1 && IsStandardPrivateOutput(desc) && settings.model == XeFGModels::Hlsl &&
+				settings.uiMode == XEFGD_UI_MODE_AUTO && settings.initFlags == XEFGD_INIT_FLAG_INVERTED_DEPTH)
+			{
+				try
+				{
+					context->pendingOutputs = std::async(std::launch::async, [owner = device, desc, count]
+					{
+						Context::Outputs targets{};
+						D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
+						for (uint32_t i = 0; i < count; ++i)
+						{
+							if (FAILED(owner->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, OutputState,
+								nullptr, IID_PPV_ARGS(&targets[i]))))
+								break;
+							targets[i]->SetName(L"dlssg-to-xefg output");
+						}
+						return targets;
+					});
+				}
+				catch (const std::system_error&) {}
+				catch (const std::bad_alloc&) {}
+			}
+		}
+	}
 
 	if (!context)
-	{
-		if (outputReal) Copy(cmdList, outputReal, OutputState, backbuffer, BackbufferState);
 		return;
-	}
 
 	XeFG::SetDebugLines(debugLines);
 
-	context->current ^= 1;
+	// The real frame goes where the last set's evaluations don't read: not the current one, and beside them not the
+	// previous one either. Otherwise the first two take turns
+	uint32_t next = 0;
+	while (next == context->current || (besideLastSet && next == context->previous))
+		next++;
+
+	context->previous = std::exchange(context->current, next);
 	auto& frame = context->frames[context->current];
-	auto& previous = context->frames[context->current ^ 1];
+	auto& previous = context->frames[context->previous];
 
 	frame.luma.ready = false;
 	auto& data = frame.data;
@@ -972,33 +1321,75 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (data.motionVectorScale[0] == 0.0f || data.motionVectorScale[1] == 0.0f)
 		data.motionVectorScale[0] = data.motionVectorScale[1] = 1.0f;
 
-	bool captured = PrepareCapture(device.Get(), backbuffer, frame.backbuffer);
-	frame.cameraR10 = captured && !hudless && frame.backbuffer->GetDesc().Format == DXGI_FORMAT_R10G10B10A2_UNORM;
+	bool captured = CaptureColor(cmdList, backbuffer, BackbufferState, data.backBuffer.base, frame.backbuffer,
+		frame.exactBackbuffer, cooperative);
+	frame.cameraR10 = captured && !hudless && !Hdr16() && frame.backbuffer &&
+		frame.backbuffer->GetDesc().Format == DXGI_FORMAT_R10G10B10A2_UNORM;
 
-	const bool halfUsable = HalfUsable(depth, mvecs, data);
-	Plugin::halfInputsUsable = halfUsable;
+	const bool inputPasses = XeFGModels::Get(settings.model).smallInputs;
 
-	// XeFG splats at the motion vectors' size where they are smaller than the output, an upscaler's as much as halved
-	// ones, and its own splat loses edges there (shaders/XeFGSplatPadded.hlsl)
-	const bool smallInputs = data.motionVectors.size.x < data.backBuffer.size.x &&
-		data.motionVectors.size.y < data.backBuffer.size.y;
-	frame.halved = halfUsable && timedHalf && CaptureHalf(cmdList, depth, mvecs, depthInverted, frame);
-	frame.padSplat = frame.halved || smallInputs;
+	const auto sameSize = [&data]
+		{
+			return data.depth.size.x == data.motionVectors.size.x && data.depth.size.y == data.motionVectors.size.y;
+		};
 
-	if (!frame.halved)
+	if (!sameSize())
 	{
-		captured &= PrepareCapture(device.Get(), depth, frame.depth, true);
-		captured &= PrepareCapture(device.Get(), mvecs, frame.mvecs);
+		// One of them may be said to be larger than its texture
+		const auto clamp = [](xefgd_resource_t& region, const D3D12_RESOURCE_DESC& desc)
+			{
+				if (region.base.x < desc.Width && region.base.y < desc.Height)
+					region.size = { (std::min)(region.size.x, (uint32_t)desc.Width - region.base.x),
+						(std::min)(region.size.y, desc.Height - region.base.y) };
+			};
+		clamp(data.depth, depth->GetDesc());
+		clamp(data.motionVectors, mvecs->GetDesc());
 	}
 
-	PrepareCapture(device.Get(), hudless, frame.hudless);
-	CopyInputs(cmdList, {{{backbuffer, frame.backbuffer.Get(), BackbufferState},
-		{depth, frame.halved ? nullptr : frame.depth.Get(), InputState},
-		{mvecs, frame.halved ? nullptr : frame.mvecs.Get(), InputState},
-		{hudless, frame.hudless.Get(), InputState}}}, portPath == WaveMatrix::Path::AmdIntrinsics, outputReal);
+	const auto outputSize = data.backBuffer.size;
+	frame.resized = inputPasses && Plugin::options.halfInputs && HalfUsable(depth, mvecs, data) &&
+		CaptureInputs(cmdList, depth, mvecs, depthInverted, { (outputSize.x + 1) / 2, (outputSize.y + 1) / 2 }, frame);
 
+	// XeFG turns down a frame with depth and motion vectors of different sizes, like an upscaler's depth with motion vectors
+	// of the output's size: both at the smaller one per axis, as far as the pass lowers the depth
+	if (!frame.resized && !sameSize())
+	{
+		const auto d = data.depth.size, v = data.motionVectors.size;
+		const xefgd_2d_t common{ (std::max)((std::min)(d.x, v.x), (d.x + 1) / 2), (std::max)((std::min)(d.y, v.y), (d.y + 1) / 2) };
+		frame.resized = !InputsPass(depth).failed && InputsReadable(depth, mvecs) &&
+			CaptureInputs(cmdList, depth, mvecs, depthInverted, common, frame);
+
+		static bool logged = false;
+		if (!std::exchange(logged, true))
+			Log::Info("Depth {}x{} and motion vectors {}x{}: {}", d.x, d.y, v.x, v.y, frame.resized
+				? std::format("both get {}x{}", common.x, common.y) : "they can't be given the same size, XeFG doesn't take them");
+	}
+
+	// XeFG splats at the motion vectors' size where they are smaller than the output, an upscaler's as much as lowered
+	// ones, and its own splat loses edges there (shaders/XeFGSplatPadded.hlsl)
+	frame.padSplat = inputPasses && data.motionVectors.size.x < outputSize.x && data.motionVectors.size.y < outputSize.y;
+
+	if (!frame.resized)
+	{
+		captured &= Capture(device.Get(), cmdList, depth, InputState, frame.depth, true);
+		captured &= Capture(device.Get(), cmdList, mvecs, InputState, frame.mvecs);
+	}
 	if (hudless)
 		data.hudlessColor = Subrect(params, "HUDLess", hudless);
+
+	CaptureColor(cmdList, hudless, InputState, data.hudlessColor.base, frame.hudless, frame.exactHudless, false);
+
+	// Only a whole one of the output's size, whose pixels are the shown ones'
+	frame.bareValid = false;
+	if (bare && !data.backBuffer.base.x && !data.backBuffer.base.y && data.backBuffer.size.x == settings.width &&
+		data.backBuffer.size.y == settings.height)
+	{
+		const auto region = Subrect(params, "HUDLess", bare);
+		const auto desc = bare->GetDesc();
+		if (desc.Width == settings.width && desc.Height == settings.height && !region.base.x && !region.base.y &&
+			region.size.x == settings.width && region.size.y == settings.height)
+			frame.bareValid = CaptureColor(cmdList, bare, InputState, {}, frame.bare, frame.exactHudless, false);
+	}
 
 	if (!captured)
 		data.backBuffer = data.depth = data.motionVectors = data.hudlessColor = {};
@@ -1015,16 +1406,16 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	data.jitterOffset[0] = params.GetOr("DLSSG.JitterOffsetX", 0.0f);
 	data.jitterOffset[1] = params.GetOr("DLSSG.JitterOffsetY", 0.0f);
 
-	const bool reset = params.GetOr<uint32_t>("DLSSG.Reset", 0) != 0;
+	const bool reset = !previous.valid || params.GetOr<uint32_t>("DLSSG.Reset", 0) != 0;
 	data.resetHistory = reset;
 
 	// XeFG needs both frames to have hudless or neither
-	context->pairValid = captured && previous.valid && !reset && (frame.hudless != nullptr) == (previous.hudless != nullptr);
+	context->pairValid = captured && !reset && (frame.hudless != nullptr) == (previous.hudless != nullptr);
 	frame.valid = captured;
 }
 
 FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output, bool distinct,
-	uint32_t frameIndex, uint32_t frameCount, float time)
+	D3D12_RESOURCE_DESC outputDesc, uint32_t frameIndex, uint32_t frameCount, float time)
 {
 	phaseInfo = {};
 	if (!context || !context->pairValid)
@@ -1034,18 +1425,25 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	}
 
 	aco = NetworkPort::AcoStatus::Waiting;
-	auto outputDesc = output->GetDesc();
 	const auto supplied = outputDesc;
-	outputDesc.Format = settings.format;
+	outputDesc.Format = XeFGFormat();
 	outputDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 
-    if (context->pendingOutputs.valid())
-    {
-        auto prepared = context->pendingOutputs.get();
-        if (IsStandardPrivateOutput(outputDesc))
-            for (uint32_t i = 0; i < frameCount; ++i)
-                context->outputs[i] = std::move(prepared[i]);
-    }
+	if (context->pendingOutputs.valid())
+	{
+		auto prepared = context->pendingOutputs.get();
+		if (IsStandardPrivateOutput(outputDesc))
+			for (uint32_t i = 0; i < frameCount; ++i)
+				context->outputs[i] = std::move(prepared[i]);
+	}
+
+	const auto uploads = context->uploads.get();
+	if (uploads && frameIndex == 1)
+		uploads->BeginSet();
+
+	// A test: another time in every pair gives the XMX networks new constants in every pair
+	if (uploads && Plugin::options.xmxTimeTest && XeFG::SupportsTime())
+		time = uploads->Sets() % 2 ? 0.45f : 0.55f;
 
 	for (uint32_t i = 0; i < frameCount; i++)
 	{
@@ -1069,7 +1467,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		};
 
 	xefgd_exec_params_t params{};
-	fill(context->frames[context->current ^ 1], params.prev);
+	const auto &older = context->frames[context->previous], &newer = context->frames[context->current];
+	fill(context->frames[context->previous], params.prev);
 	fill(context->frames[context->current], params.next);
 
 	// XeFG wants the same array for every frame of a pair
@@ -1085,22 +1484,28 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 
 	// The network port records its own kernels for the parts of XeFG's network it has, and scales the flows of the
 	// default network to a chosen time
-	const bool scaleFlows = settings.model == XeFGModel;
+	const auto& model = XeFGModels::Get(settings.model);
+	// The network's flow nets are CM kernels, or for development pass for ones
+	// The time test is about the constants XeFG's own times take, which scaled flows would leave out
+	const bool cmFlows = Plugin::options.cmFlows && XeFG::SupportsTime() && model.scaledFlows &&
+		(model.cm || NetworkPort::CmFlowsOnHlsl()) && !(uploads && Plugin::options.xmxTimeTest);
+	const bool scaleFlows = model.scaledFlows && (!model.cm || cmFlows);
 
 	// XeFG's own times above 4X (fifths and sixths) are as much outside what its flow nets place well as a chosen one,
 	// computed the way XeFG does. At 3X and 4X the tab's switch decides: XeFG's own times, or 0.5 as well. Wherever the
 	// nets run at 0.5 the generated frames of a pair share them
 	constexpr uint32_t XeFGOwnFrames = 3;
 	const bool ownTimes = time <= 0.0f && frameCount <= XeFGOwnFrames;
-	const bool middle = !ownTimes || (frameCount > 1 && timedShare);
-	const float flowTime = !middle ? 0.0f : time > 0.0f ? time : (float)frameIndex * (1.0f / (float)(frameCount + 1));
+	const bool middle = !ownTimes || (frameCount > 1 && Plugin::options.shareFlows);
+	const float frameTime = time > 0.0f ? time : (float)frameIndex * (1.0f / (float)(frameCount + 1));
+	const float flowTime = middle ? frameTime : 0.0f;
 
 	// This XeFG build consumes only RGB from the third reprojection surface.
 	const auto& sdk = XeFG::Library();
 	auto mark = NetworkPort::ColorMark::None;
 	if (settings.format == DXGI_FORMAT_R10G10B10A2_UNORM &&
 		sdk.knownBuild && sdk.major == 1 && sdk.minor == 3 && sdk.patch == 1)
-		mark = context->frames[0].cameraR10 && context->frames[1].cameraR10 ?
+		mark = older.cameraR10 && newer.cameraR10 ?
 			NetworkPort::ColorMark::WithCamera : NetworkPort::ColorMark::Reprojected;
 	auto fullInput = [](const xefgd_resource_t& r, uint32_t w, uint32_t h) {
 		return r.base.x == 0 && r.base.y == 0 && r.size.x == w && r.size.y == h;
@@ -1158,7 +1563,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		TypedFormat(params.prev.backBuffer.pResource->GetDesc().Format) != settings.format ||
 		TypedFormat(params.next.backBuffer.pResource->GetDesc().Format) != settings.format ? "Input and output formats differ." :
 		debugLines ? "XeFG debug lines are enabled." :
-		context->frames[0].halved || context->frames[1].halved ? "Half-resolution input conversion is active." :
+		older.resized || newer.resized ? "Half-resolution input conversion is active." :
 		native ? "Native-resolution motion vectors use a different XeFG feature shader." :
 		!supportedOutput ? "Unsupported output resolution." :
 		!scaled(rw, rh) || !scaled(prevSize.x, prevSize.y) ? "Unsupported depth / motion-vector scale." :
@@ -1168,11 +1573,27 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		nullptr;
 	if (dedicatedAco)
 		acoReason = imageReason;
-	const bool nativeImages = !imageReason && settings.model == XeFGModel;
-	if (!NetworkPort::Begin(cmdList, portPath, scaleFlows ? flowTime : 0.0f, dedicatedAco,
+	const bool nativeImages = !imageReason && settings.model == XeFGModels::Hlsl;
+
+	// At 2X the only frame is the middle one, as XeFG runs it
+	const bool runCmFlows = cmFlows && (frameCount > 1 || frameTime != 0.5f);
+	if (runCmFlows)
+	{
+		// At 0.5 whatever the switch says, which then only decides whether they're shared: XeFG writes the constant
+		// buffers these nets have their time in on the command list, whenever it changes. So it doesn't, not even with
+		// the count
+		if (const float netTime = NetworkPort::BeginCm(cmdList, frameTime,
+			{ frameCount > 1 && middle ? context.get() : nullptr, frameIndex == 1 },
+			context->frames[context->current].padSplat);
+			netTime > 0.0f)
+			time = netTime;
+	}
+	else if (!NetworkPort::Begin(cmdList, portPath, scaleFlows ? flowTime : 0.0f, dedicatedAco,
 		{ scaleFlows && frameCount > 1 ? context.get() : nullptr, frameIndex == 1 },
-		context->frames[context->current].padSplat, mark, nativeImages, params.next.backBuffer.pResource,
-		context->outputs[frameIndex-1].Get()))
+		context->frames[context->current].padSplat, model.sharpBlend && Plugin::options.sharpBlend && !nativeImages,
+		older.bareValid && newer.bareValid ? NetworkPort::Bare{ older.bare.Get(), newer.bare.Get(), frameIndex == 1 } :
+		NetworkPort::Bare{},
+		mark, nativeImages, params.next.backBuffer.pResource, context->outputs[frameIndex - 1].Get()))
 	{
 		aco = NetworkPort::AcoStatus::Failed;
 		acoReason = portPath != WaveMatrix::Path::AmdIntrinsics ?
@@ -1180,6 +1601,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		context->pairValid = false;
 		return InterpolateResult::Failed;
 	}
+
 	const bool canRedirect = distinct &&
 		supplied.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && supplied.Format == settings.format &&
 		supplied.Width == settings.width && supplied.Height == settings.height &&
@@ -1187,7 +1609,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		(supplied.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
 	// Navi 31 can redirect a full final compose only. Keep the SDK's private
 	// output array available for scene cuts, missing views and incompatible phases.
-	const bool useOutputHooks = settings.outputHooks && nativeImages;
+	const bool useOutputHooks = !runCmFlows && settings.outputHooks && nativeImages;
 	// Fusion can write to the SDK's private target without reserving direct-output views.
 	// At 2x there is one phase. Keep the same timing and share-option gate as
 	// the other multipliers, even though there is no later phase to reuse flow.
@@ -1198,7 +1620,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const bool cellTail = !navi31 && frameCount == 3 && timedShare && time == 0.0f &&
 		inverted && tenBit && prevSize.x == rw && prevSize.y == rh &&
 		((w == 3440 && h == 1440 && rw == 2293 && rh == 960));
-	const bool fuseTail = (navi31 ? settings.navi31TailFusion && nativeImages : (uhd || qhdTail || cellTail) && useOutputHooks) &&
+	const bool fuseTail = !runCmFlows &&
+		(navi31 ? settings.navi31TailFusion && nativeImages : (uhd || qhdTail || cellTail) && useOutputHooks) &&
 		settings.uiMode == XEFGD_UI_MODE_AUTO && mark == NetworkPort::ColorMark::WithCamera && !debugLines;
 	DirectOutput::Scope direct(useOutputHooks || fuseTail, useOutputHooks && canRedirect ? output : nullptr);
 	direct.fuseTail = fuseTail;
@@ -1209,46 +1632,48 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	direct.outputIndex = frameIndex - 1;
 	if (frameIndex == 1 && mark == NetworkPort::ColorMark::WithCamera && useOutputHooks && !navi31)
 	{
-		direct.previousLuma = &context->frames[context->current ^ 1].luma;
+		direct.previousLuma = &context->frames[context->previous].luma;
 		direct.currentLuma = &context->frames[context->current].luma;
 	}
 	const auto describe = [](const xefgd_resource_t& t) {
-        if (!t.pResource) return std::string("absent");
-        auto desc = t.pResource->GetDesc();
-        return std::format("{}x{} fmt{} rect {},{}+{}x{}", desc.Width, desc.Height, UINT(desc.Format),
-            t.base.x, t.base.y, t.size.x, t.size.y);
-    };
-    const auto& prev = context->frames[context->current ^ 1];
-    const auto& next = context->frames[context->current];
-    auto route = std::format("dedicated={} nativeImages={} prevSupported={} nextSupported={} prevCameraR10={} nextCameraR10={} prevHalf={} nextHalf={} distinct={} output={}x{} fmt{} flags{:X} scope={} fuseEligible={} debug={}",
-        dedicatedAco, dedicatedAco && nativeImages, prevSupported, nextSupported, prev.cameraR10, next.cameraR10, prev.halved, next.halved,
-        distinct, supplied.Width, supplied.Height, UINT(supplied.Format), UINT(supplied.Flags), DirectOutput::Scope::current == &direct,
-        direct.fuseTail, debugLines);
+		if (!t.pResource) return std::string("absent");
+		auto desc = t.pResource->GetDesc();
+		return std::format("{}x{} fmt{} rect {},{}+{}x{}", desc.Width, desc.Height, UINT(desc.Format),
+			t.base.x, t.base.y, t.size.x, t.size.y);
+	};
+	auto route = std::format("dedicated={} nativeImages={} prevSupported={} nextSupported={} prevCameraR10={} nextCameraR10={} prevHalf={} nextHalf={} distinct={} output={}x{} fmt{} flags{:X} scope={} fuseEligible={} debug={}",
+		dedicatedAco, dedicatedAco && nativeImages, prevSupported, nextSupported, older.cameraR10, newer.cameraR10, older.resized, newer.resized,
+		distinct, supplied.Width, supplied.Height, UINT(supplied.Format), UINT(supplied.Flags), DirectOutput::Scope::current == &direct,
+		direct.fuseTail, debugLines);
 	if (acoReason) route += std::format(" reason={}", acoReason);
-    auto &last = context->lastRoute[frameIndex-1];
-    const auto detail = [&](const char* reason) {
-        Log::Info("YYSLS-DIAG {} phase={}/{} {} prev[bb {} depth {} mv {}] next[bb {} depth {} mv {}] prevFwd=({},{},{}) nextFwd=({},{},{}) reset={}/{} motionScalePrev=({},{}) motionScaleNext=({},{}) jitterPrev=({},{}) jitterNext=({},{})",
-            reason, frameIndex, frameCount, route, describe(params.prev.backBuffer), describe(params.prev.depth), describe(params.prev.motionVectors),
-            describe(params.next.backBuffer), describe(params.next.depth), describe(params.next.motionVectors),
-            params.prev.viewMatrix[2],params.prev.viewMatrix[6],params.prev.viewMatrix[10],
-            params.next.viewMatrix[2],params.next.viewMatrix[6],params.next.viewMatrix[10],params.prev.resetHistory,params.next.resetHistory,
-            params.prev.motionVectorScale[0],params.prev.motionVectorScale[1],params.next.motionVectorScale[0],params.next.motionVectorScale[1],
-            params.prev.jitterOffset[0],params.prev.jitterOffset[1],params.next.jitterOffset[0],params.next.jitterOffset[1]);
-    };
-    if ((last != route || (frameIndex==1 && !context->loggedRoutes)) && context->loggedRoutes < 48) {
-        last = route; ++context->loggedRoutes; detail("route");
-    }
-    auto result = XeFG::Execute(context->handle, cmdList, params, time);
+	auto& last = context->lastRoute[frameIndex - 1];
+	const auto detail = [&](const char* reason) {
+		Log::Info("YYSLS-DIAG {} phase={}/{} {} prev[bb {} depth {} mv {}] next[bb {} depth {} mv {}] prevFwd=({},{},{}) nextFwd=({},{},{}) reset={}/{} motionScalePrev=({},{}) motionScaleNext=({},{}) jitterPrev=({},{}) jitterNext=({},{})",
+			reason, frameIndex, frameCount, route, describe(params.prev.backBuffer), describe(params.prev.depth), describe(params.prev.motionVectors),
+			describe(params.next.backBuffer), describe(params.next.depth), describe(params.next.motionVectors),
+			params.prev.viewMatrix[2], params.prev.viewMatrix[6], params.prev.viewMatrix[10],
+			params.next.viewMatrix[2], params.next.viewMatrix[6], params.next.viewMatrix[10], params.prev.resetHistory, params.next.resetHistory,
+			params.prev.motionVectorScale[0], params.prev.motionVectorScale[1], params.next.motionVectorScale[0], params.next.motionVectorScale[1],
+			params.prev.jitterOffset[0], params.prev.jitterOffset[1], params.next.jitterOffset[0], params.next.jitterOffset[1]);
+	};
+	if ((last != route || (frameIndex == 1 && !context->loggedRoutes)) && context->loggedRoutes < 48) {
+		last = route; ++context->loggedRoutes; detail("route");
+	}
+	const auto result = [&]
+		{
+			const XmxUploads::Scope scope(uploads, cmdList);
+			return XeFG::Execute(context->handle, cmdList, params, time);
+		}();
 	aco = NetworkPort::End(result == XEFGD_RESULT_SUCCESS, frameIndex, frameCount, phaseInfo);
 	phaseInfo.direct = direct.written;
 	if (aco == NetworkPort::AcoStatus::Dedicated && useOutputHooks && !direct.written)
 		acoReason = !canRedirect ? "Output cannot be used as a direct UAV." : "No direct output view available. Using a copy.";
 	if (aco == NetworkPort::AcoStatus::NetworkOnly && !acoReason)
 		acoReason = "Could not verify every image pass for this phase.";
-    if (aco == NetworkPort::AcoStatus::Failed) {
-        Log::Info("YYSLS-DIAG failed-evaluate SDK result={} nativeStatus={} internalTarget={} directWritten={}", int(result), int(aco), !distinct, direct.written);
-        detail("failed-phase");
-    }
+	if (aco == NetworkPort::AcoStatus::Failed) {
+		Log::Info("YYSLS-DIAG failed-evaluate SDK result={} nativeStatus={} internalTarget={} directWritten={}", int(result), int(aco), !distinct, direct.written);
+		detail("failed-phase");
+	}
 	if (result != XEFGD_RESULT_SUCCESS || aco == NetworkPort::AcoStatus::Failed)
 		for (auto& frame : context->frames)
 			frame.luma.ready = false;
@@ -1259,6 +1684,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		context->pairValid = false;
 		return InterpolateResult::Failed;
 	}
+
+	if (uploads && frameIndex == frameCount)
+		uploads->EndSet(frameCount);
 
 	if (result == XEFGD_RESULT_SUCCESS)
 		return direct.written ? InterpolateResult::Direct : InterpolateResult::Interpolated;
@@ -1277,7 +1705,17 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	return InterpolateResult::Failed;
 }
 
-NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params)
+void FrameGenerator::Retire(std::shared_ptr<FrameGenerator> generator)
+{
+	if (generator)
+	{
+		auto done = generator->progress->Reached(false);
+		DeferredDestroy::Add(std::move(generator), std::move(done));
+	}
+}
+
+NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGXParameter& params,
+	ID3D12GraphicsCommandList* captureList, bool cooperative)
 {
 	auto backbuffer = params.GetOr<ID3D12Resource*>("DLSSG.Backbuffer", nullptr);
 	auto output = params.GetOr<ID3D12Resource*>("DLSSG.OutputInterpolated", nullptr);
@@ -1305,6 +1743,14 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		time = 0.0f;
 	}
 
+	// The set's later evaluations go by what its first one decided, whichever way that ended
+	const bool first = params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1) <= 1;
+	if (first)
+	{
+		copiesOnly = false;
+		notCaptured = "the back buffer or the output is missing";
+	}
+
 	if (!backbuffer || !output)
 	{
 		Plugin::Report({});
@@ -1312,8 +1758,29 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		return NGX_FAIL_INVALID_PARAMETER;
 	}
 
-	if (params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1) <= 1)
+	Diagnostics::DeviceRemoved(device.Get());
+
+	if (first)
 		Timing::RealFrame();
+
+	// What reads the game's resources at a set's first evaluation goes to the capture list where there is one. It runs
+	// right before cmdList with the resources in the same states, so anything recorded there could be in cmdList too.
+	// It may hold the caller's own commands already, with any state set: what's recorded there sets all it uses, like
+	// it does in cmdList
+	ID3D12GraphicsCommandList* const captureTo = first && captureList ? captureList : cmdList;
+
+	// After everything recorded into cmdList, whichever way out: what this evaluation retires may go once the GPU got there
+	struct Progressed
+	{
+		FrameGenerator& generator;
+		ID3D12GraphicsCommandList* list;
+		~Progressed()
+		{
+			DeferredDestroy::currentDone = nullptr;
+			generator.progress->Record(generator.device.Get(), list);
+		}
+	} progressed{ *this, cmdList };
+	DeferredDestroy::currentDone = progress->Reached(true);
 
 	// Everything recorded from here on, whichever way out
 	struct Timed
@@ -1322,28 +1789,73 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		ID3D12GraphicsCommandList* list;
 		~Timed() { timer.End(list); }
 	} timed{ timer, cmdList };
+
+	// Not from the capture list, which may run on another queue, a while before cmdList: its copies aren't counted
 	timer.Begin(device.Get(), cmdList);
 
-	auto copyReal = [&] {
-		if (outputReal)
-			Copy(cmdList, outputReal, OutputState, backbuffer, BackbufferState);
-	};
+	// While the network port's kernels are being created: a bar in the real and the generated frames, only where the
+	// game gets both, else it would blink with every other frame. Never in the back buffer
+	const auto progress = settings.dedicatedAco ? NetworkPort::KernelProgress{} : NetworkPort::Progress();
 
-	if (!params.GetOr<uint32_t>("DLSSG.EnableInterp", 1))
+	// Where the real frame is read from: the game's back buffer, or for a cooperative caller once the set's first
+	// evaluation copied it, the dll's copy. The same bits (a CopyResource, at most into the UNORM twin of an sRGB
+	// format, which copies take as the same format; of 16-bit HDR the exact copy, not XeFG's), and the game may be
+	// writing its own already
+	const auto realSource = [&]() -> std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>
+		{
+			if (copiesOnly)
+			{
+				const auto& frame = context->frames[context->current];
+				return { Hdr16() ? frame.exactBackbuffer.Get() : frame.backbuffer.Get(), XeFGInputState };
+			}
+
+			return { backbuffer, BackbufferState };
+		};
+
+	const auto writeReal = [&](ID3D12GraphicsCommandList* list)
+		{
+			const auto [source, sourceState] = realSource();
+			Copy(list, outputReal, OutputState, source, sourceState);
+			DrawProgressBar(list, outputReal, progress.done, progress.total);
+		};
+
+	const bool interpolation = params.GetOr<uint32_t>("DLSSG.EnableInterp", 1) != 0;
+	const bool inputs = params.GetOr<ID3D12Resource*>("DLSSG.Depth", nullptr) &&
+		params.GetOr<ID3D12Resource*>("DLSSG.MVecs", nullptr);
+
+	// The real output. With a capture list it's written after the capture, from the dll's copy, into the evaluation's
+	// own list: a write to one of the set's outputs, which OptiScaler allows after the capture, and the game doesn't
+	// wait for it. Without one (or a capture), first thing from the back buffer into cmdList as always: nothing is
+	// captured then, and on D3D12OnVk the back buffer is given back to vkd3d-proton at the end of the list it was
+	// borrowed in (Exports.cpp restores cmdList's)
+	const bool realAfterCapture = outputReal && captureTo != cmdList && interpolation && inputs;
+
+	if (outputReal && !realAfterCapture)
+		writeReal(cmdList);
+
+	// A real frame that isn't captured: the next one that is has no pair with the one from before it
+	if (context && first && (!interpolation || !inputs))
+		context->frames[context->current].valid = false;
+
+	if (!interpolation)
 	{
-		copyReal();
 		if (context)
 			context->pairValid = false;
 		Timing::ResetWindow(true);
 		Plugin::Report({});
+
+		if (first)
+			notCaptured = "interpolation is off (DLSSG.EnableInterp 0)";
+
 		return NGX_SUCCESS;
 	}
 
-	if (!params.GetOr<ID3D12Resource*>("DLSSG.Depth", nullptr) ||
-		!params.GetOr<ID3D12Resource*>("DLSSG.MVecs", nullptr))
+	if (!inputs)
 	{
-		copyReal();
 		Plugin::Report({});
+		if (first)
+			notCaptured = "depth or motion vectors are missing";
+
 		Log::Error("Missing depth or motion vectors");
 		return NGX_FAIL_INVALID_PARAMETER;
 	}
@@ -1352,30 +1864,43 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	const uint32_t frameCount = std::clamp(params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1), 1u, MaxFrames);
 	const uint32_t frameIndex = std::clamp(params.GetOr<uint32_t>("DLSSG.MultiFrameIndex", 1), 1u, frameCount);
 
-	if (frameIndex == 1)
+	// A later index past MultiFrameCount clamps to 1 and captures again as always, except where the caller was told that
+	// nothing after the set's first evaluation reads the game's resources
+	if (frameIndex == 1 && (first || !copiesOnly))
 	{
 		aco = NetworkPort::AcoStatus::Waiting;
-		CaptureRealFrame(cmdList, params, outputReal);
+		CaptureRealFrame(captureTo, params, frameCount, captureTo != cmdList, cooperative);
+
+		// D3D12OnVk: the game's images the capture borrowed go back to vkd3d-proton's layouts at the end of the capture
+		// list, so that nothing after it touches them, before anything is recorded into cmdList
+		if (captureTo != cmdList && D3D12OnVk::IsDevice(device.Get()))
+			D3D12OnVk::RestoreLayouts(captureTo);
+
+		// From here on, and in the set's later evaluations, XeFG reads only the copies, and the back buffer is read
+		// from the dll's copy where there is one. Without a context (a failed creation) or with a failed copy, the back
+		// buffer itself is shown, read where it's needed as always
+		const bool copied = context && context->frames[context->current].valid;
+		copiesOnly = cooperative && copied;
+		notCaptured = copied ? nullptr
+			: context ? "a copy of the game's resources failed" : "XeFG has no context";
+
+		if (realAfterCapture)
+			writeReal(cmdList);
 	}
-	else if (!settings.dedicatedAco || outputReal != output || output == backbuffer)
-		copyReal();
 
-	// Only the ordinary backend uses the async worker. Its progress bar belongs to that backend's frames.
-	const auto progress = settings.dedicatedAco ? NetworkPort::KernelProgress{} : NetworkPort::Progress();
-	if (outputReal)
-		DrawProgressBar(cmdList, outputReal, progress.done, progress.total);
-
-	const auto result = Interpolate(cmdList, output, output != backbuffer, frameIndex, frameCount, time);
+	const auto result = Interpolate(cmdList, output, output != backbuffer, output->GetDesc(), frameIndex, frameCount, time);
 	Plugin::Report({ settings.width, settings.height, frameCount,
-		settings.uiMode != XEFGD_UI_MODE_AUTO, settings.model == XeFGXmxModel, settings.waveMatrix, context == nullptr,
-		settings.format == DXGI_FORMAT_R16G16B16A16_FLOAT, aco, acoReason, phaseInfo, frameIndex,
-		result == InterpolateResult::Failed });
+		settings.uiMode != XEFGD_UI_MODE_AUTO, settings.model, settings.waveMatrix, context == nullptr,
+		Hdr16(), aco, acoReason, phaseInfo, frameIndex, result == InterpolateResult::Failed });
 
 	// Without a usable pair (first frame, reset) the real frame is shown again, that's not an error
-	if (result == InterpolateResult::Interpolated)
-		Copy(cmdList, output, OutputState, context->outputs[frameIndex - 1].Get(), OutputState);
-	else if (result != InterpolateResult::Direct)
-		Copy(cmdList, output, OutputState, backbuffer, BackbufferState);
+	if (result != InterpolateResult::Direct &&
+		(result != InterpolateResult::Interpolated ||
+			!WriteOutput(cmdList, output, context->outputs[frameIndex - 1].Get())))
+	{
+		const auto [source, sourceState] = realSource();
+		Copy(cmdList, output, OutputState, source, sourceState);
+	}
 
 	if (outputReal)
 		DrawProgressBar(cmdList, output, progress.done, progress.total);
