@@ -1,0 +1,168 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 2, std430) readonly buffer SplatBuf { uint splat[]; };
+layout(set = 3, binding = 0) uniform texture2D vectors;
+layout(set = 4, binding = 0) uniform texture2D depths;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer MapBuf { uint data[]; };
+
+layout(push_constant) uniform Constants {
+    uvec2 previousBase;
+    uvec2 previousSize;
+    uvec2 nextBase;
+    uvec2 nextSize;
+    uvec2 size;
+    vec2 texel;
+    ivec2 vectorSize;
+    uvec2 mapAddrWords; // pad0 (DWORDs 14..15)
+    ivec2 splatSize;
+    vec2 vectorRatio;
+    vec2 vectorScale;
+    vec2 cellOffset;
+    vec2 pad1;
+    vec2 toOutput;
+    uvec2 clearFrom;
+    uvec2 clearTo;
+    ivec2 vectorBase;
+    ivec2 depthBase;
+    uvec2 flowSize;
+    uvec2 flowOutput;
+    vec2 pad2;
+    vec2 previousTexel;
+    vec2 nextTexel;
+    uint flowWidth;
+    float flowScale;
+    uint pq;
+    uint sameSize;
+    float time;
+};
+
+const uint Hole = 0x7FFE7FFFu;
+const uint Border = 0x7FFF7FFFu;
+const int Cells = 16;
+const int Side = Cells + 2;
+
+shared uint windowX[Side * Side];
+shared uint windowY[Side * Side];
+
+uint MapWidth() { return uint(vectorSize.x + 2); }
+uint MapPlane() { return MapWidth() * uint(vectorSize.y + 2); }
+uint MapAt(ivec2 cell) { return MapWidth() * uint(cell.y + 1) + uint(cell.x + 1); }
+
+float NearOf(uint bits) {
+    return 1.0 - float((bits >> 16) & 32767u) * (1.0 / 32767.0);
+}
+
+float HoleDepth(ivec2 at) {
+    float depth = texelFetch(depths, at, 0).x;
+    return -1000.0 - depth; // INVERTED = 1
+}
+
+ivec2 Pick(ivec2 cell, uint center, uvec4 around) {
+    float here = NearOf(center);
+    vec4 there = vec4(NearOf(around.x), NearOf(around.y), NearOf(around.z), NearOf(around.w));
+
+    if (center == 0u || any(equal(around, uvec4(0u)))) {
+        ivec2 from = depthBase;
+        ivec2 to = depthBase + vectorSize - ivec2(1);
+        ivec2 lower = clamp(cell + depthBase - ivec2(1), from, to);
+        ivec2 upper = clamp(cell + depthBase + ivec2(1), from, to);
+        if (center == 0u) here = HoleDepth(cell + depthBase);
+        if (around.x == 0u) there.x = HoleDepth(lower);
+        if (around.y == 0u) there.y = HoleDepth(ivec2(upper.x, lower.y));
+        if (around.z == 0u) there.z = HoleDepth(ivec2(lower.x, upper.y));
+        if (around.w == 0u) there.w = HoleDepth(upper);
+    }
+
+    float top = max(-there.x, -there.y);
+    float bottom = max(-there.z, -there.w);
+    ivec2 to = top > bottom
+        ? ivec2(there.x < there.y ? -1 : 1, -1)
+        : ivec2(there.z < there.w ? -1 : 1, 1);
+    return max(top, bottom) > -here ? to : ivec2(0);
+}
+
+void main() {
+    ivec2 first = ivec2(gl_WorkGroupID.xy) * Cells - ivec2(1);
+    ivec2 origin = first - ivec2(1);
+    uint index = gl_LocalInvocationIndex;
+
+    // 54 threads load 6 contiguous cells each into LDS (324 = 18x18)
+    if (index < uint(Side * Side / 6)) {
+        ivec2 own = ivec2(int(index % 3u) * 6, int(index / 3u));
+        int y = clamp(origin.y + own.y, 0, splatSize.y - 1);
+        uint row = uint(splatSize.x) * uint(y);
+        uint plane = uint(splatSize.x) * uint(splatSize.y);
+        uint xs[6], ys[6];
+        for (int i = 0; i < 6; i++) {
+            uint at = row + uint(clamp(origin.x + own.x + i, 0, splatSize.x - 1));
+            xs[i] = splat[at];
+            ys[i] = splat[at + plane];
+        }
+        uint dst = uint(Side * own.y + own.x);
+        for (int i = 0; i < 6; i++) {
+            windowX[dst + uint(i)] = xs[i];
+            windowY[dst + uint(i)] = ys[i];
+        }
+    }
+
+    barrier();
+
+    MapBuf map = MapBuf(packUint2x32(mapAddrWords));
+    uint planeSize = MapPlane();
+    vec2 cells = 1.0 / vec2(vectorSize);
+
+    for (int i = 0; i < 4; i++) {
+        ivec2 cell = first + ivec2(gl_LocalInvocationID.xy) * 2 + ivec2(i & 1, i >> 1);
+        if (any(greaterThan(cell, vectorSize)))
+            continue;
+
+        ivec2 in0 = cell - origin;
+        uint w = uint(Side * in0.y + in0.x);
+        uint x = windowX[w];
+        uvec4 xs = uvec4(
+            windowX[w - uint(Side + 1)],
+            windowX[w - uint(Side - 1)],
+            windowX[w + uint(Side - 1)],
+            windowX[w + uint(Side + 1)]
+        );
+
+        ivec2 picked = clamp(cell + Pick(cell, x, xs), ivec2(0), vectorSize - ivec2(1));
+        ivec2 in1 = picked - origin;
+        uint w1 = uint(Side * in1.y + in1.x);
+        uint landedX = windowX[w1];
+        uint landedY = windowY[w1];
+        uint at = MapAt(cell);
+        uint code = Hole;
+        uvec2 more = uvec2(0u);
+
+        if (landedX != 0u) {
+            code = (landedX & 65535u) | (landedY << 16);
+            vec2 middle = 2.0 * cells * (vec2(cell) + 0.5 - cellOffset) - 1.0;
+            vec2 landing = abs(middle - 2.0 * texel * toOutput * unpackHalf2x16(code)) + cells;
+            vec2 own = abs(middle) - cells;
+            float fade = clamp((max(own.x, own.y) - 0.8) * 5.0 + 0.25, 0.0, 1.0) * 0.099;
+
+            if (!(max(landing.x, landing.y) <= 0.898 + fade)) {
+                more = uvec2(code, uint(picked.x) | (uint(picked.y) << 16));
+                code = Border;
+            }
+        } else {
+            vec2 mv = vectorScale * texelFetch(vectors, vectorBase + picked, 0).xy;
+            more = floatBitsToUint(mv);
+        }
+
+        map.data[at] = code;
+
+        if (code == Hole || code == Border) {
+            uint mIdx = 2u * (planeSize + at);
+            map.data[mIdx] = more.x;
+            map.data[mIdx + 1u] = more.y;
+        }
+    }
+}

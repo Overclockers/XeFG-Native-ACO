@@ -222,3 +222,16 @@ python %R%\replay.py --runtime %U% --test %W% --size 2560 1440 1706 960 --expect
 python %R%\replay.py --runtime %U% --test %W% --n 3 --expect fused-758-plain --verify 480 --samples 480 --loads idle --out obj\gfx12\ext3xrepeat
 python %R%\acceptance.py --release %W% --multipliers obj\gfx12\matrix26timed --multiplier-repeat obj\gfx12\ext3xrepeat --qhd-repeat obj\gfx12\extQHDrepeat --primary obj\gfx12\ext4K --primary-repeat obj\gfx12\ext4Krepeat --matrix obj\gfx12\matrix26 --stress obj\gfx12\stress26 --wide obj\gfx12\wideFull --wide-repeat obj\gfx12\wideRepeat --wide-tail obj\gfx12\wideTail --wide-stress obj\gfx12\stressWide --wide-missing obj\gfx12\missing788 --qhd obj\gfx12\extQHD --out obj\gfx12\reports26 --package obj\gfx12\validated-E26b
 ~~~
+
+## 全原生 ACO MotionMap 管线复现编译
+
+`motion-map-noedge.elf`、`stem-map-whole.elf`、`stem-map-whole-pq.elf` 与 `tail-map.elf` 的 GLSL 源码位于 `experiments/native-aco/kernels/{motion_map_noedge,stem_map_whole,tail_compose_map}.comp`，可由 `compile_motion_map.py` 逐字节复现编译。脚本直接从仓库内的 `elf/feature-pair.elf`（783 根签名）与 `elf/tail-pair.elf`（758 根签名）提取 PAL `.note` 模板，自动编译内嵌的 RADV 导出器，并逐字节核对 SHA-256。
+
+在配备离线 Mesa 26.3.1 工具链（`/opt/xefg/26.3.1`）、`glslangValidator`、`spirv-val`、`clang`、`gcc` 与 `python3-msgpack` 的 Linux/WSL 环境中运行：
+
+```bash
+python3 experiments/native-aco/rdna4/compile_motion_map.py --fixtures obj/gfx12/fixtures
+python3 experiments/native-aco/verify_resources.py
+```
+
+如需覆盖仓库中的 `.elf` 文件，追加 `--write` 并运行 `python3 experiments/native-aco/verify_resources.py --write`。若 `tail-map` 需指定自定义 RADV ICD，可传入 `--tail-icd <path>`。

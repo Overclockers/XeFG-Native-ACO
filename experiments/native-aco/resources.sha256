@@ -60,6 +60,7 @@ ad0bc91366d697ae47a609b989d53079fca4692b334781288422f0992160f2ad  experiments/na
 f6b9e72544d8f63a46ffe8771f153593d3672ded16c8a5671acb676aa5ee7fd4  experiments/native-aco/elf/luma-cache-root.dxil
 4be71ba43aca22ea27a078eab1d60e9e0ba83e4992b94899964f0024c144ea50  experiments/native-aco/elf/luma-reuse.elf
 4d0d7580cd2492e7fae67fe5220080f0f0c77cf2b76775357019368980e99d00  experiments/native-aco/elf/luma-seed.elf
+b4921fd51a955b133a98b193ad0d9646db2c51b098599aa20f0362e78a4223ab  experiments/native-aco/elf/motion-map-noedge.elf
 8b6cbfd30327fa3b9b5004353f553f8065caf0cef1a5ce19565ef691554f4940  experiments/native-aco/elf/pool-buffer.elf
 8a2a66fe1c133cb42e45177d6d95f3763edc6fe0bd13418f6a2aec0e55151571  experiments/native-aco/elf/pool-direct-1.elf
 a3f5c0b1955bd598e11cd0ed7b7af51cb77a2dba3ad4261dfb099c02a645af34  experiments/native-aco/elf/pool-direct-2.elf
@@ -101,6 +102,8 @@ ad8f7b2a1d90be79f37d5c763d51b3bbe1265c7515726d64945896fc2686e0d9  experiments/na
 5eb0d4e91781febb9568749b5b6542e323456ee5ce1a7da420e4ca3f5b9980c0  experiments/native-aco/elf/sdk-compose-camera.elf
 bfc35c8dabbb31fbf7e5f23f144357e5bf944d1a8b76286ed83940d2185c1145  experiments/native-aco/elf/sdk-feature-camera-sdr.elf
 93ef8bf5965213780faa9e2d512c1f429e8856986c28332c81226dbc97ceeff0  experiments/native-aco/elf/sdk-feature-jitter.elf
+ebdc2009c87b5f868e6d9d68c01be293dd7ac0b8e911a4372aac2848a79d9f31  experiments/native-aco/elf/stem-map-whole-pq.elf
+9de0e9a5c1cadca20d0da819e00615b5adc043d9d5f87bf0d9cfd48b9047c995  experiments/native-aco/elf/stem-map-whole.elf
 9b76f76c0f6afad8f606e1858b64cb609ccbe9e688d55f1af24bdd758792654f  experiments/native-aco/elf/stripe-coarse.elf
 7be4149ff96980b18e9a0912194d7accbeb056cc9410341269618c9858215fe8  experiments/native-aco/elf/stripe-refine.elf
 30680a50aa762e0cacada07123ecf58f38ebbe42368223f449805e4a0e45694f  experiments/native-aco/elf/stripe-unet-10.elf
@@ -117,6 +120,7 @@ ebfcb142f594f10bb12c3cf4f5ffef871078798cf99f0f98c4bb3039ca134557  experiments/na
 1dc4522400b1c6e2d1390cf8495da9fa9ec6de56a8b11918b274fab355bdec73  experiments/native-aco/elf/tail-interior.elf
 895a1849c6e377d8a2f401d1176477bcdeab098911d2048b566f81b3114c1e76  experiments/native-aco/elf/tail-low-16.elf
 c1401bbb8e56d47b2d93ac5b9cd8e4c20fbe6b0d5f9fa8b022bac87a3afd17e6  experiments/native-aco/elf/tail-low-32.elf
+9e0cdfbb765b34241497542e9d52e7727122b3f926b7303c7f6e3465a0e6489b  experiments/native-aco/elf/tail-map.elf
 4ab9e29719980024d4d7c5983baf74d2623d07582dc1721b6c14e541db8121d2  experiments/native-aco/elf/tail-matrix-16.elf
 73d6ca28141be3f9f2de493103a1ddc92165292df4a9f9b7353c3cf6046f776b  experiments/native-aco/elf/tail-matrix-32.elf
 41a3e35155b308102dd4b6c953040c7b675461bbf4a57326782cef98eeb6c0c2  experiments/native-aco/elf/tail-padded.elf

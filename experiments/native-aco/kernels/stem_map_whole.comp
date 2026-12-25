@@ -1,0 +1,291 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_integer_dot_product : require
+
+#ifndef USE_PQ
+#define USE_PQ 0
+#endif
+
+layout(local_size_x = 8, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer FlowsBuf { uvec2 flows[]; };
+layout(set = 0, binding = 4, rgba32ui) writeonly uniform uimage2DArray features;
+layout(set = 1, binding = 0) uniform texture2D previous;
+layout(set = 2, binding = 0) uniform texture2D next;
+layout(set = 3, binding = 0) uniform texture2D vectors;
+layout(set = 5, binding = 2, std140) uniform WeightsBuf { uvec4 weights[80]; };
+layout(set = 5, binding = 4, std140) uniform ScalesBuf { vec4 scales[4]; };
+layout(set = 5, binding = 6, std140) uniform BiasesBuf { vec4 biases[4]; };
+layout(set = 5, binding = 8) uniform texture2D dither;
+layout(set = 6, binding = 0) uniform sampler linearClamp;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer MapBuf { uint data[]; };
+
+layout(push_constant) uniform Constants {
+    uvec2 previousBase;
+    uvec2 previousSize;
+    uvec2 nextBase;
+    uvec2 nextSize;
+    uvec2 size;
+    vec2 texel;
+    ivec2 vectorSize;
+    uvec2 mapAddrWords; // pad0 (DWORDs 14..15)
+    ivec2 splatSize;
+    vec2 vectorRatio;
+    vec2 vectorScale;
+    vec2 cellOffset;
+    vec2 pad1;
+    vec2 toOutput;
+    uvec2 clearFrom;
+    uvec2 clearTo;
+    ivec2 vectorBase;
+    ivec2 depthBase;
+    uvec2 flowSize;
+    uvec2 flowOutput;
+    vec2 pad2;
+    vec2 previousTexel;
+    vec2 nextTexel;
+    uint flowWidth;
+    float flowScale;
+    uint pq;
+    uint sameSize;
+    float time;
+};
+
+const uint Hole = 0x7FFE7FFFu;
+const uint Border = 0x7FFF7FFFu;
+
+uint MapWidth() { return uint(vectorSize.x + 2); }
+uint MapPlane() { return MapWidth() * uint(vectorSize.y + 2); }
+uint MapAt(ivec2 cell) { return MapWidth() * uint(cell.y + 1) + uint(cell.x + 1); }
+
+vec4 UnpackFlow(uvec2 v) {
+    return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y));
+}
+
+struct FlowQuad {
+    uvec2 flow[3][3];
+    vec2 at0, at1;
+    bvec2 crosses;
+};
+
+FlowQuad FlowOf(uvec2 corner) {
+    vec2 ratio = vec2(flowSize - uvec2(1u)) / vec2(flowOutput - uvec2(1u));
+    vec2 at0 = ratio * vec2(corner);
+    vec2 at1 = ratio * vec2(corner | uvec2(1u));
+    uvec2 cell0 = uvec2(floor(at0));
+    bvec2 crosses = notEqual(uvec2(floor(at1)), cell0);
+    uvec3 xs = min(uvec3(cell0.x) + uvec3(0u, 1u, 2u), uvec3(flowSize.x - 1u));
+    uvec3 ys = min(uvec3(cell0.y) + uvec3(0u, 1u, 2u), uvec3(flowSize.y - 1u));
+    FlowQuad q;
+    q.flow[0][0] = flows[flowWidth * ys.x + xs.x];
+    q.flow[0][1] = flows[flowWidth * ys.x + xs.y];
+    q.flow[1][0] = flows[flowWidth * ys.y + xs.x];
+    q.flow[1][1] = flows[flowWidth * ys.y + xs.y];
+    q.flow[0][2] = uvec2(0u);
+    q.flow[1][2] = uvec2(0u);
+    q.flow[2][0] = uvec2(0u);
+    q.flow[2][1] = uvec2(0u);
+    q.flow[2][2] = uvec2(0u);
+    if (crosses.x) {
+        q.flow[0][2] = flows[flowWidth * ys.x + xs.z];
+        q.flow[1][2] = flows[flowWidth * ys.y + xs.z];
+    }
+    if (crosses.y) {
+        q.flow[2][0] = flows[flowWidth * ys.z + xs.x];
+        q.flow[2][1] = flows[flowWidth * ys.z + xs.y];
+    }
+    if (all(crosses)) {
+        q.flow[2][2] = flows[flowWidth * ys.z + xs.z];
+    }
+    q.at0 = at0;
+    q.at1 = at1;
+    q.crosses = crosses;
+    return q;
+}
+
+vec4 Along(FlowQuad q, uint i) {
+    vec2 w = fract(vec2((i & 1u) != 0u ? q.at1.x : q.at0.x, (i & 2u) != 0u ? q.at1.y : q.at0.y));
+    vec2 n = 1.0 - w;
+    bool right = ((i & 1u) != 0u) && q.crosses.x;
+    bool down = ((i & 2u) != 0u) && q.crosses.y;
+    vec4 f00 = UnpackFlow(down ? (right ? q.flow[1][1] : q.flow[1][0]) : (right ? q.flow[0][1] : q.flow[0][0]));
+    vec4 f10 = UnpackFlow(down ? (right ? q.flow[1][2] : q.flow[1][1]) : (right ? q.flow[0][2] : q.flow[0][1]));
+    vec4 f01 = UnpackFlow(down ? (right ? q.flow[2][1] : q.flow[2][0]) : (right ? q.flow[1][1] : q.flow[1][0]));
+    vec4 f11 = UnpackFlow(down ? (right ? q.flow[2][2] : q.flow[2][1]) : (right ? q.flow[1][2] : q.flow[1][1]));
+    precise vec4 along = fma(f11, vec4(w.y * w.x), fma(f01, vec4(n.x * w.y), fma(f10, vec4(n.y * w.x), f00 * (n.y * n.x))));
+    return along;
+}
+
+bool Dropped(vec2 motion, vec2 center, uvec2 pixel) {
+    vec2 landing = abs((texel * 2.0) * (center - toOutput * motion) - 1.0);
+    float border = max(landing.x, landing.y);
+    bool dropped = false;
+    if (border > 0.899) {
+        vec2 here = abs((center * 2.0) * texel - 1.0);
+        float fade = clamp((max(here.x, here.y) + -0.800000012) * 5.000000477 + 0.25, 0.0, 1.0) * 0.099000037;
+        dropped = 1.0 - clamp(((-0.899999976 - fade) + border) / (0.100000024 - fade), 0.0, 1.0) <
+            texelFetch(dither, ivec2(pixel & uvec2(31u)), 0).x;
+    }
+    return dropped;
+}
+
+vec3 FromPrevious(vec2 position) {
+    return textureLod(sampler2D(previous, linearClamp), position * previousTexel, 0.0).rgb;
+}
+
+vec3 FromNext(vec2 position) {
+    return textureLod(sampler2D(next, linearClamp), position * nextTexel, 0.0).rgb;
+}
+
+vec2 Center(uvec2 corner, uint i) {
+    return vec2(corner | uvec2(i & 1u, i >> 1)) + 0.5;
+}
+
+#if USE_PQ
+vec4 FromPq4(vec4 v) {
+    vec4 e = exp2(log2(v) * 0.012683313);
+    return min(exp2(log2(max(e + -0.8359375, 0.0) / (18.8515625 - e * 18.6875)) * 2.85336113) * 4.58973074, 1.0);
+}
+#endif
+
+ivec4 sums[4];
+
+void Add(uint k, uint bytes) {
+    for (uint r = 0u; r < 4u; r++) {
+        uvec4 w = weights[4u * k + r];
+        sums[r].x += dotPacked4x8EXT(int(bytes), int(w.x));
+        sums[r].y += dotPacked4x8EXT(int(bytes), int(w.y));
+        sums[r].z += dotPacked4x8EXT(int(bytes), int(w.z));
+        sums[r].w += dotPacked4x8EXT(int(bytes), int(w.w));
+    }
+}
+
+uint Pack4(vec4 c) {
+#if USE_PQ
+    c = FromPq4(c);
+#endif
+    uvec4 u = uvec4(clamp(c, 0.0, 1.0) * 255.0);
+    return (u.x | (u.y << 8u) | (u.z << 16u) | (u.w << 24u)) ^ 0x80808080u;
+}
+
+void AddColors(uint k, vec3 colors[4]) {
+    vec4 r = vec4(colors[0].r, colors[1].r, colors[2].r, colors[3].r);
+    vec4 g = vec4(colors[0].g, colors[1].g, colors[2].g, colors[3].g);
+    vec4 b = vec4(colors[0].b, colors[1].b, colors[2].b, colors[3].b);
+    Add(k, Pack4(r));
+    Add(k + 1u, Pack4(g));
+    Add(k + 2u, Pack4(b));
+}
+
+void main() {
+    uvec2 id = gl_GlobalInvocationID.xy;
+    if ((id.x >= clearFrom.x && id.x < clearTo.x) || (id.y >= clearFrom.y && id.y < clearTo.y)) {
+        imageStore(features, ivec3(id, 0), uvec4(0u));
+        return;
+    }
+    if (any(greaterThanEqual(id, clearTo)))
+        return;
+
+    uvec2 corner = id << 1u;
+    MapBuf map = MapBuf(packUint2x32(mapAddrWords));
+    uint planeSize = MapPlane();
+
+    // Batch 1: issue map codes + still0/still1 via texelFetch (LOADCNT pipe, zero sampler contention) + FlowQuad
+    uint at[4], codes[4];
+    for (uint i = 0u; i < 4u; i++) {
+        ivec2 cell = ivec2(floor((texel * Center(corner, i)) * vec2(vectorSize) + cellOffset) + 0.5);
+        at[i] = MapAt(clamp(cell, ivec2(-1), vectorSize));
+    }
+    for (uint i = 0u; i < 4u; i++)
+        codes[i] = map.data[at[i]];
+
+    vec3 still0[4], still1[4];
+    for (uint i = 0u; i < 4u; i++) {
+        ivec2 p = ivec2(corner | uvec2(i & 1u, i >> 1));
+        still0[i] = texelFetch(previous, ivec2(previousBase) + p, 0).rgb;
+        still1[i] = texelFetch(next, ivec2(nextBase) + p, 0).rgb;
+    }
+
+    FlowQuad quad = FlowOf(corner);
+
+    // Issue flow0 & flow1 texture fetches BEFORE running dot4 on still0/still1 to hide texture latency
+    vec3 f0[4], f1[4];
+    for (uint i = 0u; i < 4u; i++) {
+        precise vec4 along = Along(quad, i);
+        vec2 c = Center(corner, i);
+        f0[i] = FromPrevious(flowScale * along.xy + c);
+        f1[i] = FromNext(flowScale * along.zw + c);
+    }
+
+    for (uint r = 0u; r < 4u; r++)
+        sums[r] = ivec4(0);
+
+    // Compute still0 & still1 dot4s while flow0/flow1 & map codes are in flight
+    AddColors(13u, still0);
+    AddColors(16u, still1);
+
+    // Resolve motions[4] + found
+    vec2 motions[4];
+    uint found = 0xFFFFFFFFu;
+    for (uint i = 0u; i < 4u; i++)
+        motions[i] = unpackHalf2x16(codes[i]);
+
+    if (any(greaterThanEqual(ivec4(int(codes[0]), int(codes[1]), int(codes[2]), int(codes[3])), ivec4(int(Hole))))) {
+        for (uint i = 0u; i < 4u; i++) {
+            if (int(codes[i]) >= int(Hole)) {
+                uint mIdx = 2u * (planeSize + at[i]);
+                uvec2 more = uvec2(map.data[mIdx], map.data[mIdx + 1u]);
+                bool own = (codes[i] == Hole);
+                if (own) {
+                    motions[i] = uintBitsToFloat(more);
+                } else {
+                    motions[i] = unpackHalf2x16(more.x);
+                    own = Dropped(motions[i], Center(corner, i), corner | uvec2(i & 1u, i >> 1));
+                    if (own)
+                        motions[i] = vectorScale * texelFetch(vectors, vectorBase + ivec2(more.y & 65535u, more.y >> 16), 0).xy;
+                }
+                if (own)
+                    found ^= 255u << (8u * i);
+            }
+        }
+    }
+
+    // Issue moved0 & moved1 fetches BEFORE running dot4 on flow0/flow1 to hide texture latency
+    vec3 moved0[4], moved1[4];
+    float back = time / (1.0 - time);
+    for (uint i = 0u; i < 4u; i++) {
+        precise vec2 offset = (back * motions[i]) * toOutput;
+        vec2 c = Center(corner, i);
+        moved0[i] = FromPrevious(c + offset);
+        moved1[i] = FromNext(c - toOutput * motions[i]);
+    }
+
+    // Compute flow0 & flow1 dot4s while moved0/moved1 are in flight
+    AddColors(6u, f0);
+    AddColors(9u, f1);
+
+    if (any(notEqual(size & uvec2(1u), uvec2(0u)))) {
+        for (uint i = 0u; i < 4u; i++) {
+            if (any(greaterThanEqual(corner | uvec2(i & 1u, i >> 1), size))) {
+                moved0[i] = vec3(0.0);
+                moved1[i] = vec3(0.0);
+            }
+        }
+    }
+
+    AddColors(0u, moved0);
+    AddColors(3u, moved1);
+    Add(12u, found ^ 0x80808080u);
+    Add(19u, 0x80808080u);
+
+    uvec4 outVal;
+    for (uint r = 0u; r < 4u; r++) {
+        uvec4 v = uvec4(clamp(ivec4(scales[r] * vec4(sums[r]) + biases[r]), ivec4(0), ivec4(127)));
+        outVal[r] = v.x | (v.y << 8u) | (v.z << 16u) | (v.w << 24u);
+    }
+
+    imageStore(features, ivec3(id, 0), outVal);
+}

@@ -1,0 +1,241 @@
+#version 460
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+
+layout(local_size_x=128) in;
+layout(buffer_reference,std430,buffer_reference_align=16) readonly buffer Source { uvec4 pixels[]; };
+layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer Filters { uint taps[]; };
+layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer Quant { float constants[]; };
+layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer MotionMap { uint words[]; };
+
+layout(push_constant,std430) uniform Args {
+    Source source;       // DW 0..1
+    Filters filters;     // DW 2..3
+    Quant quant;         // DW 4..5
+    uint lowPitch;       // DW 6
+    uint keepTail;       // DW 7
+    MotionMap motionMap; // DW 8..9
+    uint flowWidth;      // DW 10
+    float flowScale;     // DW 11
+    uvec2 flowSize;      // DW 12..13
+    vec2 cellOffset;     // DW 14..15
+    float back;          // DW 16
+};
+
+const uint width=1920, height=1080, auditPitch=0;
+const uvec2 flowOutput = uvec2(3840u, 2160u);
+const ivec2 vectorSize = ivec2(2560, 1440);
+const vec2 toOutput = vec2(1.5, 1.5);
+const uint mapPlane = 2562u * 1442u;
+const vec2 texel = vec2(1.0 / 3840.0, 1.0 / 2160.0);
+const vec2 previousTexel = vec2(1.0 / 3840.0, 1.0 / 2160.0);
+const vec2 nextTexel = vec2(1.0 / 3840.0, 1.0 / 2160.0);
+
+layout(set=0,binding=0,std430) readonly buffer Flows { uvec2 data[]; } flows;
+layout(set=1,binding=0,std430) readonly buffer Model { ivec4 mixing[]; };
+layout(set=2,binding=0) uniform writeonly image2D destination;
+layout(set=3,binding=0) uniform utexture2D skipImage;
+layout(set=4,binding=0,rgba32ui) uniform writeonly uimage2D tailOutput;
+layout(set=5,binding=0,std430) readonly buffer Scale { float scale[]; };
+layout(set=5,binding=2,std430) readonly buffer Bias { float bias[]; };
+layout(set=6,binding=0) uniform texture2D camera0;
+layout(set=6,binding=1) uniform sampler linearClamp;
+layout(set=7,binding=0) uniform texture2D camera1;
+
+shared uvec4 tailTile[128];
+
+vec4 readFlow(uint x, uint y) {
+    uvec2 v = flows.data[flowWidth * y + x];
+    return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y));
+}
+
+vec3 color(ivec2 p, uint phase, uvec4 value) {
+    float factor[5];
+    [[unroll]] for (uint i = 0; i < 5; i++) {
+        uint k = phase + 4u * i;
+        ivec4 w = mixing[k];
+        int sum = 0;
+        [[unroll]] for (int j = 0; j < 4; j++)
+            sum += dotPacked4x8EXT(int(value[j]), w[j]);
+        precise float affine = fma(scale[k], float(sum), bias[k]);
+        factor[i] = 1.0 / (1.0 + exp2(-1.44269502 * affine));
+    }
+
+    const float EPS = 1.0 / 2048.0;
+    float wWarps = factor[4];
+    float wStill = 1.0 - wWarps;
+    float wMV = wWarps * factor[1];
+    float wFlow = wWarps * (1.0 - factor[1]);
+    vec2 center = vec2(p) + 0.5;
+
+    vec3 c = vec3(0.0), d = vec3(0.0);
+    if (wMV > EPS) {
+        ivec2 cell = clamp(ivec2(floor((texel * center) * vec2(vectorSize) + cellOffset) + 0.5), ivec2(-1), vectorSize);
+        uint at = uint(vectorSize.x + 2) * uint(cell.y + 1) + uint(cell.x + 1);
+        uint code = motionMap.words[at];
+        vec2 motion = unpackHalf2x16(code);
+        if (int(code) >= 0x7FFE7FFF) {
+            uint base2 = 2u * (mapPlane + at);
+            uint m0 = motionMap.words[base2];
+            uint m1 = motionMap.words[base2 + 1u];
+            if (code == 0x7FFE7FFFu) {
+                motion = uintBitsToFloat(uvec2(m0, m1));
+            } else {
+                motion = unpackHalf2x16(m0);
+            }
+        }
+        if (wMV * factor[0] > EPS) {
+            precise vec2 uv0 = (center + (back * motion) * toOutput) * previousTexel;
+            c = textureLod(sampler2D(camera0, linearClamp), uv0, 0.0).rgb;
+        }
+        if (wMV * (1.0 - factor[0]) > EPS) {
+            precise vec2 uv1 = (center - toOutput * motion) * nextTexel;
+            d = textureLod(sampler2D(camera1, linearClamp), uv1, 0.0).rgb;
+        }
+    }
+
+    vec3 a = vec3(0.0), b = vec3(0.0);
+    if (wFlow > EPS) {
+        vec2 atf = (vec2(flowSize - 1u) / vec2(flowOutput - 1u)) * vec2(p);
+        uvec2 c0 = uvec2(floor(atf));
+        uvec2 c1 = min(c0 + 1u, flowSize - 1u);
+        vec2 fw = fract(atf), fn = 1.0 - fw;
+        vec4 f00 = readFlow(c0.x, c0.y);
+        vec4 f10 = readFlow(c1.x, c0.y);
+        vec4 f01 = readFlow(c0.x, c1.y);
+        vec4 f11 = readFlow(c1.x, c1.y);
+        precise vec4 along = fma(f11, vec4(fw.y * fw.x), fma(f01, vec4(fn.x * fw.y), fma(f10, vec4(fn.y * fw.x), f00 * (fn.y * fn.x))));
+        if (wFlow * factor[2] > EPS) {
+            a = textureLod(sampler2D(camera0, linearClamp), (center + flowScale * along.xy) * previousTexel, 0.0).rgb;
+        }
+        if (wFlow * (1.0 - factor[2]) > EPS) {
+            b = textureLod(sampler2D(camera1, linearClamp), (center + flowScale * along.zw) * nextTexel, 0.0).rgb;
+        }
+    }
+
+    vec3 old = vec3(0.0), next = vec3(0.0);
+    if (wStill > EPS) {
+        if (wStill * factor[3] > EPS) old = texelFetch(camera0, p, 0).rgb;
+        if (wStill * (1.0 - factor[3]) > EPS) next = texelFetch(camera1, p, 0).rgb;
+    }
+
+    precise vec3 cd = fma(c - d, vec3(factor[0]), d);
+    precise vec3 ab = fma(a - b, vec3(factor[2]), b);
+    precise vec3 projections = fma(cd - ab, vec3(factor[1]), ab);
+    precise vec3 cameras = fma(old - next, vec3(factor[3]), next);
+    precise vec3 result = fma(projections - cameras, vec3(factor[4]), cameras);
+    return result;
+}
+
+#define InputTile coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
+#define FilterTile coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseA>
+#define Accum coopmat<int32_t,gl_ScopeSubgroup,16,16,gl_MatrixUseAccumulator>
+
+const int side=TILE_HEIGHT, extent=side+2, cells=extent/2;
+const int columns=CACHE_COLUMNS, span=columns+2, cellCols=span/2, outputRows=(side/4)*(columns/16);
+shared uvec4 lowTile[(cellCols+1)*(cells+1)];
+shared uvec4 neighborhood[span*extent];
+
+i16vec4 signedBytes(uint v) { return i16vec4(unpack8(int(v))); }
+
+uvec4 lowPixel(ivec2 p) {
+    ivec2 dim=(ivec2(width,height)+1)/2;
+    p=clamp(p,ivec2(-1),dim);
+    return source.pixels[(p.y+1)*lowPitch+p.x+1];
+}
+
+void fillCells(ivec2 base,int ix,bool interior) {
+    const int stride=cellCols+1;
+    for(int i=ix;i<cellCols*cells;i+=128) {
+        ivec2 cell=ivec2(i%cellCols,i/cellCols);
+        int corner=cell.y*stride+cell.x;
+        uvec4 a=lowTile[corner],b=lowTile[corner+1];
+        uvec4 c=lowTile[corner+stride],d=lowTile[corner+stride+1];
+        ivec2 hi=base+2*cell-1;
+        uvec4 encoded[4], residual[4];
+        bool valid[4];
+        [[unroll]] for(int j=0;j<4;++j) {
+            ivec2 pos=hi+ivec2(j%2,j/2);
+            valid[j]=interior || all(greaterThanEqual(pos,ivec2(0))) && all(lessThan(pos,ivec2(width,height)));
+            residual[j]=texelFetch(skipImage,interior ? pos : clamp(pos,ivec2(0),ivec2(width,height)-1),0);
+        }
+        [[unroll]] for(int word=0;word<4;++word) {
+            i16vec4 tl=signedBytes(a[word]), tr=signedBytes(b[word]);
+            i16vec4 bl=signedBytes(c[word]), br=signedBytes(d[word]);
+            i16vec4 top[2]=i16vec4[2](tl*3s+tr,tl+tr*3s);
+            i16vec4 bottom[2]=i16vec4[2](bl*3s+br,bl+br*3s);
+            [[unroll]] for(int j=0;j<4;++j) {
+                i16vec4 numerator=j<2 ? top[j%2]*3s+bottom[j%2] : top[j%2]+bottom[j%2]*3s;
+                i16vec4 blend=(numerator+i16vec4((u16vec4(numerator)>>15)*15us))>>4;
+                i16vec4 value=clamp(signedBytes(residual[j][word])+blend,0s,127s);
+                encoded[j][word]=valid[j]?pack32(u8vec4(value)):0u;
+            }
+        }
+        [[unroll]] for(int j=0;j<4;++j) {
+            ivec2 offset=2*cell+ivec2(j%2,j/2);
+            int n=span*offset.y+offset.x;
+            neighborhood[n]=encoded[j];
+        }
+    }
+}
+
+void main() {
+    ivec2 base=ivec2(gl_WorkGroupID.xy)*ivec2(columns,side);
+    int ix=int(gl_LocalInvocationIndex);
+    const int stride=cellCols+1;
+    for(int i=ix;i<stride*(cells+1);i+=128)
+        lowTile[i]=lowPixel(base/2+ivec2(i%stride,i/stride)-1);
+    barrier();
+    bool interior=auditPitch==0 && all(greaterThan(base,ivec2(0))) &&
+        all(lessThan(base+ivec2(columns,side),ivec2(width,height)));
+    if(interior) fillCells(base,ix,true);
+    else fillCells(base,ix,false);
+    barrier();
+    uint lane=gl_SubgroupInvocationID, halfWave=lane/16;
+    int col=int(lane%16)+16*(int(gl_SubgroupID)%(columns/16));
+    int row=(int(gl_SubgroupID)/(columns/16))*outputRows;
+    Accum sums[outputRows];
+    [[unroll]] for(int r=0;r<outputRows;++r) sums[r]=Accum(0);
+    [[unroll]] for(int t=0;t<9;++t) {
+        FilterTile weights;
+        coopMatLoad(weights,filters.taps,t*64,4,gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for(int r=0;r<outputRows;++r) {
+            InputTile inputs;
+            int waveColumn=16*(int(gl_SubgroupID)%(columns/16));
+            coopMatLoad(inputs,neighborhood,span*(row+r+t/3)+waveColumn+t%3,1,gl_CooperativeMatrixLayoutColumnMajor);
+            sums[r]=coopMatMulAdd(weights,inputs,sums[r]);
+        }
+    }
+    [[unroll]] for(int r=0;r<outputRows;++r) {
+        uvec2 bytes=uvec2(0);
+        [[unroll]] for(int i=0;i<8;++i) {
+            uint ch=halfWave*8+i;
+            int q=int(float(sums[r][i])*quant.constants[ch]+quant.constants[16+ch]);
+            bytes[i/4]|=uint(clamp(q,0,127))<<(8*(i%4));
+        }
+        uvec2 other=subgroupShuffleXor(bytes,16);
+        ivec2 xy=base+ivec2(col,row+r);
+        if(halfWave==0){
+            uvec4 pixel=uvec4(bytes,other);
+            tailTile[(row+r)*columns+col]=pixel;
+            if(keepTail!=0u && xy.y<int(height)) imageStore(tailOutput,xy,pixel);
+        }
+    }
+    barrier();
+
+    uint phase = gl_SubgroupID;
+    ivec2 sub = ivec2(phase & 1u, phase >> 1);
+    for (uint iter = 0; iter < 4; iter++) {
+        uint at = iter * 32u + gl_SubgroupInvocationID;
+        ivec2 xy = 2 * (base + ivec2(at % columns, at / columns)) + sub;
+        if (xy.y < int(2 * height))
+            imageStore(destination, xy, vec4(color(xy, phase, tailTile[at]), 1.0));
+    }
+}
