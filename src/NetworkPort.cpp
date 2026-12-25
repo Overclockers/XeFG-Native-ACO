@@ -4248,11 +4248,11 @@ namespace
 #else
 		constexpr UINT keepTail = 0;
 #endif
-		auto& pipe = t.cell ? CurrentPort().cellCompose[t.cell - cellTails] :
-			(r.mapped && CurrentPort().mapTail.pso) ? CurrentPort().mapTail :
+		auto& pipe = (r.mapped && CurrentPort().mapTail.pso) ? CurrentPort().mapTail :
+			t.cell ? CurrentPort().cellCompose[t.cell - cellTails] :
 			r.pairProjection ? CurrentPort().pairTail :
 			qhd ? CurrentPort().tailCompose1440 : CurrentPort().tailCompose;
-		if (r.pairProjection && (!pipe.pso || qhd)) return false;
+		if (r.pairProjection && !r.mapped && (!pipe.pso || qhd)) return false;
 		if (!pipe.pso)
 		{
 			ComPtr<ID3D12Device> device;
@@ -4281,16 +4281,26 @@ namespace
 			const UINT64 mapVa = CurrentPort().motionMap->GetGPUVirtualAddress();
 			const float tVal = std::bit_cast<float>((*s)[50]);
 			const float backVal = tVal / (1.0f - tVal);
-			const UINT mapArgs[9] = {
-				UINT(mapVa), UINT(mapVa >> 32),
-				(*s)[46], (*s)[47],
-				(*s)[36], (*s)[37],
-				(*s)[22], (*s)[23],
-				std::bit_cast<UINT>(backVal),
+			const UINT mw = (*s)[12], mh = (*s)[13];
+			const UINT mapPlane = (mw + 2) * (mh + 2);
+			const UINT mapArgs[24] = {
+				UINT(mapVa), UINT(mapVa >> 32),          // DW 8..9: motionMap
+				(*s)[46], (*s)[47],                      // DW 10..11: flowWidth, flowScale
+				(*s)[36], (*s)[37],                      // DW 12..13: flowSize
+				(*s)[22], (*s)[23],                      // DW 14..15: cellOffset
+				std::bit_cast<UINT>(backVal),            // DW 16: back
+				mapPlane,                                // DW 17: mapPlane
+				t.words[0], t.words[1],                  // DW 18..19: halfSize (width, height)
+				(*s)[38], (*s)[39],                      // DW 20..21: flowOutput
+				mw, mh,                                  // DW 22..23: vectorSize
+				(*s)[26], (*s)[27],                      // DW 24..25: toOutput
+				(*s)[10], (*s)[11],                      // DW 26..27: texel
+				(*s)[42], (*s)[43],                      // DW 28..29: previousTexel
+				(*s)[44], (*s)[45],                      // DW 30..31: nextTexel
 			};
-			setConstants(r.list, 8, 9, mapArgs, 8);
+			setConstants(r.list, 8, 24, mapArgs, 8);
 		}
-		r.diagTailReason = t.cell ? t.cell->reason : useMapTail ? "fused-793-map" : r.pairProjection ? "fused-785-pair" :
+		r.diagTailReason = useMapTail ? "fused-793-map" : t.cell ? t.cell->reason : r.pairProjection ? "fused-785-pair" :
 			qhd ? "fused-759-plain" : r.plainTailWidth ? "fused-758-plain" : "fused-758";
 		// Edge workgroups clip all image stores to the exact half-resolution extent.
 		dispatch(r.list, (t.words[0] + 15) / 16, (t.words[1] + 7) / 8, 1);
@@ -4348,12 +4358,21 @@ namespace
 		// In this SDK the plain feature pass always feeds the plain 736 compose.
 		// C.a == 1 means D is exactly C. Import both decoders before omitting
 		// any writes, since a later barrier can still force the split path.
-		if (fullFrame && fusionScope && fusionScope->pairProjection && r.plainTailWidth == 3840 &&
+		const auto* mapFeat = (!NativeAco::ReducedSet() && r.nativeImages &&
+			id == ID_ACO_FEATURE_HUDLESS_SDK_ROUNDING && z == 1) ? Constants(r, 6) : nullptr;
+		const bool pairEligible = fullFrame && fusionScope && fusionScope->pairProjection && r.plainTailWidth == 3840 &&
 			r.shader->sdkElf == ID_ACO_FEATURE && (*featureConstants)[48] == 0 &&
 			!(*featureConstants)[0] && !(*featureConstants)[1] && !(*featureConstants)[4] && !(*featureConstants)[5] &&
 			!(*featureConstants)[34] && !(*featureConstants)[35] &&
 			(*featureConstants)[12] == 2560 && (*featureConstants)[13] == 1440 &&
-			(*featureConstants)[16] == 2560 && (*featureConstants)[17] == 1440)
+			(*featureConstants)[16] == 2560 && (*featureConstants)[17] == 1440;
+		const bool mapEligible = fusionScope && fusionScope->motionMap && r.plainTailWidth &&
+			r.shader->sdkElf == ID_ACO_FEATURE && mapFeat && mapFeat->size() == 51 && (*mapFeat)[48] <= 1 &&
+			!(*mapFeat)[0] && !(*mapFeat)[1] && !(*mapFeat)[4] && !(*mapFeat)[5] &&
+			!(*mapFeat)[34] && !(*mapFeat)[35] &&
+			(*mapFeat)[8] == r.plainTailWidth && (*mapFeat)[38] == r.plainTailWidth &&
+			(*mapFeat)[12] == (*mapFeat)[16] && (*mapFeat)[13] == (*mapFeat)[17];
+		if (pairEligible || mapEligible)
 		{
 			if (!std::exchange(port.triedPair, true))
 			{
@@ -4369,20 +4388,22 @@ namespace
 					port.acoStemMapPq = NativeAco::Import(device.Get(), 0, ID_ACO_STEM_MAP_WHOLE_PQ, 8, 16);
 				}
 			}
-			r.pairProjection = port.pairCompose.pso && port.pairTail.pso && port.pairTail.root && port.pairFeature.pso;
+			r.pairProjection = pairEligible && port.pairCompose.pso && port.pairTail.pso && port.pairTail.root && port.pairFeature.pso;
 			static const bool acoMotionMapEnabled = [] {
 				char buf[8]{};
 				return !GetEnvironmentVariableA("XEFG_ACO_MAP", buf, sizeof(buf)) || atoi(buf) != 0;
 			}();
-			if (r.pairProjection && acoMotionMapEnabled &&
-				port.mapTail.pso && port.acoMotionMap.pso && port.acoStemMap.pso &&
-				WholeFrames(*featureConstants))
+			const bool usePq = mapEligible && (*mapFeat)[48] == 1;
+			if (mapEligible && acoMotionMapEnabled &&
+				port.mapTail.pso && port.mapTail.root && port.acoMotionMap.pso &&
+				(usePq ? port.acoStemMapPq.pso : port.acoStemMap.pso) &&
+				WholeFrames(*mapFeat))
 			{
-				const float tVal = std::bit_cast<float>((*featureConstants)[50]);
+				const float tVal = std::bit_cast<float>((*mapFeat)[50]);
 				if (tVal > 0.0f && tVal < 1.0f)
 				{
 					const auto flowDesc = Descriptor(r, Srv, 0);
-					const UINT mw = (*featureConstants)[12], mh = (*featureConstants)[13];
+					const UINT mw = (*mapFeat)[12], mh = (*mapFeat)[13];
 					const UINT64 mapBytes = UINT64(mw + 2) * (mh + 2) * 16;
 					UINT b6Param = UINT_MAX;
 					for (UINT i = 0; i < r.shader->params.size(); i++)
@@ -4405,15 +4426,15 @@ namespace
 						{
 							static bool loggedMap = false;
 							if (!std::exchange(loggedMap, true))
-								Log::Info("Full Native ACO MotionMap active ({}x{}, b6={})", mw, mh, b6Param);
+								Log::Info("Full Native ACO MotionMap active ({}x{} out, {}x{} mv, pq={}, b6={})",
+									(*mapFeat)[38], (*mapFeat)[39], mw, mh, usePq ? 1 : 0, b6Param);
 							r.stem = { r.shader, r.rootSignature, r.pso, r.args, { x, y, z } };
 							const UINT64 mapAddr = port.motionMap->GetGPUVirtualAddress();
 							const uint32_t addrWords[2] = { uint32_t(mapAddr), uint32_t(mapAddr >> 32) };
 							setConstants(r.list, b6Param, 2, addrWords, 14);
 							setPipelineState(r.list, port.acoMotionMap.pso.Get());
 							dispatch(r.list, (mw + 2 + 15) / 16, (mh + 2 + 15) / 16, 1);
-							UavBarrier(r.list);
-							const bool usePq = (*featureConstants)[48] == 1 && port.acoStemMapPq.pso;
+							UavBarrier(r.list, port.motionMap.Get());
 							setPipelineState(r.list, usePq ? port.acoStemMapPq.pso.Get() : port.acoStemMap.pso.Get());
 							dispatch(r.list, x, y, z);
 							setPipelineState(r.list, r.pso);
@@ -4598,12 +4619,12 @@ namespace
 				c[12] == 1706 && c[13] == 960 && c[16] == 1706 && c[17] == 960 &&
 				c[28] == 1280 && c[29] == 720 && c[30] >= 1280 && c[31] >= 720 &&
 				c[36] == 640 && c[37] == 360 && c[38] == 2560 && c[39] == 1440 &&
-				c[46] >= 640 && c[48] == 0)
+				c[46] >= 640 && c[48] <= 1)
 				r.plainTailWidth = 2560;
 			const auto* activeScope = DirectOutput::Scope::current;
 			if (activeScope && activeScope->cellTailWidth && r.nativeImages && r.shader->sdkElf == ID_ACO_FEATURE &&
 				r.colorMark == NetworkPort::ColorMark::WithCamera && c.size() == 51 && alignedBase &&
-				!c[0] && !c[1] && !c[4] && !c[5] && !c[48])
+				!c[0] && !c[1] && !c[4] && !c[5] && c[48] <= 1)
 			{
 				for (const auto& spec : cellTails)
 				{

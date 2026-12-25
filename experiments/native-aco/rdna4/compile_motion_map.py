@@ -209,10 +209,13 @@ def compile_aco_body(folder: Path, spv: Path, exporter: Path, read_config: Path,
 
 
 def package_elf(folder: Path, note_bytes: bytes, assembly: str, spv: Path,
-                config: dict, threads: list[int] | None, wave: int, nul_sep: bool) -> Path:
+                config: dict, threads: list[int] | None, wave: int, nul_sep: bool,
+                user_data_limit: int | None = None) -> Path:
     sz, = struct.unpack_from('<I', note_bytes, 4)
     meta = msgpack.unpackb(note_bytes[20:20 + sz], strict_map_key=False)
     pipe, = meta['amdpal.pipelines']
+    if user_data_limit is not None:
+        pipe['.user_data_limit'] = max(pipe.get('.user_data_limit', 0), user_data_limit)
     cs = pipe['.hardware_stages']['.cs']
     if threads is not None:
         cs['.threadgroup_dimensions'] = list(threads)
@@ -335,6 +338,7 @@ def build_all(out_dir: Path, mesa_base: Path, icd_783: Path, icd_758: Path,
             round_lds=False,
             force_cu=False,
             nul_sep=True,
+            user_data_limit=44,
         ),
     ]
 
@@ -359,6 +363,7 @@ def build_all(out_dir: Path, mesa_base: Path, icd_783: Path, icd_758: Path,
         elf = package_elf(
             folder, t['note'], asm, spv, cfg,
             t['threads'], t['wave'], t['nul_sep'],
+            t.get('user_data_limit'),
         )
         built_hash = sha256(elf.read_bytes())
         shipped = ELF_DIR / f"{t['name']}.elf"

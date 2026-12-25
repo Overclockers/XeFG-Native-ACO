@@ -1573,7 +1573,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	// The original QHD 4x path also supports unshared flow and custom timing.
 	const bool qhdTail = w == 2560 && h == 1440 && (frameCount == 3 || defaultTiming) && tenBit && inverted &&
 		rw == 1706 && rh == 960 && prevSize.x == rw && prevSize.y == rh;
-	const bool cellTail = !navi31 && frameCount == 3 && timedShare && time == 0.0f &&
+	const bool cellTail = !navi31 && (frameCount == 3 || defaultTiming) && timedShare && time == 0.0f &&
 		inverted && tenBit && prevSize.x == rw && prevSize.y == rh &&
 		((w == 3440 && h == 1440 && rw == 2293 && rh == 960));
 	const bool fuseTail = !runCmFlows &&
@@ -1582,9 +1582,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	DirectOutput::Scope direct(useOutputHooks || fuseTail, useOutputHooks && canRedirect ? output : nullptr);
 	direct.fuseTail = fuseTail;
 	direct.cellTailWidth = fuseTail && cellTail ? w : 0;
-	// Keep the single-phase UHD path on 758. E96 did not confirm its async gain.
+	// Keep the single-phase UHD path on 758 when falling back from MotionMap. E96 did not confirm 785's async gain.
 	direct.pairProjection = fuseTail && uhd && !navi31 && frameCount > 1 && defaultTiming &&
 		inverted && tenBit && rw == 2560 && rh == 1440 && prevSize.x == rw && prevSize.y == rh;
+	direct.motionMap = fuseTail && !navi31 && (uhd || qhdTail || cellTail) && defaultTiming &&
+		inverted && tenBit && rw > 0 && rh > 0 && rw <= w && rh <= h && prevSize.x == rw && prevSize.y == rh;
 	direct.outputIndex = frameIndex - 1;
 	if (frameIndex == 1 && mark == NetworkPort::ColorMark::WithCamera && useOutputHooks && !navi31)
 	{
