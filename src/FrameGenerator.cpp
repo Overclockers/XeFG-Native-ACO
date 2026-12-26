@@ -1519,7 +1519,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		TypedFormat(params.prev.backBuffer.pResource->GetDesc().Format) != settings.format ||
 		TypedFormat(params.next.backBuffer.pResource->GetDesc().Format) != settings.format ? "Input and output formats differ." :
 		debugLines ? "XeFG debug lines are enabled." :
-		older.resized || newer.resized ? "Half-resolution input conversion is active." :
+		navi31 && (older.resized || newer.resized) ? "Half-resolution input conversion is active." :
 		native ? "Native-resolution motion vectors use a different XeFG feature shader." :
 		!supportedOutput ? "Unsupported output resolution." :
 		!scaled(rw, rh) || !scaled(prevSize.x, prevSize.y) ? "Unsupported depth / motion-vector scale." :
