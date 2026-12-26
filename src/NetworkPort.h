@@ -21,8 +21,9 @@
 // DLSSG_TO_XEFG_PORT=0 turns the port off for good
 namespace NetworkPort
 {
-	// libxess_fg created pipeline state pso from shader blob (its own bytecode, before any replacement)
-	void OnPipeline(ID3D12PipelineState* pso, const void* blob, size_t size);
+	// libxess_fg created pipeline state pso from shader blob (its own bytecode, before any replacement) and rootSignature,
+	// the one it sets for it
+	void OnPipeline(ID3D12PipelineState* pso, ID3D12RootSignature* rootSignature, const void* blob, size_t size);
 
 	// The dll's shader for one of XeFG's (blob) that is replaced whatever the path, empty for every other: the flow
 	// upsample, which then scales its flows (XeFGFlowUp.hlsl), and the stem, which gives the same bits in less time
@@ -63,6 +64,8 @@ namespace NetworkPort
 		ID3D12Resource* older = nullptr;
 		ID3D12Resource* newer = nullptr;
 		bool first = true; // of the pair's evaluations
+		bool made = false; // they aren't the game's: FrameGenerator made them of the back buffers' alpha,
+		uint32_t base = 0; // which is this where there's no interface, of 255
 	};
 	bool Begin(ID3D12GraphicsCommandList* list, WaveMatrix::Path path, float time, bool dedicatedAco,
 		Pair pair = {}, bool paddedSplat = false, bool sharp = false, Bare bare = {},
