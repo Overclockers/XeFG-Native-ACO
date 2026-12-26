@@ -87,7 +87,7 @@ int main(int argc,char **argv){
     VkSampler sampler;VkSamplerCreateInfo sci={.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,.minFilter=VK_FILTER_LINEAR,.magFilter=VK_FILTER_LINEAR,.mipmapMode=VK_SAMPLER_MIPMAP_MODE_LINEAR,.addressModeU=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,.addressModeV=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,.addressModeW=VK_SAMPLER_ADDRESS_MODE_REPEAT,.maxAnisotropy=1,.compareOp=VK_COMPARE_OP_NEVER,.maxLod=VK_LOD_CLAMP_NONE};
     VK(vkCreateSampler(dev,&sci,NULL,&sampler));
     for(unsigned j=0;j<set_count;j++){VkDescriptorSetLayoutBinding bs[64]={0};size_t nb=strlen(argv[4+j]);if(!nb||nb>64)return 5;
-    for(unsigned k=0;k<nb;k++){unsigned type=argv[4+j][k]-'0';if(type>4)return 5;bs[k]=(VkDescriptorSetLayoutBinding){k,types[type],1,VK_SHADER_STAGE_COMPUTE_BIT,type==4?&sampler:NULL};}
+    for(unsigned k=0;k<nb;k++){unsigned type=argv[4+j][k]-'0';unsigned cnt=1;if(type==5){type=2;cnt=65536;}if(type>4)return 5;bs[k]=(VkDescriptorSetLayoutBinding){k,types[type],cnt,VK_SHADER_STAGE_COMPUTE_BIT,type==4?&sampler:NULL};}
     VkDescriptorSetLayoutCreateInfo sc={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,.bindingCount=nb,.pBindings=bs};VK(vkCreateDescriptorSetLayout(dev,&sc,NULL,&sets[j]));}
     unsigned push=strtoul(argv[2],NULL,10),wave=strtoul(argv[3],NULL,10);if(push>pr.properties.limits.maxPushConstantsSize || push%4 || (wave && wave!=32 && wave!=64))return 6;
     VkPushConstantRange range={VK_SHADER_STAGE_COMPUTE_BIT,0,push};VkPipelineLayoutCreateInfo lc={.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,.setLayoutCount=set_count,.pSetLayouts=sets,.pushConstantRangeCount=!!push,.pPushConstantRanges=&range};
@@ -273,6 +273,7 @@ def build_all(out_dir: Path, mesa_base: Path, icd_783: Path, icd_758: Path,
     # 783 root signature: s2=set0, s3=set1, s4=set2, s5=set3, s6=set4, s7=set5, s8=spill (b6 at +40 B)
     tables_783 = ['000033333', '2', '2', '2', '2', '111111112', '4']
     tables_758 = ['0', '00', '3', '2', '3', '0000', '24', '2']
+    tables_758_hudless = ['0', '00', '3', '2', '5', '0000', '24', '2']
     tail_defs = [
         '-DCACHE_COLUMNS=16', '-DTILE_HEIGHT=8', '-DCOLUMN_LOAD=1',
         '-DBLEND_SHIFT=1', '-DPADDED_READS=1', '-DINTERIOR_TILES=1',
@@ -339,6 +340,22 @@ def build_all(out_dir: Path, mesa_base: Path, icd_783: Path, icd_758: Path,
             force_cu=False,
             nul_sep=True,
             user_data_limit=44,
+        ),
+        dict(
+            name='tail-map-hudless',
+            source=KERNELS / 'tail_compose_map.comp',
+            defs=tail_defs + ['-DHUDLESS=1'],
+            push=192,
+            tables=tables_758_hudless,
+            wave=32,
+            threads=None,
+            note=note_758,
+            icd=icd_758,
+            prologue=None,
+            round_lds=False,
+            force_cu=False,
+            nul_sep=True,
+            user_data_limit=46,
         ),
     ]
 

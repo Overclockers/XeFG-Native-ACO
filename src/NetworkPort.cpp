@@ -718,7 +718,7 @@ namespace
 		ComPtr<ID3D12PipelineState> fullCameraCompose;
 		ComPtr<ID3D12PipelineState> wideFeature, fullFrameFeature;
 		NativeAco::Pipeline tailCompose, tailCompose1440;
-		NativeAco::Pipeline pairFeature, pairTail, pairCompose, mapTail, acoMotionMap, acoStemMap, acoStemMapPq;
+		NativeAco::Pipeline pairFeature, pairTail, pairCompose, mapTail, mapTailHudless, acoMotionMap, acoStemMap, acoStemMapPq;
 		NativeAco::Pipeline cellCompose[std::size(cellTails)];
 		bool triedPair = false;
 		NativeAco::Pipeline flow;
@@ -4233,7 +4233,7 @@ namespace
 		return true;
 	}
 
-	bool DispatchTailCompose(Recording& r, D3D12_GPU_DESCRIPTOR_HANDLE output)
+	bool DispatchTailCompose(Recording& r, D3D12_GPU_DESCRIPTOR_HANDLE output, bool hudlessCompose = false)
 	{
 		auto& t = r.tail;
 		if (t.pso) r.diagTailReason = !t.transition.Transition.pResource ? "no-tail-transition" :
@@ -4243,6 +4243,23 @@ namespace
 		const auto scales = Descriptor(r, Srv, 6);
         r.diagTailReason = !scales.ptr ? "missing-scales" : "loading-ELF";
 		if (!scales.ptr) return false;
+		const auto hudlessDesc = hudlessCompose ? Descriptor(r, Srv, 8) : D3D12_GPU_DESCRIPTOR_HANDLE{};
+		const auto backDesc = hudlessCompose ? Descriptor(r, Srv, 10) : D3D12_GPU_DESCRIPTOR_HANDLE{};
+		D3D12_GPU_DESCRIPTOR_HANDLE hudBase{};
+		UINT hudIndices[2] = {};
+		if (hudlessCompose)
+		{
+			const UINT inc = CurrentPort().increment;
+			if (!r.mapped || !CurrentPort().mapTailHudless.pso || !hudlessDesc.ptr || !backDesc.ptr || inc != 32)
+				return false;
+			hudBase.ptr = std::min(hudlessDesc.ptr, backDesc.ptr);
+			const UINT64 hOff = hudlessDesc.ptr - hudBase.ptr;
+			const UINT64 bOff = backDesc.ptr - hudBase.ptr;
+			if ((hOff % inc) || (bOff % inc) || hOff / inc >= 65536 || bOff / inc >= 65536)
+				return false;
+			hudIndices[0] = UINT(hOff / inc);
+			hudIndices[1] = UINT(bOff / inc);
+		}
 
 		const bool qhd = t.words[0] == 1280;
 #ifdef XEFG_LAYER_PROBE
@@ -4252,7 +4269,9 @@ namespace
 #else
 		constexpr UINT keepTail = 0;
 #endif
-		auto& pipe = (r.mapped && CurrentPort().mapTail.pso) ? CurrentPort().mapTail :
+		if (hudlessCompose && keepTail) return false;
+		auto& activeMapTail = hudlessCompose ? CurrentPort().mapTailHudless : CurrentPort().mapTail;
+		auto& pipe = (r.mapped && activeMapTail.pso) ? activeMapTail :
 			t.cell ? CurrentPort().cellCompose[t.cell - cellTails] :
 			r.pairProjection ? CurrentPort().pairTail :
 			qhd ? CurrentPort().tailCompose1440 : CurrentPort().tailCompose;
@@ -4265,14 +4284,14 @@ namespace
 				t.cell ? t.cell->resource : qhd ? ID_ACO_TAIL_COMPOSE_1440 : ID_ACO_TAIL_COMPOSE, 128, 1);
 			if (!pipe.pso) return false;
 		}
-		const bool useMapTail = r.mapped && CurrentPort().mapTail.pso && CurrentPort().motionMap && Constants(r.stem, 6);
+		const bool useMapTail = r.mapped && activeMapTail.pso && CurrentPort().motionMap && Constants(r.stem, 6);
 		setRootSignature(r.list, pipe.root.Get());
 		setPipelineState(r.list, pipe.pso.Get());
 		setTable(r.list, 0, useMapTail ? Descriptor(r.stem, Srv, 0) : D3D12_GPU_DESCRIPTOR_HANDLE{r.args[0].value});
 		setTable(r.list, 1, {r.args[1].value});
 		setTable(r.list, 2, output);
 		setTable(r.list, 3, t.skip);
-		setTable(r.list, 4, t.output);
+		setTable(r.list, 4, hudlessCompose ? hudBase : t.output);
 		setTable(r.list, 5, scales);
 		setTable(r.list, 6, {r.args[6].value});
 		setTable(r.list, 7, {r.args[7].value});
@@ -4303,8 +4322,10 @@ namespace
 				(*s)[44], (*s)[45],                      // DW 30..31: nextTexel
 			};
 			setConstants(r.list, 8, 24, mapArgs, 8);
+			if (hudlessCompose)
+				setConstants(r.list, 8, 2, hudIndices, 32);
 		}
-		r.diagTailReason = useMapTail ? "fused-793-map" : t.cell ? t.cell->reason : r.pairProjection ? "fused-785-pair" :
+		r.diagTailReason = useMapTail ? (hudlessCompose ? "fused-797-map-hudless" : "fused-793-map") : t.cell ? t.cell->reason : r.pairProjection ? "fused-785-pair" :
 			qhd ? "fused-759-plain" : r.plainTailWidth ? "fused-758-plain" : "fused-758";
 		// Edge workgroups clip all image stores to the exact half-resolution extent.
 		dispatch(r.list, (t.words[0] + 15) / 16, (t.words[1] + 7) / 8, 1);
@@ -4349,7 +4370,7 @@ namespace
 			plain && r.tail.cell ? r.tail.cell->height : fullWidth == 2560 ? 1440 : 2160;
 		const bool full = (id == ID_ACO_COMPOSE_CAMERA || plain) && words && words->size() == 18 &&
 			x == (fullWidth + 7) / 8 && y == (fullHeight + 7) / 8 && z == 1 &&
-			(*words)[12] == fullWidth && (*words)[13] == fullHeight && (*words)[14] <= 1 && (*words)[15] == 0 &&
+			(*words)[12] == fullWidth && (*words)[13] == fullHeight && ((*words)[14] <= 1 || (r.mapped && (*words)[14] == 4)) && (*words)[15] == 0 &&
 			((!NativeAco::ReducedSet() && fullWidth == 3840) || ((*words)[10] == fullWidth / 2 && (*words)[11] == fullHeight / 2 &&
 				(*words)[17] == fullWidth / 2 && fusionScope && (*words)[16] == fusionScope->outputIndex)) &&
 			std::all_of(words->begin(), words->begin() + 10, [](UINT offset) { return offset == 0; });
@@ -4389,6 +4410,7 @@ namespace
 					port.pairTail = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_PAIR, 128, 1);
 					port.pairFeature = NativeAco::Import(device.Get(), 0, ID_ACO_FEATURE_PAIR, 16, 8);
 					port.mapTail = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP, 128, 1);
+					port.mapTailHudless = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP_HUDLESS, 128, 1);
 					port.acoMotionMap = NativeAco::Import(device.Get(), 0, ID_ACO_MOTION_MAP_NOEDGE, 8, 8);
 					port.acoStemMap = NativeAco::Import(device.Get(), 0, ID_ACO_STEM_MAP_WHOLE, 8, 16);
 					port.acoStemMapPq = NativeAco::Import(device.Get(), 0, ID_ACO_STEM_MAP_WHOLE_PQ, 8, 16);
@@ -4485,7 +4507,7 @@ namespace
 		order.UAV.pResource = target;
 		if (view.ptr)
 			barrier(r.list, 1, &order);
-		if (!full || !DispatchTailCompose(r, view.ptr ? view : D3D12_GPU_DESCRIPTOR_HANDLE{r.args[2].value}))
+		if (!full || !DispatchTailCompose(r, view.ptr ? view : D3D12_GPU_DESCRIPTOR_HANDLE{r.args[2].value}, words && (*words)[14] == 4))
 		{
 			if (r.tail.pso) FinishTail(r, "combined-dispatch-declined");
 			if (view.ptr) setTable(r.list, 2, view);
@@ -4670,7 +4692,6 @@ namespace
 			}
 			if (allowAnyScale && !r.plainTailWidth && r.nativeImages &&
 				(r.shader->sdkElf == ID_ACO_FEATURE || eightBitFeature) &&
-				(eightBitFeature || r.colorMark == NetworkPort::ColorMark::WithCamera) &&
 				c.size() == 51 && alignedBase && !c[0] && !c[1] && !c[4] && !c[5] && c[48] <= 1)
 			{
 				const UINT mw = c[38], mh = c[39];

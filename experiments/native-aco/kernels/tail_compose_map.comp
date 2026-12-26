@@ -35,6 +35,10 @@ layout(push_constant,std430) uniform Args {
     vec2 texel;          // DW 26..27
     vec2 previousTexel;  // DW 28..29
     vec2 nextTexel;      // DW 30..31
+#if HUDLESS
+    uint hudlessIdx;     // DW 32: descriptor offset from set=4 base
+    uint backIdx;        // DW 33: descriptor offset from set=4 base
+#endif
 };
 
 const uint auditPitch = 0;
@@ -45,7 +49,16 @@ layout(set=0,binding=0,std430) readonly buffer Flows { uvec2 data[]; } flows;
 layout(set=1,binding=0,std430) readonly buffer Model { ivec4 mixing[]; };
 layout(set=2,binding=0) uniform writeonly image2D destination;
 layout(set=3,binding=0) uniform utexture2D skipImage;
+#ifndef HUDLESS
+#define HUDLESS 0
+#endif
+
+#if HUDLESS
+layout(set=4,binding=0) uniform texture2D hudTex[65536];
+#else
 layout(set=4,binding=0,rgba32ui) uniform writeonly uimage2D tailOutput;
+#endif
+
 layout(set=5,binding=0,std430) readonly buffer Scale { float scale[]; };
 layout(set=5,binding=2,std430) readonly buffer Bias { float bias[]; };
 layout(set=6,binding=0) uniform texture2D camera0;
@@ -134,6 +147,13 @@ vec3 color(ivec2 p, uint phase, uvec4 value) {
     precise vec3 projections = fma(cd - ab, vec3(factor[1]), ab);
     precise vec3 cameras = fma(old - next, vec3(factor[3]), next);
     precise vec3 result = fma(projections - cameras, vec3(factor[4]), cameras);
+#if HUDLESS
+    vec3 scene = texelFetch(hudTex[hudlessIdx], p, 0).rgb;
+    vec3 shown = texelFetch(hudTex[backIdx], p, 0).rgb;
+    float uiD = clamp(length(scene - shown) * 20.0, 0.0, 1.0);
+    float uiS = uiD * uiD * (3.0 - 2.0 * uiD);
+    result = shown + (1.0 - uiS) * (result - scene);
+#endif
     return result;
 }
 
@@ -228,7 +248,9 @@ void main() {
         if(halfWave==0){
             uvec4 pixel=uvec4(bytes,other);
             tailTile[(row+r)*columns+col]=pixel;
+#if !HUDLESS
             if(keepTail!=0u && xy.x<int(width) && xy.y<int(height)) imageStore(tailOutput,xy,pixel);
+#endif
         }
     }
     barrier();
