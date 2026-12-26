@@ -1,0 +1,156 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+
+// Native ACO port of src/shaders/XeFGSplatPadded.hlsl (upstream build-29 / deab695).
+// Same bindings, push constants, and buffer layout as XeFG's 4000/4004 scatter shaders.
+//   INVERTED=0 -> forward depth (4000, ID_ACO_FORWARD_PADDED / 742)
+//   INVERTED=1 -> inverted depth (4004, ID_ACO_INVERTED_PADDED / 798)
+
+#ifndef INVERTED
+#define INVERTED 0
+#endif
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform texture2D vectors;
+layout(set = 1, binding = 0) uniform texture2D depths;
+layout(set = 2, binding = 0, std430) buffer SplatBuf { uint splat[]; };
+
+layout(push_constant) uniform Constants {
+    uvec2 inSize;
+    uvec2 outSize;
+    vec2 scale;
+    ivec2 vectorBase;
+    ivec2 depthBase;
+};
+
+uint Half(float v) {
+    uint u = floatBitsToUint(v) + 4096u;
+    uint exponent = (u >> 23) & 255u;
+    uint mantissa = u & 0x7FFFFFu;
+    uint signBit = (u >> 16) & 0x8000u;
+    uint normal = exponent > 112u ? ((((u >> 23) << 10) + 16384u) & 31744u) | (mantissa >> 13) : 0u;
+    uint denormal = (exponent - 102u) < 11u ? (((mantissa + 8384512u) >> ((125u - (u >> 23)) & 31u)) + 1u) >> 1 : 0u;
+    uint infinite = exponent > 143u ? 32767u : 0u;
+    return signBit | infinite | normal | denormal;
+}
+
+ivec2 Landing(ivec2 id, vec2 v) {
+    if (all(equal(inSize, outSize)))
+        return ivec2(floor(v + 0.5)) + id;
+    return ivec2(roundEven((vec2(id) + 0.5 + v) * vec2(outSize) / vec2(inSize)));
+}
+
+void Put(ivec2 cell, uint x, uint y) {
+    if (cell.x < 0 || cell.y < 0 || uint(cell.x) >= outSize.x || uint(cell.y) >= outSize.y)
+        return;
+    uint idx = uint(cell.y) * outSize.x + uint(cell.x);
+    uint plane = outSize.y * outSize.x;
+    atomicMax(splat[idx], x);
+    atomicMax(splat[idx + plane], y);
+}
+
+void Pad(ivec2 cell, uint x, uint y) {
+    uint plane = outSize.y * outSize.x;
+    if (all(greaterThanEqual(cell, ivec2(1))) && all(lessThan(cell, ivec2(outSize) - 1))) {
+        [[unroll]] for (int row = -1; row <= 1; row++) {
+            uint at = uint(cell.y + row) * outSize.x + uint(cell.x - 1);
+            uvec3 priorities = uvec3(splat[at], splat[at + 1u], splat[at + 2u]) & 0x7FFF0000u;
+            [[unroll]] for (uint i = 0u; i < 3u; i++) {
+                if (priorities[i] == 0u && (row != 0 || i != 1u)) {
+                    atomicMax(splat[at + i], x);
+                    atomicMax(splat[at + i + plane], y);
+                }
+            }
+        }
+        return;
+    }
+    for (uint k = 0u; k < 9u; k++) {
+        if (k != 4u)
+            Put(cell + ivec2(int(k % 3u), int(k / 3u)) - 1, x, y);
+    }
+}
+
+float Nearness(ivec2 id) {
+    float depth = texelFetch(depths, id + depthBase, 0).x;
+#if INVERTED
+    return depth;
+#else
+    return 1.0 - depth;
+#endif
+}
+
+bool Inside(ivec2 id) {
+    return all(greaterThanEqual(id, ivec2(0))) && all(lessThan(uvec2(id), inSize));
+}
+
+bool Alike(float a, float b) {
+    return abs(a - b) <= 0.1 * max(a, b);
+}
+
+bool IsFinite2(vec2 v) {
+    return !(isnan(v.x) || isinf(v.x) || isnan(v.y) || isinf(v.y));
+}
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    if (!Inside(id))
+        return;
+
+    vec2 mv = texelFetch(vectors, id + vectorBase, 0).xy;
+    if (!IsFinite2(mv))
+        return;
+
+    mv *= scale;
+    float near = Nearness(id);
+    ivec2 landing = Landing(id, mv);
+
+    uint priority = clamp(uint(max(near, 0.0) * 32767.0), 1u, 32767u) << 16;
+    uint x = Half(mv.x) | 0x80000000u;
+    uint y = Half(mv.y) | 0x80000000u;
+
+    const int Gap = 2;
+    const int Wide = 4;
+    ivec2 low = ivec2(0), high = ivec2(0);
+    bool pads = false;
+
+    for (uint n = 0u; n < 4u; n++) {
+        ivec2 dir = ivec2(n == 0u ? -1 : n == 1u ? 1 : 0, n == 2u ? -1 : n == 3u ? 1 : 0);
+        ivec2 neighbour = id + dir;
+        if (!Inside(neighbour))
+            continue;
+
+        vec2 other = texelFetch(vectors, neighbour + vectorBase, 0).xy;
+        if (!IsFinite2(other)) {
+            pads = true;
+            continue;
+        }
+
+        ivec2 off = Landing(neighbour, other * scale) - landing - dir;
+        if (all(equal(off, ivec2(0))))
+            continue;
+
+        float beside = Nearness(neighbour);
+        if (all(lessThanEqual(abs(off), ivec2(Gap))) && Alike(near, beside)) {
+            if ((n & 1u) != 0u) {
+                ivec2 gap = max(off, n == 1u ? ivec2(0, -Gap) : ivec2(-Gap, 0));
+                low = min(low, gap);
+                high = max(high, gap);
+            }
+        } else if (beside <= near) {
+            pads = true;
+        } else {
+            ivec2 beyond = id + dir * Wide;
+            pads = pads || (Inside(beyond) && Alike(Nearness(beyond), beside));
+        }
+    }
+
+    for (int row = low.y; row <= high.y; row++) {
+        for (int column = low.x; column <= high.x; column++)
+            Put(landing + ivec2(column, row), x | priority, y | priority);
+    }
+
+    if (pads)
+        Pad(landing, x, y);
+}

@@ -684,7 +684,8 @@ extern "C" __declspec(dllexport) bool OptiPluginInit(const OptiPluginApi* optiAp
 
 	Log::Info("OptiScaler plugin API version {}", api->version);
 
-	Plugin::options.uiInterpolation = api->GetBool(self, "UiInterpolation", Plugin::options.uiInterpolation);
+	SetTweak(Plugin::options.uiInterpolation, api->GetBool(self, "UiInterpolation", Plugin::options.uiInterpolation),
+		"DLSSG_TO_XEFG_UI_INTERPOLATION");
 	SetModel(api->GetInt(self, "Model", Plugin::options.model));
 	// XmxNetwork=false is the older checkbox: no CM model
 	if (Plugin::options.model == 0 && !api->GetBool(self, "XmxNetwork", true))

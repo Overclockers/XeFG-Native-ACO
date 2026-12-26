@@ -364,7 +364,7 @@ namespace
 	constexpr SplatShader SplatShaders[] = {
 #ifdef XEFG_NATIVE_ACO
 		{ 4000, 0xde5e3e4d72bb12dc, XeFGSplatPadded, false, ID_ACO_FORWARD_SCATTER, ID_ACO_FORWARD_PADDED }, // model 18
-		{ 4004, 0x93ba36c35641a467, XeFGSplatPaddedInverted, false, ID_ACO_SDK_7456, ID_ACO_SDK_7456 }, // and with inverted depth
+		{ 4004, 0x93ba36c35641a467, XeFGSplatPaddedInverted, false, ID_ACO_SDK_7456, ID_ACO_INVERTED_PADDED }, // and with inverted depth
 #else
 		{ 4000, 0xde5e3e4d72bb12dc, XeFGSplatPadded, false }, // model 18
 		{ 4004, 0x93ba36c35641a467, XeFGSplatPaddedInverted, false }, // and with inverted depth
@@ -722,7 +722,8 @@ namespace
 		// Each physical layout keeps its own zero halo across mixed-arm submissions.
 		Tensor refineRowTensors[8], refineTileTensors[8];
 		Tensor coarsePitchTensors[3][4];
-		std::array<ComPtr<ID3D12PipelineState>, ID_ACO_COMPOSE_8BIT - ID_ACO_LUMA + 1> sdkImages;
+		static_assert(ID_ACO_INVERTED_PADDED >= ID_ACO_COMPOSE_8BIT);
+		std::array<ComPtr<ID3D12PipelineState>, ID_ACO_INVERTED_PADDED - ID_ACO_LUMA + 1> sdkImages;
 		ComPtr<ID3D12PipelineState> fullCameraCompose;
 		ComPtr<ID3D12PipelineState> wideFeature, fullFrameFeature;
 		NativeAco::Pipeline tailCompose, tailCompose1440;
@@ -3478,7 +3479,8 @@ namespace
 			(*s)[12], (*s)[13], (*s)[32], (*s)[33], // the motion vectors' size and base
 			(*s)[16], (*s)[17], (*s)[20], (*s)[21], // the splat's size, the vectors' scale to it
 			(*s)[26], (*s)[27], (*s)[22], (*s)[23], // a cell in output pixels, their offset
-			std::bit_cast<uint32_t>(t / (1.0f - t)), r.stem.shader->layer == Layer::Stem ? 1u : 0u,
+			std::bit_cast<uint32_t>(t / (1.0f - t)),
+			(r.stem.shader->layer == Layer::Stem || ((*s)[12] == (*b)[12] && (*s)[13] == (*b)[13])) ? 1u : 0u,
 			(*b)[0], (*b)[1], (*b)[2], (*b)[3],     // the back buffer's and the UI's base
 			(*b)[4], (*b)[5], (*b)[14] };           // the HUD-less color's, the UI mode
 		if (r.mapped)
@@ -3600,7 +3602,7 @@ namespace
 
 	// Cleaner UI: a second pass over the sharp blend's output, where there's interface (SharpBlend.hlsl's CLEAN). The
 	// views of the two images without it are in XeFG's heap (WaveMatrix::Room). On D3D12OnVk a table can point into any
-	bool RecordClean(Recording& r, const Capture& blend)
+	bool RecordClean(Recording& r, const Capture& blend, D3D12_GPU_DESCRIPTOR_HANDLE outputOverride = {})
 	{
 		auto& port = CurrentPort();
 		ComPtr<ID3D12Device> device;
@@ -3608,6 +3610,12 @@ namespace
 		if (r.bare.first)
 			port.uiMasked = false;
 		if (!r.bare.older || !r.bare.newer || !r.mapped || !s || !WholeFrames(*s) || FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))))
+			return false;
+		const auto outUav = outputOverride.ptr ? outputOverride : Descriptor(blend, Uav, 0);
+		if (!outUav.ptr || !Descriptor(r.stem, Srv, 0).ptr || !Descriptor(r.stem, Srv, 2).ptr ||
+			!Descriptor(r.stem, Srv, 3).ptr || !Descriptor(r.stem, Srv, 4).ptr || !Descriptor(r.stem, Srv, 6).ptr ||
+			!Descriptor(blend, Srv, 0).ptr || !Descriptor(blend, Srv, 5).ptr || !Descriptor(blend, Srv, 6).ptr ||
+			!Descriptor(blend, Srv, 7).ptr)
 			return false;
 
 		const bool onVk = D3D12OnVk::IsDevice(device.Get());
@@ -3736,7 +3744,7 @@ namespace
 		setConstants(r.list, 0, UINT(constants.size()), constants.data(), 0);
 		const D3D12_GPU_DESCRIPTOR_HANDLE inputs[] = { bare[0], bare[1], Descriptor(r.stem, Srv, 4), Descriptor(r.stem, Srv, 6),
 			Descriptor(blend, Srv, 0), Descriptor(r.stem, Srv, 0), Descriptor(blend, Srv, 5), Descriptor(blend, Srv, 6),
-			Descriptor(blend, Srv, 7), Descriptor(r.stem, Srv, 2), Descriptor(r.stem, Srv, 3), Descriptor(blend, Uav, 0) };
+			Descriptor(blend, Srv, 7), Descriptor(r.stem, Srv, 2), Descriptor(r.stem, Srv, 3), outUav };
 		for (UINT i = 0; i < std::size(inputs); i++)
 			setTable(r.list, 1 + i, inputs[i]);
 		setUav(r.list, 13, port.motionMap->GetGPUVirtualAddress());
@@ -4342,7 +4350,7 @@ namespace
 		return true;
 	}
 
-	bool DispatchTailCompose(Recording& r, D3D12_GPU_DESCRIPTOR_HANDLE output, bool hudlessCompose = false)
+	bool DispatchTailCompose(Recording& r, D3D12_GPU_DESCRIPTOR_HANDLE output, bool hudlessCompose = false, bool keepTailForClean = false)
 	{
 		auto& t = r.tail;
 		if (t.pso) r.diagTailReason = !t.transition.Transition.pResource ? "no-tail-transition" :
@@ -4374,11 +4382,12 @@ namespace
 #ifdef XEFG_LAYER_PROBE
 		// Exercise the real fallback and preserve its tail as an independent reference.
 		if ((qhd || t.cell) && GetEnvironmentVariableW(L"XEFG_REFERENCE_TAIL", nullptr, 0)) return false;
-		const UINT keepTail = LayerProbe::AuditTail();
+		const UINT auditKeepTail = LayerProbe::AuditTail();
 #else
-		constexpr UINT keepTail = 0;
+		constexpr UINT auditKeepTail = 0;
 #endif
-		if (hudlessCompose && keepTail) return false;
+		if (hudlessCompose && auditKeepTail) return false;
+		const UINT keepTail = (keepTailForClean && !hudlessCompose) ? 1u : auditKeepTail;
 		auto& activeMapTail = hudlessCompose ? CurrentPort().mapTailHudless : CurrentPort().mapTail;
 		auto& pipe = (r.mapped && activeMapTail.pso) ? activeMapTail :
 			t.cell ? CurrentPort().cellCompose[t.cell - cellTails] :
@@ -4576,6 +4585,7 @@ namespace
 							dispatch(r.list, x, y, z);
 							setPipelineState(r.list, r.pso);
 							r.mapped = true;
+							Plugin::motionMapRan = true;
 							r.recordedFeature = true;
 							return;
 						}
@@ -4616,12 +4626,30 @@ namespace
 		order.UAV.pResource = target;
 		if (view.ptr)
 			barrier(r.list, 1, &order);
-		if (!full || !DispatchTailCompose(r, view.ptr ? view : D3D12_GPU_DESCRIPTOR_HANDLE{r.args[2].value}, words && (*words)[14] == 4))
+		const bool hudlessCompose = words && (*words)[14] == 4;
+		const bool wantClean = compose && r.mapped && !hudlessCompose && r.bare.older && r.bare.newer &&
+			words && words->size() >= 16 && (*words)[15] == 0;
+		const D3D12_GPU_DESCRIPTOR_HANDLE targetOutput = view.ptr ? view :
+			(r.args.size() > 2 ? D3D12_GPU_DESCRIPTOR_HANDLE{r.args[2].value} : D3D12_GPU_DESCRIPTOR_HANDLE{});
+		if (!full || !DispatchTailCompose(r, targetOutput, hudlessCompose, wantClean))
 		{
 			if (r.tail.pso) FinishTail(r, "combined-dispatch-declined");
 			if (view.ptr) setTable(r.list, 2, view);
 			setPipelineState(r.list, pipeline.Get());
 			dispatch(r.list, x, y, z);
+		}
+		if (wantClean)
+		{
+			const Capture blend{ r.shader, r.rootSignature, r.pso, r.args, { x, y, z } };
+			const bool cleaned = RecordClean(r, blend, targetOutput);
+			Plugin::cleanUiRan = cleaned;
+			if (cleaned)
+			{
+				static bool loggedClean = false;
+				if (!std::exchange(loggedClean, true))
+					Log::Info("Full Native ACO MotionMap: Cleaner UI active");
+			}
+			Apply(r.list, r.rootSignature, r.pso, r.args);
 		}
 #ifdef XEFG_LAYER_PROBE
 		if (fullFrame && LayerProbe::active) ProjectionAudit::Begin();
@@ -4649,6 +4677,7 @@ namespace
 		{
 			r.pairProjection = false;
 			r.mapped = false;
+			Plugin::motionMapRan = false;
 			r.markedWidth = 0;
 			r.plainTailWidth = 0;
 			r.plainTailHeight = 0;
