@@ -1,8 +1,11 @@
 #version 460
 #extension GL_EXT_buffer_reference : require
-#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
 #extension GL_EXT_samplerless_texture_functions : require
-#extension GL_EXT_integer_dot_product : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_control_flow_attributes : require
 
 #ifndef USE_PQ
 #define USE_PQ 0
@@ -57,8 +60,15 @@ layout(push_constant) uniform Constants {
     float time;
 };
 
+#define FilterTile coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define InputTile  coopmat<int8_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+#define Accum      coopmat<int32_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+
 const uint Hole = 0x7FFE7FFFu;
 const uint Border = 0x7FFF7FFFu;
+
+shared uint wTile[320];    // 5 * 64 uints = 1280 B (5 16x16 RowMajor int8 weight tiles)
+shared uvec4 featBuf[128]; // 2 Wave64s * 64 pixels * 16 bytes = 2048 B
 
 uint MapWidth() { return uint(vectorSize.x + 2); }
 uint MapPlane() { return MapWidth() * uint(vectorSize.y + 2); }
@@ -160,18 +170,6 @@ vec4 FromPq4(vec4 v) {
 }
 #endif
 
-ivec4 sums[4];
-
-void Add(uint k, uint bytes) {
-    for (uint r = 0u; r < 4u; r++) {
-        uvec4 w = weights[4u * k + r];
-        sums[r].x += dotPacked4x8EXT(int(bytes), int(w.x));
-        sums[r].y += dotPacked4x8EXT(int(bytes), int(w.y));
-        sums[r].z += dotPacked4x8EXT(int(bytes), int(w.z));
-        sums[r].w += dotPacked4x8EXT(int(bytes), int(w.w));
-    }
-}
-
 uint Pack4(vec4 c) {
 #if USE_PQ
     c = FromPq4(c);
@@ -180,135 +178,209 @@ uint Pack4(vec4 c) {
     return (u.x | (u.y << 8u) | (u.z << 16u) | (u.w << 24u)) ^ 0x80808080u;
 }
 
-void AddColors(uint k, vec3 colors[4]) {
+uvec3 PackColors(vec3 colors[4]) {
     vec4 r = vec4(colors[0].r, colors[1].r, colors[2].r, colors[3].r);
     vec4 g = vec4(colors[0].g, colors[1].g, colors[2].g, colors[3].g);
     vec4 b = vec4(colors[0].b, colors[1].b, colors[2].b, colors[3].b);
-    Add(k, Pack4(r));
-    Add(k + 1u, Pack4(g));
-    Add(k + 2u, Pack4(b));
+    return uvec3(Pack4(r), Pack4(g), Pack4(b));
+}
+
+void WmmaStep(uint t, uint waveBase, uint myIdx, uvec4 vecIn,
+              inout Accum s0, inout Accum s1, inout Accum s2, inout Accum s3) {
+    featBuf[myIdx] = vecIn;
+    subgroupMemoryBarrierShared();
+    FilterTile W;
+    coopMatLoad(W, wTile, t * 64u, 4u, gl_CooperativeMatrixLayoutRowMajor);
+    InputTile i0, i1, i2, i3;
+    coopMatLoad(i0, featBuf, waveBase,       1u, gl_CooperativeMatrixLayoutColumnMajor);
+    coopMatLoad(i1, featBuf, waveBase + 16u, 1u, gl_CooperativeMatrixLayoutColumnMajor);
+    coopMatLoad(i2, featBuf, waveBase + 32u, 1u, gl_CooperativeMatrixLayoutColumnMajor);
+    coopMatLoad(i3, featBuf, waveBase + 48u, 1u, gl_CooperativeMatrixLayoutColumnMajor);
+    s0 = coopMatMulAdd(W, i0, s0);
+    s1 = coopMatMulAdd(W, i1, s1);
+    s2 = coopMatMulAdd(W, i2, s2);
+    s3 = coopMatMulAdd(W, i3, s3);
+    subgroupMemoryBarrierShared();
+}
+
+uint Quant4(Accum s, vec4 sc, vec4 bi) {
+    uvec4 v = uvec4(clamp(ivec4(sc * vec4(s[0], s[1], s[2], s[3]) + bi), ivec4(0), ivec4(127)));
+    return v.x | (v.y << 8u) | (v.z << 16u) | (v.w << 24u);
 }
 
 void main() {
+    uvec2 wgBase = gl_WorkGroupID.xy * uvec2(8u, 16u);
     uvec2 id = gl_GlobalInvocationID.xy;
-    if ((id.x >= clearFrom.x && id.x < clearTo.x) || (id.y >= clearFrom.y && id.y < clearTo.y)) {
-        imageStore(features, ivec3(id, 0), uvec4(0u));
+
+    if (any(greaterThanEqual(wgBase, clearTo)))
+        return;
+    if (wgBase.x >= clearFrom.x || wgBase.y >= clearFrom.y) {
+        if (all(lessThan(id, clearTo)))
+            imageStore(features, ivec3(id, 0), uvec4(0u));
         return;
     }
-    if (any(greaterThanEqual(id, clearTo)))
-        return;
+
+    // Load 5 * 16x16 RowMajor int8 weight tiles into LDS before texture fetches
+    uint lix = gl_LocalInvocationID.y * 8u + gl_LocalInvocationID.x;
+    if (lix < 80u) {
+        uint k = lix >> 2u;
+        uint r = lix & 3u;
+        uint t = k >> 2u;
+        uint kk = k & 3u;
+        uvec4 w = weights[lix];
+        uint base = (t << 6u) + (r << 4u) + kk;
+        wTile[base]       = w.x;
+        wTile[base + 4u]  = w.y;
+        wTile[base + 8u]  = w.z;
+        wTile[base + 12u] = w.w;
+    }
+    barrier();
+
+    bool isClear = (id.x >= clearFrom.x && id.x < clearTo.x) || (id.y >= clearFrom.y && id.y < clearTo.y);
+    bool isOob = any(greaterThanEqual(id, clearTo));
+    bool activePx = !isClear && !isOob;
 
     uvec2 corner = id << 1u;
     MapBuf map = MapBuf(packUint2x32(mapAddrWords));
     uint planeSize = MapPlane();
 
-    // Batch 1: issue map codes + still0/still1 via texelFetch (LOADCNT pipe, zero sampler contention) + FlowQuad
     uint at[4], codes[4];
-    for (uint i = 0u; i < 4u; i++) {
-        ivec2 cell = ivec2(floor((texel * Center(corner, i)) * vec2(vectorSize) + cellOffset) + 0.5);
-        at[i] = MapAt(clamp(cell, ivec2(-1), vectorSize));
-    }
-    for (uint i = 0u; i < 4u; i++)
-        codes[i] = map.data[at[i]];
-
     vec3 still0[4], still1[4];
-    for (uint i = 0u; i < 4u; i++) {
-        ivec2 p = ivec2(corner | uvec2(i & 1u, i >> 1));
-        still0[i] = texelFetch(previous, ivec2(previousBase) + p, 0).rgb;
-        still1[i] = texelFetch(next, ivec2(nextBase) + p, 0).rgb;
-    }
-
-    FlowQuad quad = FlowOf(corner);
-
-    // Issue flow0 & flow1 texture fetches BEFORE running dot4 on still0/still1 to hide texture latency
+    FlowQuad quad;
     vec3 f0[4], f1[4];
-    for (uint i = 0u; i < 4u; i++) {
-        precise vec4 along = Along(quad, i);
-        vec2 c = Center(corner, i);
-        f0[i] = FromPrevious(flowScale * along.xy + c);
-        f1[i] = FromNext(flowScale * along.zw + c);
+
+    if (activePx) {
+        [[unroll]] for (uint i = 0u; i < 4u; i++) {
+            ivec2 cell = ivec2(floor((texel * Center(corner, i)) * vec2(vectorSize) + cellOffset) + 0.5);
+            at[i] = MapAt(clamp(cell, ivec2(-1), vectorSize));
+        }
+        [[unroll]] for (uint i = 0u; i < 4u; i++)
+            codes[i] = map.data[at[i]];
+
+        [[unroll]] for (uint i = 0u; i < 4u; i++) {
+            ivec2 p = ivec2(corner | uvec2(i & 1u, i >> 1));
+            still0[i] = texelFetch(previous, ivec2(previousBase) + p, 0).rgb;
+            still1[i] = texelFetch(next, ivec2(nextBase) + p, 0).rgb;
+        }
+
+        quad = FlowOf(corner);
+
+        [[unroll]] for (uint i = 0u; i < 4u; i++) {
+            precise vec4 along = Along(quad, i);
+            vec2 c = Center(corner, i);
+            f0[i] = FromPrevious(flowScale * along.xy + c);
+            f1[i] = FromNext(flowScale * along.zw + c);
+        }
     }
 
-    for (uint r = 0u; r < 4u; r++)
-        sums[r] = ivec4(0);
+    uint waveBase = lix & 64u; // 0 for wave 0 (y=0..7), 64 for wave 1 (y=8..15)
+    Accum s0 = Accum(0), s1 = Accum(0), s2 = Accum(0), s3 = Accum(0);
 
-    // Compute still0 & still1 dot4s while flow0/flow1 & map codes are in flight
-    AddColors(13u, still0);
-    AddColors(16u, still1);
+    // Stage 1: pack still1 + still0; run t=4 (still1 + 0x80808080) while f0/f1 & codes are in flight
+    uvec3 pStill0 = uvec3(0u), pStill1 = uvec3(0u);
+    if (activePx) {
+        pStill1 = PackColors(still1);
+        pStill0 = PackColors(still0);
+    }
+    WmmaStep(4u, waveBase, lix, uvec4(pStill1, 0x80808080u), s0, s1, s2, s3);
 
-    // Resolve motions[4] + found
-    vec2 motions[4];
+    // Resolve motions[4] + found, then issue moved0/moved1 fetches
     uint found = 0xFFFFFFFFu;
-    for (uint i = 0u; i < 4u; i++)
-        motions[i] = unpackHalf2x16(codes[i]);
-
-    if (any(greaterThanEqual(ivec4(int(codes[0]), int(codes[1]), int(codes[2]), int(codes[3])), ivec4(int(Hole))))) {
-        for (uint i = 0u; i < 4u; i++) {
-            if (int(codes[i]) >= int(Hole)) {
-                uint mIdx = 2u * (planeSize + at[i]);
-                uvec2 more = uvec2(map.data[mIdx], map.data[mIdx + 1u]);
-                bool own = (codes[i] == Hole);
-                if (own) {
-                    motions[i] = uintBitsToFloat(more);
-                } else {
-                    motions[i] = unpackHalf2x16(more.x);
-                    own = Dropped(motions[i], Center(corner, i), corner | uvec2(i & 1u, i >> 1));
-                    if (own)
-                        motions[i] = vectorScale * texelFetch(vectors, vectorBase + ivec2(more.y & 65535u, more.y >> 16), 0).xy;
-                }
-                if (own)
-                    found ^= 255u << (8u * i);
-            }
-        }
-    }
-
-    // Issue moved0 & moved1 fetches BEFORE running dot4 on flow0/flow1 to hide texture latency
     vec3 moved0[4], moved1[4];
-    float back = time / (1.0 - time);
-#if JITTERED
-    vec2 jitterDelta = (pad1 - cellOffset) * (1.0 - time);
-    for (uint i = 0u; i < 4u; i++) {
-        precise vec2 way0 = back * motions[i];
-        precise vec2 delta0 = jitterDelta + way0;
-        precise vec2 offset0 = delta0 * toOutput;
-        vec2 c = Center(corner, i);
-        moved0[i] = FromPrevious(c + offset0);
-        precise vec2 delta1 = jitterDelta - motions[i];
-        precise vec2 offset1 = delta1 * toOutput;
-        moved1[i] = FromNext(c + offset1);
-    }
-#else
-    for (uint i = 0u; i < 4u; i++) {
-        precise vec2 offset = (back * motions[i]) * toOutput;
-        vec2 c = Center(corner, i);
-        moved0[i] = FromPrevious(c + offset);
-        moved1[i] = FromNext(c - toOutput * motions[i]);
-    }
-#endif
+    if (activePx) {
+        vec2 motions[4];
+        [[unroll]] for (uint i = 0u; i < 4u; i++)
+            motions[i] = unpackHalf2x16(codes[i]);
 
-    // Compute flow0 & flow1 dot4s while moved0/moved1 are in flight
-    AddColors(6u, f0);
-    AddColors(9u, f1);
-
-    if (any(notEqual(size & uvec2(1u), uvec2(0u)))) {
-        for (uint i = 0u; i < 4u; i++) {
-            if (any(greaterThanEqual(corner | uvec2(i & 1u, i >> 1), size))) {
-                moved0[i] = vec3(0.0);
-                moved1[i] = vec3(0.0);
+        if (any(greaterThanEqual(ivec4(int(codes[0]), int(codes[1]), int(codes[2]), int(codes[3])), ivec4(int(Hole))))) {
+            [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                if (int(codes[i]) >= int(Hole)) {
+                    uint mIdx = 2u * (planeSize + at[i]);
+                    uvec2 more = uvec2(map.data[mIdx], map.data[mIdx + 1u]);
+                    bool own = (codes[i] == Hole);
+                    if (own) {
+                        motions[i] = uintBitsToFloat(more);
+                    } else {
+                        motions[i] = unpackHalf2x16(more.x);
+                        own = Dropped(motions[i], Center(corner, i), corner | uvec2(i & 1u, i >> 1));
+                        if (own)
+                            motions[i] = vectorScale * texelFetch(vectors, vectorBase + ivec2(more.y & 65535u, more.y >> 16), 0).xy;
+                    }
+                    if (own)
+                        found ^= 255u << (8u * i);
+                }
             }
         }
+
+        float back = time / (1.0 - time);
+#if JITTERED
+        vec2 jitterDelta = (pad1 - cellOffset) * (1.0 - time);
+        [[unroll]] for (uint i = 0u; i < 4u; i++) {
+            precise vec2 way0 = back * motions[i];
+            precise vec2 delta0 = jitterDelta + way0;
+            precise vec2 offset0 = delta0 * toOutput;
+            vec2 c = Center(corner, i);
+            moved0[i] = FromPrevious(c + offset0);
+            precise vec2 delta1 = jitterDelta - motions[i];
+            precise vec2 offset1 = delta1 * toOutput;
+            moved1[i] = FromNext(c + offset1);
+        }
+#else
+        [[unroll]] for (uint i = 0u; i < 4u; i++) {
+            precise vec2 offset = (back * motions[i]) * toOutput;
+            vec2 c = Center(corner, i);
+            moved0[i] = FromPrevious(c + offset);
+            moved1[i] = FromNext(c - toOutput * motions[i]);
+        }
+#endif
     }
 
-    AddColors(0u, moved0);
-    AddColors(3u, moved1);
-    Add(12u, found ^ 0x80808080u);
-    Add(19u, 0x80808080u);
+    // Stage 2: run t=3 (found, still0) and t=2 (f0.b, f1) while moved0/moved1 are in flight
+    WmmaStep(3u, waveBase, lix, uvec4(found ^ 0x80808080u, pStill0), s0, s1, s2, s3);
 
-    uvec4 outVal;
-    for (uint r = 0u; r < 4u; r++) {
-        uvec4 v = uvec4(clamp(ivec4(scales[r] * vec4(sums[r]) + biases[r]), ivec4(0), ivec4(127)));
-        outVal[r] = v.x | (v.y << 8u) | (v.z << 16u) | (v.w << 24u);
+    uvec3 pF0 = uvec3(0u), pF1 = uvec3(0u);
+    if (activePx) {
+        pF0 = PackColors(f0);
+        pF1 = PackColors(f1);
     }
+    WmmaStep(2u, waveBase, lix, uvec4(pF0.z, pF1), s0, s1, s2, s3);
 
-    imageStore(features, ivec3(id, 0), outVal);
+    // Stage 3: pack moved0/moved1 -> t=1 and t=0
+    uvec3 pMoved0 = uvec3(0u), pMoved1 = uvec3(0u);
+    if (activePx) {
+        if (any(notEqual(size & uvec2(1u), uvec2(0u)))) {
+            [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                if (any(greaterThanEqual(corner | uvec2(i & 1u, i >> 1), size))) {
+                    moved0[i] = vec3(0.0);
+                    moved1[i] = vec3(0.0);
+                }
+            }
+        }
+        pMoved0 = PackColors(moved0);
+        pMoved1 = PackColors(moved1);
+    }
+    WmmaStep(1u, waveBase, lix, uvec4(pMoved1.yz, pF0.xy), s0, s1, s2, s3);
+    WmmaStep(0u, waveBase, lix, uvec4(pMoved0, pMoved1.x), s0, s1, s2, s3);
+
+    // gfx1201 Wave64 WMMA accumulator layout:
+    //   col (pixel in 16-pixel tile) = lane & 15
+    //   row group r (0..3, 4 channels each) = bitrev2((lane >> 4) & 3) = ((lane >> 5) & 1) | ((lane >> 3) & 2)
+    uint lane = lix & 63u;
+    uint col = lane & 15u;
+    uint r = ((lane >> 5u) & 1u) | ((lane >> 3u) & 2u);
+    vec4 sc = scales[r];
+    vec4 bi = biases[r];
+
+    featBuf[waveBase + col][r]       = Quant4(s0, sc, bi);
+    featBuf[waveBase + col + 16u][r] = Quant4(s1, sc, bi);
+    featBuf[waveBase + col + 32u][r] = Quant4(s2, sc, bi);
+    featBuf[waveBase + col + 48u][r] = Quant4(s3, sc, bi);
+    subgroupMemoryBarrierShared();
+
+    uvec4 outVal = featBuf[lix];
+    if (isClear) {
+        imageStore(features, ivec3(id, 0), uvec4(0u));
+    } else if (!isOob) {
+        imageStore(features, ivec3(id, 0), outVal);
+    }
 }

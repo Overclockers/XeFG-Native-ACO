@@ -10,6 +10,9 @@
 #ifndef INVERTED
 #define INVERTED 0
 #endif
+#ifndef RDNA4_OPT
+#define RDNA4_OPT 0
+#endif
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -98,12 +101,31 @@ void main() {
     if (!Inside(id))
         return;
 
+#if RDNA4_OPT
+    // Batch center mv + center depth + all 4 neighbor vector fetches in one VMEM clause.
+    vec2 mv = texelFetch(vectors, id + vectorBase, 0).xy;
+    float near = Nearness(id);
+    const ivec2 dirs[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+    bool nIn[4];
+    vec2 nMv[4];
+    [[unroll]] for (uint n = 0u; n < 4u; n++) {
+        ivec2 nb = id + dirs[n];
+        nIn[n] = Inside(nb);
+        nMv[n] = nIn[n] ? texelFetch(vectors, nb + vectorBase, 0).xy : vec2(0.0);
+    }
+
+    if (!IsFinite2(mv))
+        return;
+
+    mv *= scale;
+#else
     vec2 mv = texelFetch(vectors, id + vectorBase, 0).xy;
     if (!IsFinite2(mv))
         return;
 
     mv *= scale;
     float near = Nearness(id);
+#endif
     ivec2 landing = Landing(id, mv);
 
     uint priority = clamp(uint(max(near, 0.0) * 32767.0), 1u, 32767u) << 16;
@@ -115,6 +137,48 @@ void main() {
     ivec2 low = ivec2(0), high = ivec2(0);
     bool pads = false;
 
+#if RDNA4_OPT
+    [[unroll]] for (uint n = 0u; n < 4u; n++) {
+        if (!nIn[n])
+            continue;
+
+        vec2 other = nMv[n];
+        if (!IsFinite2(other)) {
+            pads = true;
+            continue;
+        }
+
+        ivec2 dir = dirs[n];
+        ivec2 neighbour = id + dir;
+        ivec2 off = Landing(neighbour, other * scale) - landing - dir;
+        if (all(equal(off, ivec2(0))))
+            continue;
+
+        float beside = Nearness(neighbour);
+        if (all(lessThanEqual(abs(off), ivec2(Gap))) && Alike(near, beside)) {
+            if ((n & 1u) != 0u) {
+                ivec2 gap = max(off, n == 1u ? ivec2(0, -Gap) : ivec2(-Gap, 0));
+                low = min(low, gap);
+                high = max(high, gap);
+            }
+        } else if (beside <= near) {
+            pads = true;
+        } else {
+            ivec2 beyond = id + dir * Wide;
+            pads = pads || (Inside(beyond) && Alike(Nearness(beyond), beside));
+        }
+    }
+
+    uint xp = x | priority, yp = y | priority;
+    Put(landing, xp, yp);
+    if (any(notEqual(low, ivec2(0))) || any(notEqual(high, ivec2(0)))) {
+        for (int row = low.y; row <= high.y; row++) {
+            for (int column = low.x; column <= high.x; column++)
+                if (row != 0 || column != 0)
+                    Put(landing + ivec2(column, row), xp, yp);
+        }
+    }
+#else
     for (uint n = 0u; n < 4u; n++) {
         ivec2 dir = ivec2(n == 0u ? -1 : n == 1u ? 1 : 0, n == 2u ? -1 : n == 3u ? 1 : 0);
         ivec2 neighbour = id + dir;
@@ -150,6 +214,7 @@ void main() {
         for (int column = low.x; column <= high.x; column++)
             Put(landing + ivec2(column, row), x | priority, y | priority);
     }
+#endif
 
     if (pads)
         Pad(landing, x, y);

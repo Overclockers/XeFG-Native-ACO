@@ -144,13 +144,16 @@ def build_exporter(out_dir: Path) -> Path:
     return exe
 
 
-def compile_glsl(folder: Path, source: Path, inverted: int) -> Path:
+def compile_glsl(folder: Path, source: Path, inverted: int, rdna4_opt: int = 0) -> Path:
     dst = folder / 'input.comp'
     dst.write_text(source.read_text(encoding='utf-8'), encoding='utf-8')
     spv = folder / 'shader.spv'
+    defs = [f'-DINVERTED={inverted}']
+    if rdna4_opt:
+        defs.append(f'-DRDNA4_OPT={rdna4_opt}')
     subprocess.run(
         ['glslangValidator', '-V', '--target-env', 'vulkan1.3', '-Os',
-         f'-DINVERTED={inverted}', str(dst), '-o', str(spv)],
+         *defs, str(dst), '-o', str(spv)],
         check=True, stdout=subprocess.DEVNULL,
     )
     subprocess.run(['spirv-val', '--target-env', 'vulkan1.3', str(spv)], check=True)
@@ -158,7 +161,7 @@ def compile_glsl(folder: Path, source: Path, inverted: int) -> Path:
 
 
 def compile_body(folder: Path, spv: Path, exporter: Path, read_config: Path,
-                 drm_shim: Path, icd: Path, target: str) -> tuple[dict, int]:
+                 drm_shim: Path, icd: Path, target: str, wave: int = 32) -> tuple[dict, int]:
     gpu_id = 'gfx1201' if target == 'gfx1201' else 'navi31'
     gpu_match = 'GFX1201' if target == 'gfx1201' else 'NAVI31'
     env = dict(
@@ -171,7 +174,7 @@ def compile_body(folder: Path, spv: Path, exporter: Path, read_config: Path,
         VK_LOADER_LAYERS_DISABLE='~implicit~',
     )
     proc = subprocess.run(
-        [str(exporter), gpu_match, str(spv), '40', '32', '2', '2', '00'],
+        [str(exporter), gpu_match, str(spv), '40', str(wave), '2', '2', '00'],
         cwd=folder, env=env, capture_output=True, check=True,
     )
     (folder / 'stats').write_bytes(proc.stdout)
@@ -194,7 +197,7 @@ def compile_body(folder: Path, spv: Path, exporter: Path, read_config: Path,
 
 
 def package_elf(folder: Path, note_bytes: bytes, spv: Path, cfg: dict,
-                target: str, user_regs: int, total_regs: int) -> Path:
+                target: str, user_regs: int, total_regs: int, wave: int = 32) -> Path:
     sz, = struct.unpack_from('<I', note_bytes, 4)
     meta = msgpack.unpackb(note_bytes[20:20 + sz], strict_map_key=False)
     pipe, = meta['amdpal.pipelines']
@@ -220,7 +223,7 @@ def package_elf(folder: Path, note_bytes: bytes, spv: Path, cfg: dict,
             raise RuntimeError(f'gfx1201 expected {user_regs} SGPR inputs, got {total_regs}')
 
     cs.update({
-        '.wavefront_size': 32,
+        '.wavefront_size': wave,
         '.threadgroup_dimensions': [8, 8, 1],
         '.orig_threadgroup_dimensions': [8, 8, 1],
         '.sgpr_count': max(20, cfg['sgpr']) if target == 'gfx1100' else cfg['sgpr'],
@@ -305,25 +308,25 @@ def main() -> None:
     # 2 reserved SGPRs + 3 descriptor tables (s2, s3, s4) + 10 push constant DW (s5..s14) = 15
     user_regs = 15
     jobs = [
-        ('gfx1201', 0, 'forward-padded', ELF_DIR / 'forward-padded.elf'),
-        ('gfx1201', 1, 'inverted-padded', ELF_DIR / 'inverted-padded.elf'),
-        ('gfx1100', 0, 'rdna3-742', RDNA3_ELF_DIR / '742.elf'),
-        ('gfx1100', 1, 'rdna3-798', RDNA3_ELF_DIR / '798.elf'),
+        ('gfx1201', 0, 64, 1, 'forward-padded', ELF_DIR / 'forward-padded.elf'),
+        ('gfx1201', 1, 64, 1, 'inverted-padded', ELF_DIR / 'inverted-padded.elf'),
+        ('gfx1100', 0, 32, 0, 'rdna3-742', RDNA3_ELF_DIR / '742.elf'),
+        ('gfx1100', 1, 32, 0, 'rdna3-798', RDNA3_ELF_DIR / '798.elf'),
     ]
 
-    for target, inverted, label, dest in jobs:
+    for target, inverted, wave, rdna4_opt, label, dest in jobs:
         folder = out_dir / label
         if folder.exists():
             shutil.rmtree(folder)
         folder.mkdir(parents=True)
-        spv = compile_glsl(folder, source, inverted)
-        cfg, total_regs = compile_body(folder, spv, exporter, read_config, drm_shim, icd, target)
-        elf = package_elf(folder, note_734, spv, cfg, target, user_regs, total_regs)
+        spv = compile_glsl(folder, source, inverted, rdna4_opt)
+        cfg, total_regs = compile_body(folder, spv, exporter, read_config, drm_shim, icd, target, wave)
+        elf = package_elf(folder, note_734, spv, cfg, target, user_regs, total_regs, wave)
         digest = sha256(elf.read_bytes())
         if args.write:
             shutil.copyfile(elf, dest)
         print(
-            f'{label:16s} {target} INV={inverted} regs={total_regs} '
+            f'{label:16s} {target} w{wave} INV={inverted} regs={total_regs} '
             f'sgpr={cfg["sgpr"]:3d} vgpr={cfg["vgpr"]:3d} lds={cfg["lds"]:4d} '
             f'wgp={int(bool(cfg["wgp"]))} bytes={cfg["bytes"]:5d} sha256={digest[:16]}',
             flush=True,

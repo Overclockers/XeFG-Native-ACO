@@ -69,8 +69,6 @@ layout(set=6,binding=0) uniform texture2D camera0;
 layout(set=6,binding=1) uniform sampler linearClamp;
 layout(set=7,binding=0) uniform texture2D camera1;
 
-shared uvec4 tailTile[128];
-
 vec4 readFlow(uint x, uint y) {
     uvec2 v = flows.data[flowWidth * y + x];
     return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y));
@@ -251,6 +249,7 @@ void main() {
             sums[r]=coopMatMulAdd(weights,inputs,sums[r]);
         }
     }
+    uvec2 packed[outputRows];
     [[unroll]] for(int r=0;r<outputRows;++r) {
         uvec2 bytes=uvec2(0);
         [[unroll]] for(int i=0;i<8;++i) {
@@ -258,24 +257,26 @@ void main() {
             int q=int(float(sums[r][i])*quant.constants[ch]+quant.constants[16+ch]);
             bytes[i/4]|=uint(clamp(q,0,127))<<(8*(i%4));
         }
-        uvec2 other=subgroupShuffleXor(bytes,16);
-        ivec2 xy=base+ivec2(col,row+r);
-        if(halfWave==0){
-            uvec4 pixel=uvec4(bytes,other);
-            tailTile[(row+r)*columns+col]=pixel;
-#if !HUDLESS
-            if(keepTail!=0u && xy.x<int(width) && xy.y<int(height)) imageStore(tailOutput,xy,pixel);
-#endif
-        }
+        packed[r]=bytes;
     }
-    barrier();
+    // Distribute the 32 half-res pixels of this wave directly in registers (no tailTile LDS or 3rd barrier):
+    // halfWave==0 (lanes 0..15) gets row+0 (lo=packed[0], hi=shuffleXor(packed[0],16))
+    // halfWave==1 (lanes 16..31) gets row+1 (lo=shuffleXor(packed[1],16), hi=packed[1])
+    uvec2 p0Hi = subgroupShuffleXor(packed[0], 16);
+    uvec2 p1Lo = subgroupShuffleXor(packed[1], 16);
+    uvec4 myVal = (halfWave == 0u) ? uvec4(packed[0], p0Hi) : uvec4(p1Lo, packed[1]);
+    ivec2 myHalf = base + ivec2(col, row + int(halfWave));
+#if !HUDLESS
+    if (keepTail != 0u && myHalf.x < int(width) && myHalf.y < int(height))
+        imageStore(tailOutput, myHalf, myVal);
+#endif
 
-    uint phase = gl_SubgroupID;
-    ivec2 sub = ivec2(phase & 1u, phase >> 1);
-    for (uint iter = 0; iter < 4; iter++) {
-        uint at = iter * 32u + gl_SubgroupInvocationID;
-        ivec2 xy = 2 * (base + ivec2(at % columns, at / columns)) + sub;
-        if (xy.x < int(2 * width) && xy.y < int(2 * height))
-            imageStore(destination, xy, vec4(color(xy, phase, tailTile[at]), 1.0));
+    ivec2 fullBase = 2 * myHalf;
+    if (fullBase.x < int(2 * width) && fullBase.y < int(2 * height)) {
+        [[dont_unroll]] for (uint phase = 0u; phase < 4u; phase++) {
+            ivec2 xy = fullBase + ivec2(phase & 1u, phase >> 1);
+            if (xy.x < int(2 * width) && xy.y < int(2 * height))
+                imageStore(destination, xy, vec4(color(xy, phase, myVal), 1.0));
+        }
     }
 }
