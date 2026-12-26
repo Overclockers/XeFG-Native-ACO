@@ -52,6 +52,9 @@ layout(set=3,binding=0) uniform utexture2D skipImage;
 #ifndef HUDLESS
 #define HUDLESS 0
 #endif
+#ifndef TO_SCRGB
+#define TO_SCRGB 0
+#endif
 
 #if HUDLESS
 layout(set=4,binding=0) uniform texture2D hudTex[65536];
@@ -153,6 +156,16 @@ vec3 color(ivec2 p, uint phase, uvec4 value) {
     float uiD = clamp(length(scene - shown) * 20.0, 0.0, 1.0);
     float uiS = uiD * uiD * (3.0 - 2.0 * uiD);
     result = shown + (1.0 - uiS) * (result - scene);
+#endif
+#if TO_SCRGB
+    vec3 pq = clamp(result, 0.0, 1.0);
+    vec3 v = exp2(log2(pq) * (1.0 / 78.84375));
+    vec3 lin = exp2(log2(max(v - 0.8359375, 0.0) / (18.8515625 - 18.6875 * v)) * (1.0 / 0.1593017578125));
+    result = vec3(
+        dot(vec3(1.660491002, -0.587641139, -0.072849863), lin),
+        dot(vec3(-0.124550475, 1.132899897, -0.008349422), lin),
+        dot(vec3(-0.018150763, -0.100578898, 1.118729661), lin)
+    ) * (10000.0 / 80.0);
 #endif
     return result;
 }

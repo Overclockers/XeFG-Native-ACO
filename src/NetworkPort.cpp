@@ -727,7 +727,8 @@ namespace
 		ComPtr<ID3D12PipelineState> fullCameraCompose;
 		ComPtr<ID3D12PipelineState> wideFeature, fullFrameFeature;
 		NativeAco::Pipeline tailCompose, tailCompose1440;
-		NativeAco::Pipeline pairFeature, pairTail, pairCompose, mapTail, mapTailHudless, acoMotionMap, acoStemMap, acoStemMapPq;
+		NativeAco::Pipeline pairFeature, pairTail, pairCompose, mapTail, mapTailHudless, mapTailScrgb, mapTailHudlessScrgb;
+		NativeAco::Pipeline acoMotionMap, acoMotionMapForward, acoStemMap, acoStemMapPq;
 		NativeAco::Pipeline cellCompose[std::size(cellTails)];
 		bool triedPair = false;
 		NativeAco::Pipeline flow;
@@ -4350,7 +4351,7 @@ namespace
 		return true;
 	}
 
-	bool DispatchTailCompose(Recording& r, D3D12_GPU_DESCRIPTOR_HANDLE output, bool hudlessCompose = false, bool keepTailForClean = false)
+	bool DispatchTailCompose(Recording& r, D3D12_GPU_DESCRIPTOR_HANDLE output, bool hudlessCompose = false, bool keepTailForClean = false, bool scrgbOutput = false)
 	{
 		auto& t = r.tail;
 		if (t.pso) r.diagTailReason = !t.transition.Transition.pResource ? "no-tail-transition" :
@@ -4364,10 +4365,13 @@ namespace
 		const auto backDesc = hudlessCompose ? Descriptor(r, Srv, 10) : D3D12_GPU_DESCRIPTOR_HANDLE{};
 		D3D12_GPU_DESCRIPTOR_HANDLE hudBase{};
 		UINT hudIndices[2] = {};
+		auto& activeMapTail = hudlessCompose
+			? (scrgbOutput ? CurrentPort().mapTailHudlessScrgb : CurrentPort().mapTailHudless)
+			: (scrgbOutput ? CurrentPort().mapTailScrgb : CurrentPort().mapTail);
 		if (hudlessCompose)
 		{
 			const UINT inc = CurrentPort().increment;
-			if (!r.mapped || !CurrentPort().mapTailHudless.pso || !hudlessDesc.ptr || !backDesc.ptr || inc != 32)
+			if (!r.mapped || !activeMapTail.pso || !hudlessDesc.ptr || !backDesc.ptr || inc != 32)
 				return false;
 			hudBase.ptr = std::min(hudlessDesc.ptr, backDesc.ptr);
 			const UINT64 hOff = hudlessDesc.ptr - hudBase.ptr;
@@ -4377,6 +4381,8 @@ namespace
 			hudIndices[0] = UINT(hOff / inc);
 			hudIndices[1] = UINT(bOff / inc);
 		}
+		if (scrgbOutput && (!r.mapped || !activeMapTail.pso || keepTailForClean))
+			return false;
 
 		const bool qhd = t.words[0] == 1280;
 #ifdef XEFG_LAYER_PROBE
@@ -4386,9 +4392,8 @@ namespace
 #else
 		constexpr UINT auditKeepTail = 0;
 #endif
-		if (hudlessCompose && auditKeepTail) return false;
-		const UINT keepTail = (keepTailForClean && !hudlessCompose) ? 1u : auditKeepTail;
-		auto& activeMapTail = hudlessCompose ? CurrentPort().mapTailHudless : CurrentPort().mapTail;
+		if ((hudlessCompose || scrgbOutput) && auditKeepTail) return false;
+		const UINT keepTail = (keepTailForClean && !hudlessCompose && !scrgbOutput) ? 1u : auditKeepTail;
 		auto& pipe = (r.mapped && activeMapTail.pso) ? activeMapTail :
 			t.cell ? CurrentPort().cellCompose[t.cell - cellTails] :
 			r.pairProjection ? CurrentPort().pairTail :
@@ -4443,7 +4448,9 @@ namespace
 			if (hudlessCompose)
 				setConstants(r.list, 8, 2, hudIndices, 32);
 		}
-		r.diagTailReason = useMapTail ? (hudlessCompose ? "fused-797-map-hudless" : "fused-793-map") : t.cell ? t.cell->reason : r.pairProjection ? "fused-785-pair" :
+		r.diagTailReason = useMapTail ? (hudlessCompose
+			? (scrgbOutput ? "fused-801-map-hudless-scrgb" : "fused-797-map-hudless")
+			: (scrgbOutput ? "fused-800-map-scrgb" : "fused-793-map")) : t.cell ? t.cell->reason : r.pairProjection ? "fused-785-pair" :
 			qhd ? "fused-759-plain" : r.plainTailWidth ? "fused-758-plain" : "fused-758";
 		// Edge workgroups clip all image stores to the exact half-resolution extent.
 		dispatch(r.list, (t.words[0] + 15) / 16, (t.words[1] + 7) / 8, 1);
@@ -4503,7 +4510,8 @@ namespace
 		// C.a == 1 means D is exactly C. Import both decoders before omitting
 		// any writes, since a later barrier can still force the split path.
 		const auto* mapFeat = (!NativeAco::ReducedSet() && r.nativeImages &&
-			(id == ID_ACO_FEATURE_HUDLESS_SDK_ROUNDING || id == ID_ACO_FEATURE_8BIT) && z == 1) ? Constants(r, 6) : nullptr;
+			(id == ID_ACO_FEATURE_HUDLESS_SDK_ROUNDING || id == ID_ACO_FEATURE_FORWARD_SDK_ROUNDING ||
+			 id == ID_ACO_FEATURE_8BIT) && z == 1) ? Constants(r, 6) : nullptr;
 		const bool pairEligible = fullFrame && fusionScope && fusionScope->pairProjection && r.plainTailWidth == 3840 &&
 			r.shader->sdkElf == ID_ACO_FEATURE && (*featureConstants)[48] == 0 &&
 			!(*featureConstants)[0] && !(*featureConstants)[1] && !(*featureConstants)[4] && !(*featureConstants)[5] &&
@@ -4511,7 +4519,8 @@ namespace
 			(*featureConstants)[12] == 2560 && (*featureConstants)[13] == 1440 &&
 			(*featureConstants)[16] == 2560 && (*featureConstants)[17] == 1440;
 		const bool mapEligible = fusionScope && fusionScope->motionMap && r.plainTailWidth &&
-			(r.shader->sdkElf == ID_ACO_FEATURE || r.shader->sdkElf == ID_ACO_FEATURE_8BIT) &&
+			(r.shader->sdkElf == ID_ACO_FEATURE || r.shader->sdkElf == ID_ACO_FEATURE_FORWARD ||
+			 r.shader->sdkElf == ID_ACO_FEATURE_8BIT) &&
 			mapFeat && mapFeat->size() == 51 && (*mapFeat)[48] <= 1 &&
 			!(*mapFeat)[0] && !(*mapFeat)[1] && !(*mapFeat)[4] && !(*mapFeat)[5] &&
 			!(*mapFeat)[34] && !(*mapFeat)[35] &&
@@ -4529,7 +4538,10 @@ namespace
 					port.pairFeature = NativeAco::Import(device.Get(), 0, ID_ACO_FEATURE_PAIR, 16, 8);
 					port.mapTail = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP, 128, 1);
 					port.mapTailHudless = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP_HUDLESS, 128, 1);
+					port.mapTailScrgb = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP_SCRGB, 128, 1);
+					port.mapTailHudlessScrgb = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP_HUDLESS_SCRGB, 128, 1);
 					port.acoMotionMap = NativeAco::Import(device.Get(), 0, ID_ACO_MOTION_MAP_NOEDGE, 8, 8);
+					port.acoMotionMapForward = NativeAco::Import(device.Get(), 0, ID_ACO_MOTION_MAP_NOEDGE_FORWARD, 8, 8);
 					port.acoStemMap = NativeAco::Import(device.Get(), 0, ID_ACO_STEM_MAP_WHOLE, 8, 16);
 					port.acoStemMapPq = NativeAco::Import(device.Get(), 0, ID_ACO_STEM_MAP_WHOLE_PQ, 8, 16);
 				}
@@ -4540,8 +4552,10 @@ namespace
 				return !GetEnvironmentVariableA("XEFG_ACO_MAP", buf, sizeof(buf)) || atoi(buf) != 0;
 			}();
 			const bool usePq = mapEligible && (*mapFeat)[48] == 1;
+			const bool forwardMap = mapEligible && r.shader->sdkElf == ID_ACO_FEATURE_FORWARD;
+			const auto& mapPipe = forwardMap ? port.acoMotionMapForward : port.acoMotionMap;
 			if (mapEligible && acoMotionMapEnabled &&
-				port.mapTail.pso && port.mapTail.root && port.acoMotionMap.pso &&
+				port.mapTail.pso && port.mapTail.root && mapPipe.pso &&
 				(usePq ? port.acoStemMapPq.pso : port.acoStemMap.pso) &&
 				WholeFrames(*mapFeat))
 			{
@@ -4572,13 +4586,13 @@ namespace
 						{
 							static bool loggedMap = false;
 							if (!std::exchange(loggedMap, true))
-								Log::Info("Full Native ACO MotionMap active ({}x{} out, {}x{} mv, pq={}, b6={})",
-									(*mapFeat)[38], (*mapFeat)[39], mw, mh, usePq ? 1 : 0, b6Param);
+								Log::Info("Full Native ACO MotionMap active ({}x{} out, {}x{} mv, pq={}, fwd={}, b6={})",
+									(*mapFeat)[38], (*mapFeat)[39], mw, mh, usePq ? 1 : 0, forwardMap ? 1 : 0, b6Param);
 							r.stem = { r.shader, r.rootSignature, r.pso, r.args, { x, y, z } };
 							const UINT64 mapAddr = port.motionMap->GetGPUVirtualAddress();
 							const uint32_t addrWords[2] = { uint32_t(mapAddr), uint32_t(mapAddr >> 32) };
 							setConstants(r.list, b6Param, 2, addrWords, 14);
-							setPipelineState(r.list, port.acoMotionMap.pso.Get());
+							setPipelineState(r.list, mapPipe.pso.Get());
 							dispatch(r.list, (mw + 2 + 15) / 16, (mh + 2 + 15) / 16, 1);
 							UavBarrier(r.list, port.motionMap.Get());
 							setPipelineState(r.list, usePq ? port.acoStemMapPq.pso.Get() : port.acoStemMap.pso.Get());
@@ -4621,27 +4635,33 @@ namespace
 			(*words)[12] == output.Width && (*words)[13] == output.Height &&
 			((*words)[14] <= 1 || (*words)[14] == 4) && x == (output.Width + 7) / 8 &&
 			y == (output.Height + 7) / 8 && z == 1;
-		const auto view = finalPass ? OutputView(r, target) : D3D12_GPU_DESCRIPTOR_HANDLE{};
+		const bool scrgbTarget = target && output.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+		const bool hudlessCompose = words && (*words)[14] == 4;
+		const bool wantClean = compose && r.mapped && !hudlessCompose && r.bare.older && r.bare.newer &&
+			words && words->size() >= 16 && (*words)[15] == 0;
+		const bool allowScrgbDirect = scrgbTarget && full && r.mapped && !wantClean &&
+			(hudlessCompose ? port.mapTailHudlessScrgb.pso != nullptr : port.mapTailScrgb.pso != nullptr);
+		const auto view = (finalPass && (!scrgbTarget || allowScrgbDirect)) ? OutputView(r, target) : D3D12_GPU_DESCRIPTOR_HANDLE{};
 		D3D12_RESOURCE_BARRIER order{D3D12_RESOURCE_BARRIER_TYPE_UAV};
 		order.UAV.pResource = target;
 		if (view.ptr)
 			barrier(r.list, 1, &order);
-		const bool hudlessCompose = words && (*words)[14] == 4;
-		const bool wantClean = compose && r.mapped && !hudlessCompose && r.bare.older && r.bare.newer &&
-			words && words->size() >= 16 && (*words)[15] == 0;
-		const D3D12_GPU_DESCRIPTOR_HANDLE targetOutput = view.ptr ? view :
-			(r.args.size() > 2 ? D3D12_GPU_DESCRIPTOR_HANDLE{r.args[2].value} : D3D12_GPU_DESCRIPTOR_HANDLE{});
-		if (!full || !DispatchTailCompose(r, targetOutput, hudlessCompose, wantClean))
+		const D3D12_GPU_DESCRIPTOR_HANDLE fallbackOutput =
+			r.args.size() > 2 ? D3D12_GPU_DESCRIPTOR_HANDLE{r.args[2].value} : D3D12_GPU_DESCRIPTOR_HANDLE{};
+		const D3D12_GPU_DESCRIPTOR_HANDLE targetOutput = view.ptr ? view : fallbackOutput;
+		const bool scrgbDirectDispatch = scrgbTarget && view.ptr != 0;
+		const bool dispatchedFused = full && DispatchTailCompose(r, targetOutput, hudlessCompose, wantClean, scrgbDirectDispatch);
+		if (!dispatchedFused)
 		{
 			if (r.tail.pso) FinishTail(r, "combined-dispatch-declined");
-			if (view.ptr) setTable(r.list, 2, view);
+			if (view.ptr && !scrgbTarget) setTable(r.list, 2, view);
 			setPipelineState(r.list, pipeline.Get());
 			dispatch(r.list, x, y, z);
 		}
 		if (wantClean)
 		{
 			const Capture blend{ r.shader, r.rootSignature, r.pso, r.args, { x, y, z } };
-			const bool cleaned = RecordClean(r, blend, targetOutput);
+			const bool cleaned = RecordClean(r, blend, scrgbTarget ? fallbackOutput : targetOutput);
 			Plugin::cleanUiRan = cleaned;
 			if (cleaned)
 			{
@@ -4659,9 +4679,11 @@ namespace
 		if (view.ptr) {
 			setTable(r.list, 2, {r.args[2].value});
 			barrier(r.list, 1, &order);
-			scope->written = true;
-			static std::once_flag once;
-			std::call_once(once, []{ Log::Info("Direct final UAV active"); });
+			if (!scrgbTarget || dispatchedFused) {
+				scope->written = true;
+				static std::once_flag once;
+				std::call_once(once, []{ Log::Info("Direct final UAV active"); });
+			}
 		}
 		setPipelineState(r.list, r.pso);
 	}
@@ -4782,7 +4804,7 @@ namespace
 			// independently of the frame gate and the subsequent compose arguments.
 			const auto* activeScope = DirectOutput::Scope::current;
 			const bool allowAnyScale = activeScope && activeScope->motionMap;
-			if (r.nativeImages && r.shader->sdkElf == ID_ACO_FEATURE &&
+			if (r.nativeImages && (r.shader->sdkElf == ID_ACO_FEATURE || (allowAnyScale && r.shader->sdkElf == ID_ACO_FEATURE_FORWARD)) &&
 				r.colorMark == NetworkPort::ColorMark::WithCamera && c.size() == 51 &&
 				alignedBase && x == 160 && y == 45 && c[8] == 2560 && c[9] == 1440 &&
 				!c[0] && !c[1] && !c[4] && !c[5] &&
@@ -4795,7 +4817,8 @@ namespace
 				r.plainTailWidth = 2560;
 				r.plainTailHeight = 1440;
 			}
-			if (activeScope && (activeScope->cellTailWidth || allowAnyScale) && r.nativeImages && r.shader->sdkElf == ID_ACO_FEATURE &&
+			if (activeScope && (activeScope->cellTailWidth || allowAnyScale) && r.nativeImages &&
+				(r.shader->sdkElf == ID_ACO_FEATURE || (allowAnyScale && r.shader->sdkElf == ID_ACO_FEATURE_FORWARD)) &&
 				r.colorMark == NetworkPort::ColorMark::WithCamera && c.size() == 51 && alignedBase &&
 				!c[0] && !c[1] && !c[4] && !c[5] && c[48] <= 1)
 			{
@@ -4829,7 +4852,7 @@ namespace
 				r.plainTailHeight = 2160;
 			}
 			if (allowAnyScale && !r.plainTailWidth && r.nativeImages &&
-				(r.shader->sdkElf == ID_ACO_FEATURE || eightBitFeature) &&
+				(r.shader->sdkElf == ID_ACO_FEATURE || r.shader->sdkElf == ID_ACO_FEATURE_FORWARD || eightBitFeature) &&
 				c.size() == 51 && alignedBase && !c[0] && !c[1] && !c[4] && !c[5] && c[48] <= 1)
 			{
 				const UINT mw = c[38], mh = c[39];

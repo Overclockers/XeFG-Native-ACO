@@ -3,6 +3,10 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_samplerless_texture_functions : require
 
+#ifndef INVERTED
+#define INVERTED 1
+#endif
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 2, std430) readonly buffer SplatBuf { uint splat[]; };
@@ -60,7 +64,11 @@ float NearOf(uint bits) {
 
 float HoleDepth(ivec2 at) {
     float depth = texelFetch(depths, at, 0).x;
-    return -1000.0 - depth; // INVERTED = 1
+#if INVERTED
+    return -1000.0 - depth;
+#else
+    return depth + -1000.0;
+#endif
 }
 
 ivec2 Pick(ivec2 cell, uint center, uvec4 around) {

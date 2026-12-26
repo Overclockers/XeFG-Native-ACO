@@ -61,6 +61,7 @@ ad0bc91366d697ae47a609b989d53079fca4692b334781288422f0992160f2ad  experiments/na
 f6b9e72544d8f63a46ffe8771f153593d3672ded16c8a5671acb676aa5ee7fd4  experiments/native-aco/elf/luma-cache-root.dxil
 4be71ba43aca22ea27a078eab1d60e9e0ba83e4992b94899964f0024c144ea50  experiments/native-aco/elf/luma-reuse.elf
 4d0d7580cd2492e7fae67fe5220080f0f0c77cf2b76775357019368980e99d00  experiments/native-aco/elf/luma-seed.elf
+d417d613e085795c491ca1a4aaead6361a50713ddacb019ee3f6068acd15650a  experiments/native-aco/elf/motion-map-noedge-forward.elf
 b4921fd51a955b133a98b193ad0d9646db2c51b098599aa20f0362e78a4223ab  experiments/native-aco/elf/motion-map-noedge.elf
 8b6cbfd30327fa3b9b5004353f553f8065caf0cef1a5ce19565ef691554f4940  experiments/native-aco/elf/pool-buffer.elf
 8a2a66fe1c133cb42e45177d6d95f3763edc6fe0bd13418f6a2aec0e55151571  experiments/native-aco/elf/pool-direct-1.elf
@@ -121,7 +122,9 @@ ebfcb142f594f10bb12c3cf4f5ffef871078798cf99f0f98c4bb3039ca134557  experiments/na
 1dc4522400b1c6e2d1390cf8495da9fa9ec6de56a8b11918b274fab355bdec73  experiments/native-aco/elf/tail-interior.elf
 895a1849c6e377d8a2f401d1176477bcdeab098911d2048b566f81b3114c1e76  experiments/native-aco/elf/tail-low-16.elf
 c1401bbb8e56d47b2d93ac5b9cd8e4c20fbe6b0d5f9fa8b022bac87a3afd17e6  experiments/native-aco/elf/tail-low-32.elf
+334dc6263778719409ff7b4e0c0a7c40644251bcdd670c1941f64852c6d450f8  experiments/native-aco/elf/tail-map-hudless-scrgb.elf
 b2526c86e62f3bfa2550ba9522f66c2183e910e28f5a77b7242a94ac8d4f26fa  experiments/native-aco/elf/tail-map-hudless.elf
+7e8e5d2432683b9f5cb9138342e55bb8854bc70255ecfae8fce8233173d779c3  experiments/native-aco/elf/tail-map-scrgb.elf
 274ea4649c745b507ed5b4cd9bbc652705b2e7aefd654978caa154fc5511c81c  experiments/native-aco/elf/tail-map.elf
 4ab9e29719980024d4d7c5983baf74d2623d07582dc1721b6c14e541db8121d2  experiments/native-aco/elf/tail-matrix-16.elf
 73d6ca28141be3f9f2de493103a1ddc92165292df4a9f9b7353c3cf6046f776b  experiments/native-aco/elf/tail-matrix-32.elf

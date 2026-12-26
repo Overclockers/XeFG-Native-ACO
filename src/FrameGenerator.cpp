@@ -833,8 +833,10 @@ static bool SupportedAcoOutput(uint32_t w, uint32_t h)
 {
 	constexpr std::pair<uint32_t, uint32_t> outputs[] = {
 		{1280, 720}, {1600, 900}, {1920, 1080}, {1920, 1200}, {2560, 1080},
-		{2560, 1440}, {2560, 1600}, {2880, 1620}, {2880, 1800}, {3200, 1800},
-		{3440, 1440}, {3840, 1080}, {3840, 1600}, {3840, 2160}, {5120, 1440},
+		{2560, 1200}, {2560, 1440}, {2560, 1600}, {2880, 1620}, {2880, 1800},
+		{2880, 1920}, {3072, 1920}, {3200, 1800}, {3440, 1440}, {3840, 1080},
+		{3840, 1200}, {3840, 1600}, {3840, 2160}, {3840, 2400}, {5120, 1440},
+		{5120, 2160}, {5120, 2880}, {7680, 2160},
 	};
 	return std::ranges::find(outputs, std::pair{w, h}) != std::end(outputs);
 }
@@ -1267,12 +1269,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	auto backbuffer = params.GetOr<ID3D12Resource*>("DLSSG.Backbuffer", nullptr);
 	auto hudless = params.GetOr<ID3D12Resource*>("DLSSG.HUDLess", nullptr);
 	Plugin::hudlessProvided = hudless != nullptr;
-
-	// XeFG doesn't get it while it interpolates the UI, but Cleaner UI finds the UI by it
-	const bool cleanUi = Plugin::options.uiInterpolation && Plugin::options.cleanUi && Plugin::options.sharpBlend;
-	const auto bare = cleanUi && hudless != backbuffer ? hudless : nullptr;
-	// Where the game gives none, it's made of the back buffer and its alpha (MakeBare)
-	const bool makeBare = cleanUi && !bare && Plugin::options.uiByAlpha;
+	auto rawHudless = hudless;
 
 	if (Plugin::options.uiInterpolation)
 		hudless = nullptr;
@@ -1477,9 +1474,21 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (data.motionVectorScale[0] == 0.0f || data.motionVectorScale[1] == 0.0f)
 		data.motionVectorScale[0] = data.motionVectorScale[1] = 1.0f;
 
+	// XeFG doesn't get it while it interpolates the UI, but Cleaner UI finds the UI by it.
+	// Skip bare capture and MakeBare on Dedicated ACO paths that never run RecordClean (e.g. Navi 31 or jittered MV).
+	const bool cleanUiRequested = Plugin::options.uiInterpolation && Plugin::options.cleanUi && Plugin::options.sharpBlend;
+	const bool cleanUiUsable = !settings.dedicatedAco || (!navi31 && settings.outputHooks &&
+		settings.model == XeFGModels::Hlsl && settings.uiMode == XEFGD_UI_MODE_AUTO && !debugLines &&
+		SupportedAcoOutput(settings.width, settings.height) &&
+		(settings.initFlags == XEFGD_INIT_FLAG_INVERTED_DEPTH || settings.initFlags == 0));
+	const bool cleanUi = cleanUiRequested && cleanUiUsable;
+	const auto bare = cleanUi && rawHudless != backbuffer ? rawHudless : nullptr;
+	// Where the game gives none, it's made of the back buffer and its alpha (MakeBare)
+	const bool makeBare = cleanUi && !bare && Plugin::options.uiByAlpha;
+
 	bool captured = CaptureColor(cmdList, backbuffer, BackbufferState, data.backBuffer.base, frame.backbuffer,
 		frame.exactBackbuffer, cooperative, makeBare);
-	frame.cameraR10 = captured && !hudless && !Hdr16() && frame.backbuffer &&
+	frame.cameraR10 = captured && !hudless && frame.backbuffer &&
 		frame.backbuffer->GetDesc().Format == DXGI_FORMAT_R10G10B10A2_UNORM;
 
 	const bool inputPasses = XeFGModels::Get(settings.model).smallInputs;
@@ -1675,8 +1684,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 
 	// This XeFG build consumes only RGB from the third reprojection surface.
 	const auto& sdk = XeFG::Library();
+	const DXGI_FORMAT xefgFormat = XeFGFormat();
 	auto mark = NetworkPort::ColorMark::None;
-	if (settings.format == DXGI_FORMAT_R10G10B10A2_UNORM &&
+	if (xefgFormat == DXGI_FORMAT_R10G10B10A2_UNORM &&
 		sdk.knownBuild && sdk.major == 1 && sdk.minor == 3 && sdk.patch == 1)
 		mark = older.cameraR10 && newer.cameraR10 ?
 			NetworkPort::ColorMark::WithCamera : NetworkPort::ColorMark::Reprojected;
@@ -1686,8 +1696,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const bool dedicatedAco = settings.dedicatedAco;
 	const auto w = settings.width, h = settings.height;
 	const auto rw = params.next.depth.size.x, rh = params.next.depth.size.y;
-	const bool tenBit = settings.format == DXGI_FORMAT_R10G10B10A2_UNORM;
-	const bool eightBit = settings.format == DXGI_FORMAT_R8G8B8A8_UNORM || settings.format == DXGI_FORMAT_B8G8R8A8_UNORM;
+	const bool tenBit = xefgFormat == DXGI_FORMAT_R10G10B10A2_UNORM;
+	const bool eightBit = xefgFormat == DXGI_FORMAT_R8G8B8A8_UNORM || xefgFormat == DXGI_FORMAT_B8G8R8A8_UNORM;
 	const bool uhd = w == 3840 && h == 2160;
 	const bool supportedOutput = SupportedAcoOutput(w, h);
 	// The generic XeFG image kernels read each frame's render extent from constants.
@@ -1712,6 +1722,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	};
 	const bool prevSupported = supportedFrame(params.prev), nextSupported = supportedFrame(params.next);
 	const bool inverted = settings.initFlags == XEFGD_INIT_FLAG_INVERTED_DEPTH;
+	const bool forward = settings.initFlags == 0;
 	const bool supportedCount = frameCount >= 1 && frameCount <= MaxFrames;
 	const bool jittered = settings.initFlags == (XEFGD_INIT_FLAG_INVERTED_DEPTH | XEFGD_INIT_FLAG_JITTERED_MV);
 	const bool autoUi = settings.uiMode == XEFGD_UI_MODE_AUTO;
@@ -1719,7 +1730,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		fullInput(params.prev.hudlessColor, w, h) && fullInput(params.next.hudlessColor, w, h) &&
 		fits(params.prev.hudlessColor) && fits(params.next.hudlessColor);
 	const bool supportedMode = supportedCount && (autoUi || hudless) &&
-		(inverted || (tenBit && (jittered || (autoUi && settings.initFlags == 0))));
+		(inverted || (tenBit && (jittered || forward)));
 	// Native-resolution motion vectors select a different XeFG feature shader.
 	const auto prevSize = params.prev.depth.size;
 	const bool native = (rw == w && rh == h) || (prevSize.x == w && prevSize.y == h);
@@ -1732,9 +1743,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const char* imageReason = navi31 && networkOnly ? "Navi 31 network-only diagnostic enabled." :
 		!sdk.knownBuild || sdk.major != 1 || sdk.minor != 3 || sdk.patch != 1 ?
 		"Image kernels require a recognized XeFG 1.3.1 build." :
-		!tenBit && !eightBit ? "No image kernels for this output format." :
-		TypedFormat(params.prev.backBuffer.pResource->GetDesc().Format) != settings.format ||
-		TypedFormat(params.next.backBuffer.pResource->GetDesc().Format) != settings.format ? "Input and output formats differ." :
+		(!tenBit && !eightBit) || (navi31 && Hdr16()) ? "No image kernels for this output format." :
+		TypedFormat(params.prev.backBuffer.pResource->GetDesc().Format) != xefgFormat ||
+		TypedFormat(params.next.backBuffer.pResource->GetDesc().Format) != xefgFormat ? "Input and output formats differ." :
 		debugLines ? "XeFG debug lines are enabled." :
 		navi31 && (older.resized || newer.resized) ? "Half-resolution input conversion is active." :
 		native ? "Native-resolution motion vectors use a different XeFG feature shader." :
@@ -1776,8 +1787,10 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		return InterpolateResult::Failed;
 	}
 
+	const bool scrgbDirect = Hdr16() && !navi31 && supplied.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
 	const bool canRedirect = distinct &&
-		supplied.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && supplied.Format == settings.format &&
+		supplied.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+		(supplied.Format == xefgFormat || scrgbDirect) &&
 		supplied.Width == settings.width && supplied.Height == settings.height &&
 		supplied.DepthOrArraySize == 1 && supplied.MipLevels == 1 && supplied.SampleDesc.Count == 1 &&
 		(supplied.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -1796,9 +1809,9 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const bool cellTail = !navi31 && (frameCount == 3 || defaultTiming) && timedShare && time == 0.0f &&
 		inverted && tenBit && prevSize.x == rw && prevSize.y == rh &&
 		((uwqhd && rw == 2293 && rh == 960));
-	const bool mapCandidate = !runCmFlows && !navi31 && supportedOutput && defaultTiming &&
-		inverted && (tenBit || eightBit) && rw > 0 && rh > 0 && rw < w && rh < h && prevSize.x == rw && prevSize.y == rh &&
-		useOutputHooks && (autoUi || hudless) &&
+	const bool mapCandidate = !runCmFlows && !navi31 && supportedOutput && supportedCount &&
+		(inverted || (tenBit && forward)) && (tenBit || eightBit) && rw > 0 && rh > 0 && rw < w && rh < h &&
+		prevSize.x == rw && prevSize.y == rh && useOutputHooks && (autoUi || hudless) &&
 		(eightBit || hudless || mark == NetworkPort::ColorMark::WithCamera) && !debugLines;
 	const bool fuseTail = !runCmFlows &&
 		(navi31 ? settings.navi31TailFusion && nativeImages : (uhd || qhdTail || cellTail) && useOutputHooks) &&
@@ -1811,7 +1824,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		inverted && tenBit && rw == 2560 && rh == 1440 && prevSize.x == rw && prevSize.y == rh;
 	direct.motionMap = mapCandidate;
 	direct.outputIndex = frameIndex - 1;
-	if (frameIndex == 1 && mark == NetworkPort::ColorMark::WithCamera && useOutputHooks && !navi31)
+	if (frameIndex == 1 && (tenBit || eightBit) && useOutputHooks && !navi31)
 	{
 		direct.previousLuma = &context->frames[context->previous].luma;
 		direct.currentLuma = &context->frames[context->current].luma;
