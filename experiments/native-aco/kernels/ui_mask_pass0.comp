@@ -1,0 +1,117 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+
+// Native ACO RDNA4 port of XeFGUiMask.hlsl PASS 0.
+// Wave64, 4 waves per workgroup (256 threads = 2x2 cells of 8x8 pixels).
+// Uses subgroupOr/subgroupAdd instead of per-thread LDS atomics, reduces
+// global check atomics 4x, and skips shown0/shown1 loads for non-UI pixels in made=1 mode.
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer MaskBuf { uint words[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer CheckBuf { uint words[]; };
+
+layout(push_constant, std430) uniform Args {
+    MaskBuf uiMask;      // DW 0..1
+    CheckBuf uiCheck;    // DW 2..3
+    uvec2 size;          // DW 4..5
+    uint made;           // DW 6
+};
+
+layout(set = 0, binding = 0) uniform texture2D shown0;
+layout(set = 1, binding = 0) uniform texture2D shown1;
+layout(set = 6, binding = 0) uniform texture2D bare0;
+layout(set = 7, binding = 0) uniform texture2D bare1;
+
+const uint InPrevious = 1u;
+const uint InNext = 2u;
+const uint Changes = 4u;
+const uint Moves = 64u;
+
+shared uint sMoving[4];
+shared uint sDiffering[4];
+shared uint sFlashing[4];
+
+float Most(vec3 v) { return max(max(v.x, v.y), v.z); }
+
+bool Apart(vec3 shown, vec3 bare) {
+    vec3 differs = abs(max(shown, vec3(0.012)) - max(bare, vec3(0.012)));
+    return Most(differs) > 0.004;
+}
+
+void main() {
+    uvec2 cells = (size + 7u) / 8u;
+    uint sub = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uvec2 cell = uvec2(gl_WorkGroupID.x * 2u + (sub & 1u), gl_WorkGroupID.y * 2u + (sub >> 1u));
+
+    if (cell.x < cells.x && cell.y < cells.y) {
+        ivec2 p = ivec2(min(cell * 8u + uvec2(lane & 7u, lane >> 3u), size - 1u));
+        vec4 bareA = texelFetch(bare0, p, 0);
+        vec4 bareB = texelFetch(bare1, p, 0);
+        float behind = Most(abs(bareB.rgb - bareA.rgb));
+
+        uint here = (behind > 0.03) ? Moves : 0u;
+        int light = 0;
+
+        if (made != 0u) {
+            bool hasA = bareA.a > 0.0;
+            bool hasB = bareB.a > 0.0;
+            if (hasA) here |= InPrevious;
+            if (hasB) here |= InNext;
+            bool edge = abs(bareA.a - (2.0 / 3.0)) < 0.17 || abs(bareB.a - (2.0 / 3.0)) < 0.17;
+            if (hasA != hasB) {
+                here |= Changes;
+            } else if (hasA && !edge) {
+                vec3 sA = texelFetch(shown0, p, 0).rgb;
+                vec3 sB = texelFetch(shown1, p, 0).rgb;
+                if (Most(abs(sB - sA)) > 0.03)
+                    here |= Changes;
+            }
+            light = int(round(256.0 * dot(bareB.rgb - bareA.rgb, vec3(0.25, 0.5, 0.25))));
+        } else {
+            vec3 sA = texelFetch(shown0, p, 0).rgb;
+            vec3 sB = texelFetch(shown1, p, 0).rgb;
+            bool hasA = Apart(sA, bareA.rgb);
+            bool hasB = Apart(sB, bareB.rgb);
+            if (hasA) here |= InPrevious;
+            if (hasB) here |= InNext;
+            if (hasA != hasB || (hasA && Most(abs(sB - sA)) > behind + 0.03))
+                here |= Changes;
+        }
+
+        uint found = subgroupOr(here);
+        int lighter = (made != 0u) ? subgroupAdd(light) : 0;
+
+        if (lane == 0u) {
+            uint idx = cell.y * cells.x + cell.x;
+            uiMask.words[idx] = found & ~Moves;
+            uiMask.words[2u * cells.x * cells.y + idx] = 0u;
+            bool mv = (found & Moves) != 0u;
+            sMoving[sub] = mv ? 1u : 0u;
+            sDiffering[sub] = (mv && ((found & (InPrevious | InNext)) != 0u)) ? 1u : 0u;
+            sFlashing[sub] = (abs(lighter) >= 64 * 64) ? 1u : 0u;
+        }
+    } else if (lane == 0u) {
+        sMoving[sub] = 0u;
+        sDiffering[sub] = 0u;
+        sFlashing[sub] = 0u;
+    }
+
+    barrier();
+
+    if (gl_LocalInvocationIndex == 0u) {
+        uint m = sMoving[0] + sMoving[1] + sMoving[2] + sMoving[3];
+        uint d = sDiffering[0] + sDiffering[1] + sDiffering[2] + sDiffering[3];
+        uint f = sFlashing[0] + sFlashing[1] + sFlashing[2] + sFlashing[3];
+        if (m != 0u) atomicAdd(uiCheck.words[0], m);
+        if (d != 0u) atomicAdd(uiCheck.words[1], d);
+        if (f != 0u) atomicAdd(uiCheck.words[5], f);
+    }
+    // Keep pad[16] live-referenced at offset 92? No, read uiMask via spill by placing size at DW 16+!
+}

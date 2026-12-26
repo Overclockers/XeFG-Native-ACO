@@ -7,6 +7,9 @@
 #ifndef USE_PQ
 #define USE_PQ 0
 #endif
+#ifndef JITTERED
+#define JITTERED 0
+#endif
 
 layout(local_size_x = 8, local_size_y = 16, local_size_z = 1) in;
 
@@ -120,7 +123,13 @@ vec4 Along(FlowQuad q, uint i) {
 }
 
 bool Dropped(vec2 motion, vec2 center, uvec2 pixel) {
+#if JITTERED
+    vec2 jitterDelta = (pad1 - cellOffset) * (1.0 - time);
+    precise vec2 delta = jitterDelta - motion;
+    vec2 landing = abs((texel * 2.0) * fma(delta, toOutput, center) - 1.0);
+#else
     vec2 landing = abs((texel * 2.0) * (center - toOutput * motion) - 1.0);
+#endif
     float border = max(landing.x, landing.y);
     bool dropped = false;
     if (border > 0.899) {
@@ -256,12 +265,26 @@ void main() {
     // Issue moved0 & moved1 fetches BEFORE running dot4 on flow0/flow1 to hide texture latency
     vec3 moved0[4], moved1[4];
     float back = time / (1.0 - time);
+#if JITTERED
+    vec2 jitterDelta = (pad1 - cellOffset) * (1.0 - time);
+    for (uint i = 0u; i < 4u; i++) {
+        precise vec2 way0 = back * motions[i];
+        precise vec2 delta0 = jitterDelta + way0;
+        precise vec2 offset0 = delta0 * toOutput;
+        vec2 c = Center(corner, i);
+        moved0[i] = FromPrevious(c + offset0);
+        precise vec2 delta1 = jitterDelta - motions[i];
+        precise vec2 offset1 = delta1 * toOutput;
+        moved1[i] = FromNext(c + offset1);
+    }
+#else
     for (uint i = 0u; i < 4u; i++) {
         precise vec2 offset = (back * motions[i]) * toOutput;
         vec2 c = Center(corner, i);
         moved0[i] = FromPrevious(c + offset);
         moved1[i] = FromNext(c - toOutput * motions[i]);
     }
+#endif
 
     // Compute flow0 & flow1 dot4s while moved0/moved1 are in flight
     AddColors(6u, f0);

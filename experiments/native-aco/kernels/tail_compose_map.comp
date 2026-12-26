@@ -35,9 +35,10 @@ layout(push_constant,std430) uniform Args {
     vec2 texel;          // DW 26..27
     vec2 previousTexel;  // DW 28..29
     vec2 nextTexel;      // DW 30..31
+    vec2 jitterDelta;    // DW 32..33: (jitterPrev - jitterNext) * (1 - time), or (0, 0)
 #if HUDLESS
-    uint hudlessIdx;     // DW 32: descriptor offset from set=4 base
-    uint backIdx;        // DW 33: descriptor offset from set=4 base
+    uint hudlessIdx;     // DW 34: descriptor offset from set=4 base
+    uint backIdx;        // DW 35: descriptor offset from set=4 base
 #endif
 };
 
@@ -111,11 +112,12 @@ vec3 color(ivec2 p, uint phase, uvec4 value) {
             }
         }
         if (wMV * factor[0] > EPS) {
-            precise vec2 uv0 = (center + (back * motion) * toOutput) * previousTexel;
+            precise vec2 way0 = back * motion;
+            precise vec2 uv0 = (center + (jitterDelta + way0) * toOutput) * previousTexel;
             c = textureLod(sampler2D(camera0, linearClamp), uv0, 0.0).rgb;
         }
         if (wMV * (1.0 - factor[0]) > EPS) {
-            precise vec2 uv1 = (center - toOutput * motion) * nextTexel;
+            precise vec2 uv1 = (center + (jitterDelta - motion) * toOutput) * nextTexel;
             d = textureLod(sampler2D(camera1, linearClamp), uv1, 0.0).rgb;
         }
     }

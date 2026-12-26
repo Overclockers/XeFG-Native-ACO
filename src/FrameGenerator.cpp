@@ -1810,7 +1810,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		inverted && tenBit && prevSize.x == rw && prevSize.y == rh &&
 		((uwqhd && rw == 2293 && rh == 960));
 	const bool mapCandidate = !runCmFlows && !navi31 && supportedOutput && supportedCount &&
-		(inverted || (tenBit && forward)) && (tenBit || eightBit) && rw > 0 && rh > 0 && rw < w && rh < h &&
+		(inverted || (tenBit && (forward || jittered))) && (tenBit || eightBit) && rw > 0 && rh > 0 && rw < w && rh < h &&
 		prevSize.x == rw && prevSize.y == rh && useOutputHooks && (autoUi || hudless) &&
 		(eightBit || hudless || mark == NetworkPort::ColorMark::WithCamera) && !debugLines;
 	const bool fuseTail = !runCmFlows &&

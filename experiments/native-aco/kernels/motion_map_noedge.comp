@@ -6,6 +6,9 @@
 #ifndef INVERTED
 #define INVERTED 1
 #endif
+#ifndef JITTERED
+#define JITTERED 0
+#endif
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -152,7 +155,12 @@ void main() {
         if (landedX != 0u) {
             code = (landedX & 65535u) | (landedY << 16);
             vec2 middle = 2.0 * cells * (vec2(cell) + 0.5 - cellOffset) - 1.0;
+#if JITTERED
+            vec2 jitterDelta = (pad1 - cellOffset) * (1.0 - time);
+            vec2 landing = abs(middle + 2.0 * texel * toOutput * (jitterDelta - unpackHalf2x16(code))) + cells;
+#else
             vec2 landing = abs(middle - 2.0 * texel * toOutput * unpackHalf2x16(code)) + cells;
+#endif
             vec2 own = abs(middle) - cells;
             float fade = clamp((max(own.x, own.y) - 0.8) * 5.0 + 0.25, 0.0, 1.0) * 0.099;
 
