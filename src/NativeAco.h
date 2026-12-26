@@ -6,6 +6,7 @@
 #include <dxcore.h>
 #include <cstring>
 #include <memory>
+#include <vector>
 #include <wrl/client.h>
 
 namespace NativeAco
@@ -13,9 +14,33 @@ namespace NativeAco
 	using Microsoft::WRL::ComPtr;
 	using WaveMatrix::AmdLayout;
 
-	inline const char* TargetName(AmdLayout layout)
+	inline bool IsRdna4Navi48(UINT deviceId)
 	{
-		return layout == AmdLayout::Rdna3 ? "gfx1100" : "gfx1201";
+		return deviceId >= 0x7550 && deviceId <= 0x755f;
+	}
+
+	inline bool IsRdna4Navi44(UINT deviceId)
+	{
+		return deviceId >= 0x7590 && deviceId <= 0x759f;
+	}
+
+	inline bool IsRdna4DeviceId(UINT deviceId)
+	{
+		return IsRdna4Navi48(deviceId) || IsRdna4Navi44(deviceId);
+	}
+
+	inline const char* TargetName(AmdLayout layout, UINT deviceId = 0)
+	{
+		return layout == AmdLayout::Rdna3 ? "gfx1100" : IsRdna4Navi44(deviceId) ? "gfx1200" : "gfx1201";
+	}
+
+	inline bool V2AnyRes()
+	{
+		static const bool enabled = [] {
+			wchar_t value[8]{};
+			return !GetEnvironmentVariableW(L"XEFG_V2_ANY_RES", value, UINT(std::size(value))) || value[0] != L'0';
+		}();
+		return enabled;
 	}
 
 	inline bool ReducedSet()
@@ -208,12 +233,23 @@ namespace NativeAco
 				return;
 			}
 			current=Mode::Dedicated;
+			bool matched = false;
 			for (const auto& route : columnRoutes)
 				if (stage==route.stage && width==route.width && height==route.height)
 				{
 					current=StageMode(saved,route);
+					matched = true;
 					break;
 				}
+			if (!matched && saved == Mode::Optimized && V2AnyRes())
+			{
+				if (stage == Stage::Coarse)
+					current = width <= 40 ? Mode::Scatter : Mode::CoarseRows;
+				else if (stage == Stage::Refine)
+					current = Mode::RefineColumns;
+				else
+					current = width <= 1280 ? Mode::ReuseTailRows : Mode::Interior;
+			}
 		}
 		~ScopedGridRoute() { current=saved; }
 		ScopedGridRoute(const ScopedGridRoute&)=delete;
@@ -231,9 +267,23 @@ namespace NativeAco
 			mode==Mode::ImageRow || mode==Mode::ImagePair || (mode>=Mode::PitchCopy && mode<=Mode::RefineBytes) || SelectedTailResource(mode);
 	}
 	inline constexpr UINT Shipping4KBlocks=2;
+	inline bool UsesShippingRefine(Mode mode)
+	{
+		return mode==Mode::Dedicated || mode==Mode::Advance || (mode>=Mode::ReuseCoarse && mode<Mode::Measured);
+	}
+	inline Mode RefineVariant(Mode mode, UINT width, UINT height)
+	{
+		if (!UsesShippingRefine(mode)) return mode;
+		if (width==160 && height==90) return Refine1440;
+		if (width==240 && height==135) return Refine4K;
+		if (V2AnyRes())
+			return width <= 160 && height <= 90 ? Refine1440 : Refine4K;
+		return Mode::Previous;
+	}
 	inline UINT RefineBlocks(Mode mode, UINT width, UINT height)
 	{
-		if (UsesSelectedKernels(mode) && width==240 && height==135) return Shipping4KBlocks;
+		if (UsesSelectedKernels(mode) && ((width==240 && height==135) || (V2AnyRes() && RefineVariant(mode, width, height) == Refine4K)))
+			return Shipping4KBlocks;
 		if (mode==Mode::Double32 || mode==Mode::PoolDouble32) return 2;
 		if (mode==Mode::Double64 || mode==Mode::PoolDouble64) return 4;
 		return 0;
@@ -246,17 +296,6 @@ namespace NativeAco
 	{
 		return mode==Mode::ReuseBoth || mode==Mode::Double32 || mode==Mode::Double64 ||
 			mode==Mode::ReusePools || mode==Mode::PoolDouble32 || mode==Mode::PoolDouble64;
-	}
-	inline bool UsesShippingRefine(Mode mode)
-	{
-		return mode==Mode::Dedicated || mode==Mode::Advance || (mode>=Mode::ReuseCoarse && mode<Mode::Measured);
-	}
-	inline Mode RefineVariant(Mode mode, UINT width, UINT height)
-	{
-		if (!UsesShippingRefine(mode)) return mode;
-		if (width==160 && height==90) return Refine1440;
-		if (width==240 && height==135) return Refine4K;
-		return Mode::Previous;
 	}
 	inline bool RowLayout(Mode mode) { return mode==Mode::RefineRow || mode==Mode::RowInt || mode==Mode::RowHalf; }
 	inline bool Strict(Mode mode) { return Dedicated(mode) || mode == Mode::Full; }
@@ -397,7 +436,14 @@ namespace NativeAco
 	inline constexpr GUID driverTest = {0x3262245e,0x451a,0x4985,{0x99,0x84,0xe0,0x5c,0xd7,0xf9,0xec,0xc2}};
 #endif
 
-	inline NetworkPort::AcoDeviceInfo Driver(ID3D12Device* device, bool log = false)
+	struct DriverDetails
+	{
+		AcoSupport support = AcoSupport::Unsupported;
+		AmdLayout expected = AmdLayout::None;
+		UINT deviceId = 0;
+	};
+
+	inline DriverDetails QueryDriver(ID3D12Device* device, bool log = false)
 	{
 		if (!device || D3D12OnVk::IsDevice(device)) return {};
 		std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)> library(
@@ -416,7 +462,7 @@ namespace NativeAco
 			hw.vendorID != 0x1002)
 			return {};
 		const auto expected = hw.deviceID == 0x744c ? AmdLayout::Rdna3 :
-			hw.deviceID == 0x7550 ? AmdLayout::Rdna4 : AmdLayout::None;
+			IsRdna4DeviceId(hw.deviceID) ? AmdLayout::Rdna4 : AmdLayout::None;
 		if (expected == AmdLayout::None) return {};
 #ifdef XEFG_ACO_P0
 #ifdef XEFG_ACO_NAVI31
@@ -424,18 +470,26 @@ namespace NativeAco
 #else
 		if (expected != AmdLayout::Rdna4) return {};
 #endif
-		if (!Enabled(L"XEFG_RDNA3_REPLAY")) return {AcoSupport::ReplayOnly, expected};
+		if (!Enabled(L"XEFG_RDNA3_REPLAY")) return {AcoSupport::ReplayOnly, expected, hw.deviceID};
 #endif
-		const bool known = !NetworkPort::ReducedAcoSet(expected) && version == 0x002000007d1d07daULL; // 32.0.32029.2010
+		// Only exact verified Navi 48 (0x7550) + verified driver skips GPU self-tests.
+		// All other RX 9000 GPUs (0x7551..0x755f, 0x7590..0x759f) and new drivers run TestDriver().
+		const bool known = !NetworkPort::ReducedAcoSet(expected) && hw.deviceID == 0x7550 && version == 0x002000007d1d07daULL; // 32.0.32029.2010
 		if (log)
 			Log::Info("Dedicated ACO: PCI 1002:{:04x} driver {}.{}.{}.{} ({}) / {}", hw.deviceID, version >> 48,
 				(version >> 32) & 0xffff, (version >> 16) & 0xffff, version & 0xffff,
-				known ? "verified" : "requires device tests", TargetName(expected));
-		if (known) return {AcoSupport::Known, expected};
+				known ? "verified" : "requires device tests", TargetName(expected, hw.deviceID));
+		if (known) return {AcoSupport::Known, expected, hw.deviceID};
 		AcoSupport result{};
 		UINT bytes = sizeof(result);
 		return {SUCCEEDED(device->GetPrivateData(driverTest, &bytes, &result)) && bytes == sizeof(result)
-			? result : AcoSupport::NeedsTest, expected};
+			? result : AcoSupport::NeedsTest, expected, hw.deviceID};
+	}
+
+	inline NetworkPort::AcoDeviceInfo Driver(ID3D12Device* device, bool log = false)
+	{
+		const auto details = QueryDriver(device, log);
+		return {details.support, details.expected};
 	}
 
 	inline D3D12_SHADER_BYTECODE Resource(HMODULE module, WORD id)
@@ -449,7 +503,7 @@ namespace NativeAco
 	// Written only after successful CreateComputePipelineFromElf, read back from the actually bound PSO.
 	inline constexpr GUID ImportedResource = {0xe3d43515, 0xd785, 0x42a1, {0x86,0xb5,0x80,0x34,0x67,0x47,0x53,0x0b}};
 #endif
-	inline Pipeline CreatePipeline(ID3D12Device* device, AmdLayout expected, WORD rootId, WORD elfId, UINT groupX, UINT groupY)
+	inline Pipeline CreatePipeline(ID3D12Device* device, AmdLayout expected, WORD rootId, WORD elfId, UINT groupX, UINT groupY, UINT deviceId = 0)
 	{
 		auto create = reinterpret_cast<PFNAmdExtD3DCreateInterface>(
 			GetProcAddress(GetModuleHandleW(L"amdxc64.dll"), "AmdExtD3DCreateInterface"));
@@ -491,10 +545,30 @@ namespace NativeAco
 		info.threadsPerGroup = {groupX,groupY,1};
 		info.pElfBinary = elf.pShaderBytecode;
 		info.elfSizeInBytes = elf.BytecodeLength;
-		const HRESULT result = ext->CreateComputePipelineFromElf(&info, IID_PPV_ARGS(&pipe.pso));
+		std::vector<unsigned char> patched;
+		HRESULT result = E_FAIL;
+		if (expected == AmdLayout::Rdna4 && IsRdna4Navi44(deviceId))
+		{
+			// Navi 44 (gfx1200, RX 9060 series) expects EF_AMDGPU_MACH_AMDGCN_GFX1200 (0x48).
+			// Patch e_flags in memory first; fall back to original 0x4e if the driver accepts it instead.
+			patched.assign(bytes, bytes + elf.BytecodeLength);
+			patched[48] = 0x48;
+			info.pElfBinary = patched.data();
+			result = ext->CreateComputePipelineFromElf(&info, IID_PPV_ARGS(&pipe.pso));
+			if (FAILED(result) || !pipe.pso)
+			{
+				pipe.pso.Reset();
+				info.pElfBinary = elf.pShaderBytecode;
+				result = ext->CreateComputePipelineFromElf(&info, IID_PPV_ARGS(&pipe.pso));
+			}
+		}
+		else
+		{
+			result = ext->CreateComputePipelineFromElf(&info, IID_PPV_ARGS(&pipe.pso));
+		}
 		if (FAILED(result) || !pipe.pso)
 		{
-			Log::Warn("{} ACO resource {} import failed ({:08x})", TargetName(expected), elfId, unsigned(result));
+			Log::Warn("{} ACO resource {} import failed ({:08x})", TargetName(expected, deviceId), elfId, unsigned(result));
 			return {};
 		}
 #ifdef XEFG_LAYER_PROBE
@@ -505,9 +579,9 @@ namespace NativeAco
 
 	inline Pipeline Import(ID3D12Device* device, WORD rootId, WORD elfId, UINT groupX, UINT groupY)
 	{
-		const auto [support, expected] = Driver(device);
+		const auto [support, expected, deviceId] = QueryDriver(device);
 		if (support != AcoSupport::Known && support != AcoSupport::Passed) return {};
-		return CreatePipeline(device, expected, rootId, elfId, groupX, groupY);
+		return CreatePipeline(device, expected, rootId, elfId, groupX, groupY, deviceId);
 	}
 
 }

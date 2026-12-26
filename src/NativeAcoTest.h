@@ -114,19 +114,19 @@ namespace NativeAco
 	{
 		static std::mutex mutex;
 		std::scoped_lock guard(mutex);
-		auto [result, expected] = Driver(device);
+		auto [result, expected, deviceId] = QueryDriver(device);
 		if (result != AcoSupport::NeedsTest) return result;
 		if (!WaveMatrix::TestedAcoLayout(device, expected))
 			result = AcoSupport::MatrixFailed;
 		else
 		{
 			// Only fixed test pipelines can be created before the device is approved.
-			auto pipe = CreatePipeline(device, expected, 501, ID_ACO_CLEAR_SCATTER, 128, 1);
+			auto pipe = CreatePipeline(device, expected, 501, ID_ACO_CLEAR_SCATTER, 128, 1, deviceId);
 			result = !pipe.pso ? AcoSupport::ImportFailed :
 				TestDispatch(device, pipe) ? AcoSupport::Passed : AcoSupport::DispatchFailed;
-			if (result == AcoSupport::Passed && NetworkPort::ReducedAcoSet(expected))
+			if (result == AcoSupport::Passed)
 			{
-				auto matrix = CreatePipeline(device, expected, 501, 792, 32, 1);
+				auto matrix = CreatePipeline(device, expected, 501, ID_ACO_MATRIX_SELFTEST, 32, 1, deviceId);
 				if (!matrix.pso) result = AcoSupport::ImportFailed;
 				else if (!TestDispatch(device, matrix, true)) result = AcoSupport::MatrixReadbackFailed;
 			}
@@ -134,12 +134,7 @@ namespace NativeAco
 		if (FAILED(device->SetPrivateData(driverTest, sizeof(result), &result)))
 			result = AcoSupport::CacheFailed;
 		if (result == AcoSupport::Passed)
-		{
-			if (NetworkPort::ReducedAcoSet(expected))
-				Log::Info("Dedicated ACO: {} PAL 740 clear and 792 WMMA 2x2x2 readback passed", TargetName(expected));
-			else
-				Log::Info("Dedicated ACO: RDNA4 WMMA and PAL ELF 740 dispatch/readback passed");
-		}
+			Log::Info("Dedicated ACO: {} PAL 740 clear and 792 WMMA 2x2x2 readback passed", TargetName(expected, deviceId));
 		else
 			Log::Warn("Dedicated ACO: {}", NetworkPort::AcoBlockReason(result));
 		return result;

@@ -829,8 +829,10 @@ void FrameGenerator::DrawProgressBar(ID3D12GraphicsCommandList* cmdList, ID3D12R
 	Barrier(cmdList, target, D3D12_RESOURCE_STATE_COPY_DEST, OutputState);
 }
 
-static bool SupportedAcoOutput(uint32_t w, uint32_t h)
+static bool SupportedAcoOutput(uint32_t w, uint32_t h, bool navi31 = false)
 {
+	if (!navi31)
+		return w >= 1280 && h >= 720 && w <= 7680 && h <= 4320 && (w & 1) == 0 && (h & 1) == 0;
 	constexpr std::pair<uint32_t, uint32_t> outputs[] = {
 		{1280, 720}, {1600, 900}, {1920, 1080}, {1920, 1200}, {2560, 1080},
 		{2560, 1200}, {2560, 1440}, {2560, 1600}, {2880, 1620}, {2880, 1800},
@@ -1319,7 +1321,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 			block = "Navi 31 ACO requires a recognized XeFG 1.3.1 build.";
 		else if (wanted.model != XeFGModels::Hlsl)
 			block = "Navi 31 ACO requires the default XeFG network.";
-		else if (!SupportedAcoOutput(wanted.width, wanted.height))
+		else if (!SupportedAcoOutput(wanted.width, wanted.height, true))
 			block = "Unsupported Navi 31 ACO output resolution.";
 		else if (wanted.format != DXGI_FORMAT_R10G10B10A2_UNORM &&
 			wanted.format != DXGI_FORMAT_R8G8B8A8_UNORM && wanted.format != DXGI_FORMAT_B8G8R8A8_UNORM)
@@ -1339,7 +1341,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	wanted.dedicatedAco = wantAco && !block && (acoDevice.support == AcoSupport::Known || acoDevice.support == AcoSupport::Passed) &&
 		portPath == WaveMatrix::Path::AmdIntrinsics && WaveMatrix::Layout() == acoDevice.expected;
 	const bool navi31 = NetworkPort::ReducedAcoSet(acoDevice.expected);
-	const bool directAvailable = navi31 && SupportedAcoOutput(wanted.width, wanted.height) &&
+	const bool directAvailable = navi31 && SupportedAcoOutput(wanted.width, wanted.height, true) &&
 		wanted.uiMode == XEFGD_UI_MODE_AUTO && wanted.initFlags == XEFGD_INIT_FLAG_INVERTED_DEPTH;
 	Plugin::navi31DirectAvailable = directAvailable;
 	const bool tailAvailable = directAvailable && wanted.format == DXGI_FORMAT_R10G10B10A2_UNORM &&
@@ -1479,8 +1481,9 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const bool cleanUiRequested = Plugin::options.uiInterpolation && Plugin::options.cleanUi && Plugin::options.sharpBlend;
 	const bool cleanUiUsable = !settings.dedicatedAco || (!navi31 && settings.outputHooks &&
 		settings.model == XeFGModels::Hlsl && settings.uiMode == XEFGD_UI_MODE_AUTO && !debugLines &&
-		SupportedAcoOutput(settings.width, settings.height) &&
-		(settings.initFlags == XEFGD_INIT_FLAG_INVERTED_DEPTH || settings.initFlags == 0));
+		SupportedAcoOutput(settings.width, settings.height, false) &&
+		(settings.initFlags == XEFGD_INIT_FLAG_INVERTED_DEPTH || settings.initFlags == 0 ||
+		 settings.initFlags == (XEFGD_INIT_FLAG_INVERTED_DEPTH | XEFGD_INIT_FLAG_JITTERED_MV)));
 	const bool cleanUi = cleanUiRequested && cleanUiUsable;
 	const auto bare = cleanUi && rawHudless != backbuffer ? rawHudless : nullptr;
 	// Where the game gives none, it's made of the back buffer and its alpha (MakeBare)
@@ -1699,7 +1702,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const bool tenBit = xefgFormat == DXGI_FORMAT_R10G10B10A2_UNORM;
 	const bool eightBit = xefgFormat == DXGI_FORMAT_R8G8B8A8_UNORM || xefgFormat == DXGI_FORMAT_B8G8R8A8_UNORM;
 	const bool uhd = w == 3840 && h == 2160;
-	const bool supportedOutput = SupportedAcoOutput(w, h);
+	const bool navi31 = NetworkPort::ReducedAcoSet(acoDevice.expected);
+	const bool supportedOutput = SupportedAcoOutput(w, h, navi31);
 	// The generic XeFG image kernels read each frame's render extent from constants.
 	// Use the active rectangles, including odd sizes, independently of allocation padding.
 	auto scaled = [&](uint32_t x, uint32_t y) {
@@ -1730,7 +1734,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		fullInput(params.prev.hudlessColor, w, h) && fullInput(params.next.hudlessColor, w, h) &&
 		fits(params.prev.hudlessColor) && fits(params.next.hudlessColor);
 	const bool supportedMode = supportedCount && (autoUi || hudless) &&
-		(inverted || (tenBit && (jittered || forward)));
+		(inverted || (!navi31 && forward) || (tenBit && (jittered || forward)));
 	// Native-resolution motion vectors select a different XeFG feature shader.
 	const auto prevSize = params.prev.depth.size;
 	const bool native = (rw == w && rh == h) || (prevSize.x == w && prevSize.y == h);
@@ -1739,7 +1743,6 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		wchar_t value[2]{};
 		return GetEnvironmentVariableW(L"DLSSG_TO_XEFG_NAVI31_NETWORK_ONLY", value, 2) == 1 && value[0] == L'1';
 	}();
-	const bool navi31 = NetworkPort::ReducedAcoSet(acoDevice.expected);
 	const char* imageReason = navi31 && networkOnly ? "Navi 31 network-only diagnostic enabled." :
 		!sdk.knownBuild || sdk.major != 1 || sdk.minor != 3 || sdk.patch != 1 ?
 		"Image kernels require a recognized XeFG 1.3.1 build." :
@@ -1810,7 +1813,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		inverted && tenBit && prevSize.x == rw && prevSize.y == rh &&
 		((uwqhd && rw == 2293 && rh == 960));
 	const bool mapCandidate = !runCmFlows && !navi31 && supportedOutput && supportedCount &&
-		(inverted || (tenBit && (forward || jittered))) && (tenBit || eightBit) && rw > 0 && rh > 0 && rw < w && rh < h &&
+		(inverted || forward || (tenBit && jittered)) && (tenBit || eightBit) && rw > 0 && rh > 0 && rw < w && rh < h &&
 		prevSize.x == rw && prevSize.y == rh && useOutputHooks && (autoUi || hudless) &&
 		(eightBit || hudless || mark == NetworkPort::ColorMark::WithCamera) && !debugLines;
 	const bool fuseTail = !runCmFlows &&

@@ -1,8 +1,10 @@
 0bc0547a7e5fc4291db8708de5b0573b471119641024d8f35cca07987e7afc49  experiments/native-aco/elf/audit-sdk.elf
 93c191b45358d885d1c000698b5da2b2d06fd9ea94fa91a89fa0acf70a97bbc0  experiments/native-aco/elf/channel-refine-down.elf
 443d6f08289af9a59248bd1abcad55e0a9eb866023a7a06f165bc1e9dcf1ae92  experiments/native-aco/elf/channel-refine.elf
-dfe11f5bf217e8a444ee004ad0abbe6ea863478e64d871f070e68ac9e52efd3f  experiments/native-aco/elf/clean-blend-alpha.elf
-cc4cee4647299133026e3a50f22bff0e7b5be68dcb9351e35a622ec4105413ad  experiments/native-aco/elf/clean-blend-hudless.elf
+432c38bc8952f401319760a4d022d0a76750bf0cadaa5a17e785cba39608d44d  experiments/native-aco/elf/clean-blend-alpha-scrgb.elf
+e0da6e9df0486e6a97dced5e817a7e85fbc372a9d8881382cad1978ee1f3cabd  experiments/native-aco/elf/clean-blend-alpha.elf
+3c69535bf305d216e518f2dd6c12254b82648c91c55e8f52c209a718c17327fc  experiments/native-aco/elf/clean-blend-hudless-scrgb.elf
+142845b9a1ea30568cb86c8110b275c62adae450c9efa795c8b8ff88626576e4  experiments/native-aco/elf/clean-blend-hudless.elf
 bcc584510473168ec4f14a8405bd148bcba3ecb71e76deab4d275ba9bae50bbc  experiments/native-aco/elf/clear-splat-view.elf
 649ff75f6851859565d551533fd5f3258476140999986e1a86fddf32fb2dc439  experiments/native-aco/elf/coarse-column-patch.elf
 81bfcc0b8f7d7d463fbac94bf08fd1fa8222df1cad4d55979489d29d1ae0b567  experiments/native-aco/elf/coarse-down.elf
@@ -63,6 +65,7 @@ ad0bc91366d697ae47a609b989d53079fca4692b334781288422f0992160f2ad  experiments/na
 f6b9e72544d8f63a46ffe8771f153593d3672ded16c8a5671acb676aa5ee7fd4  experiments/native-aco/elf/luma-cache-root.dxil
 4be71ba43aca22ea27a078eab1d60e9e0ba83e4992b94899964f0024c144ea50  experiments/native-aco/elf/luma-reuse.elf
 4d0d7580cd2492e7fae67fe5220080f0f0c77cf2b76775357019368980e99d00  experiments/native-aco/elf/luma-seed.elf
+c432d08c08dded86254487a8567f12545f1ee484d33b347166326c64b05ca40d  experiments/native-aco/elf/matrix-selftest.elf
 d417d613e085795c491ca1a4aaead6361a50713ddacb019ee3f6068acd15650a  experiments/native-aco/elf/motion-map-noedge-forward.elf
 3c59ca10d30e374bf222974e87ae127452ff258b776a97b84090094c82908054  experiments/native-aco/elf/motion-map-noedge-jitter.elf
 b4921fd51a955b133a98b193ad0d9646db2c51b098599aa20f0362e78a4223ab  experiments/native-aco/elf/motion-map-noedge.elf

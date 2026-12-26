@@ -9,6 +9,9 @@
 #ifndef MADE
 #define MADE 0
 #endif
+#ifndef TO_SCRGB
+#define TO_SCRGB 0
+#endif
 
 // Native ACO RDNA4 port of SharpBlend.hlsl (CLEAN=1, MAP=1, WHOLE=1) for MotionMap.
 // Matches motion-map-noedge (bilinear warps without dead Catmull-Rom branch),
@@ -27,23 +30,20 @@ layout(push_constant, std430) uniform Args {
     ivec2 vectorSize;    // DW 6..7
     vec2 toOutput;       // DW 8..9
     vec2 cellOffset;     // DW 10..11
-    float toPrevious;    // DW 12
+    uint flowWidth;      // DW 12
     uint made;           // DW 13
-    uint flowWidth;      // DW 14
-    uint mapPlane;       // DW 15
-    uvec2 flowSize;      // DW 16..17
-    uvec2 flowOutput;    // DW 18..19
-    vec2 texel;          // DW 20..21
-    float flowScale;     // DW 22
-    float time;          // DW 23
-    vec2 previousTexel;  // DW 24..25
-    vec2 nextTexel;      // DW 26..27
-    vec2 vectorScale;    // DW 28..29
-    ivec2 vectorBase;    // DW 30..31
-    uint shown0Idx;      // DW 32
-    uint shown1Idx;      // DW 33
-    uint vectorsIdx;     // DW 34
-    uint ditherIdx;      // DW 35
+    uvec2 flowSize;      // DW 14..15
+    vec2 texel;          // DW 16..17 (also previousTexel & nextTexel under WholeFrames)
+    float flowScale;     // DW 18
+    float time;          // DW 19
+    vec2 vectorScale;    // DW 20..21
+    vec2 jitterDelta;    // DW 22..23: (jitterPrev - jitterNext) * (1 - time), or (0, 0)
+    float toPrevious;    // DW 24
+    uint mapPlane;       // DW 25
+    uint shown0Idx;      // DW 26
+    uint shown1Idx;      // DW 27
+    uint vectorsIdx;     // DW 28
+    uint ditherIdx;      // DW 29
 };
 
 layout(set = 0, binding = 0, std430) readonly buffer Flows { uvec2 data[]; } flows;
@@ -60,6 +60,11 @@ layout(set = 7, binding = 0) uniform texture2D bare1;
 const uint Hole = 0x7FFE7FFFu;
 const uint Stays = 8u;
 const uint Moves = 32u;
+
+uint Shown0Idx() { return shown0Idx; }
+uint Shown1Idx() { return shown1Idx; }
+uint VectorsIdx() { return vectorsIdx; }
+uint DitherIdx() { return ditherIdx; }
 
 uint MapAt(ivec2 cell) { return uint(vectorSize.x + 2) * uint(cell.y + 1) + uint(cell.x + 1); }
 
@@ -112,13 +117,14 @@ float Weight(uvec4 feat, uint i, uint k) {
 }
 
 bool Dropped(vec2 motion, vec2 center, uvec2 pixel) {
-    vec2 landing = abs((texel * 2.0) * (center - toOutput * motion) - 1.0);
+    precise vec2 delta = jitterDelta - motion;
+    vec2 landing = abs((texel * 2.0) * fma(delta, toOutput, center) - 1.0);
     float border = max(landing.x, landing.y);
     if (border > 0.899) {
         vec2 here = abs((center * 2.0) * texel - 1.0);
         float fade = clamp((max(here.x, here.y) + -0.800000012) * 5.000000477 + 0.25, 0.0, 1.0) * 0.099000037;
         return 1.0 - clamp(((-0.899999976 - fade) + border) / (0.100000024 - fade), 0.0, 1.0) <
-            texelFetch(texHeap[ditherIdx], ivec2(pixel & 31u), 0).x;
+            texelFetch(texHeap[DitherIdx()], ivec2(pixel & 31u), 0).x;
     }
     return false;
 }
@@ -156,6 +162,21 @@ float ThroughOne(f16vec3 shown[4], f16vec3 bare[4], float top) {
     return clamp((top * 0.0004 + product) / (0.0004 + square), 0.0, top);
 }
 
+vec3 ToOutputColor(vec3 pq) {
+#if TO_SCRGB
+    vec3 c = clamp(pq, 0.0, 1.0);
+    vec3 v = exp2(log2(c) * (1.0 / 78.84375));
+    vec3 lin = exp2(log2(max(v - 0.8359375, 0.0) / (18.8515625 - 18.6875 * v)) * (1.0 / 0.1593017578125));
+    return vec3(
+        dot(vec3(1.660491002, -0.587641139, -0.072849863), lin),
+        dot(vec3(-0.124550475, 1.132899897, -0.008349422), lin),
+        dot(vec3(-0.018150763, -0.100578898, 1.118729661), lin)
+    ) * (10000.0 / 80.0);
+#else
+    return pq;
+#endif
+}
+
 void main() {
     uvec2 local = uvec2(gl_LocalInvocationID.x & 7u, gl_LocalInvocationID.x >> 3u);
     uvec2 gid = gl_WorkGroupID.xy * 8u + local;
@@ -173,21 +194,20 @@ void main() {
         picked = (code == Hole) ? uintBitsToFloat(more) : unpackHalf2x16(more.x);
     }
 
-    uvec2 texelOf = min(uvec2(vec2(flowSize - 1u) / vec2(flowOutput - 1u) * at), flowSize - 1u);
-    vec4 took = vec4(at + toPrevious * picked * toOutput, at - picked * toOutput);
+    uvec2 texelOf = min(uvec2(vec2(flowSize - 1u) / vec2(size - 1u) * at), flowSize - 1u);
+    vec4 took = vec4(at + (jitterDelta + toPrevious * picked) * toOutput, at + (jitterDelta - picked) * toOutput);
     vec4 tookFlow = at.xyxy + flowScale * readFlow(texelOf.x, texelOf.y);
     uint uiHere = UiNear(at);
 
     if ((uiHere | UiNear(took.xy) | UiNear(took.zw) | UiNear(tookFlow.xy) | UiNear(tookFlow.zw)) == 0u)
         return;
 
-    // Fetch features and compute network blend weights
+    // Fetch features and compute AlongVectors/AlongFlow weights (defer k=4 until still blend to save 16 SGPRs + 4 VGPRs)
     uvec4 feature = texelFetch(features, ivec2(gid), 0);
-    float w0[4], w1[4], w2[4];
+    float w0[4], w1[4];
     [[unroll]] for (uint i = 0u; i < 4u; i++) {
         w0[i] = Weight(feature, i, 0u); // VectorsPrevious
         w1[i] = Weight(feature, i, 1u); // Vectors
-        w2[i] = Weight(feature, i, 4u); // Warps
     }
 
     // Picked motions & AlongVectors
@@ -205,7 +225,7 @@ void main() {
         [[unroll]] for (uint i = 0u; i < 4u; i++)
             motions[i] = unpackHalf2x16(codes4[i]);
         if (any(greaterThanEqual(ivec4(int(codes4[0]), int(codes4[1]), int(codes4[2]), int(codes4[3])), ivec4(int(Hole))))) {
-            [[unroll]] for (uint i = 0u; i < 4u; i++) {
+            for (uint i = 0u; i < 4u; i++) {
                 if (int(codes4[i]) >= int(Hole)) {
                     uint mIdx = 2u * (mapPlane + at4[i]);
                     uvec2 more = uvec2(motionMap.words[mIdx], motionMap.words[mIdx + 1u]);
@@ -215,16 +235,18 @@ void main() {
                         motions[i] = unpackHalf2x16(more.x);
                         uvec2 px = uvec2(corner) | uvec2(i & 1u, i >> 1u);
                         if (Dropped(motions[i], vec2(px) + 0.5, px))
-                            motions[i] = vectorScale * texelFetch(texHeap[vectorsIdx], vectorBase + ivec2(more.y & 65535u, more.y >> 16u), 0).xy;
+                            motions[i] = vectorScale * texelFetch(texHeap[VectorsIdx()], ivec2(more.y & 65535u, more.y >> 16u), 0).xy;
                     }
                 }
             }
         }
         [[unroll]] for (uint i = 0u; i < 4u; i++) {
             vec2 c = vec2(uvec2(corner) | uvec2(i & 1u, i >> 1u)) + 0.5;
-            precise vec2 offset = (toPrevious * motions[i]) * toOutput;
-            vec3 m0 = textureLod(sampler2D(bare0, linearClamp), (c + offset) * previousTexel, 0.0).rgb;
-            vec3 m1 = textureLod(sampler2D(bare1, linearClamp), (c - toOutput * motions[i]) * nextTexel, 0.0).rgb;
+            precise vec2 way0 = toPrevious * motions[i];
+            precise vec2 offset0 = (jitterDelta + way0) * toOutput;
+            precise vec2 offset1 = (jitterDelta - motions[i]) * toOutput;
+            vec3 m0 = textureLod(sampler2D(bare0, linearClamp), (c + offset0) * texel, 0.0).rgb;
+            vec3 m1 = textureLod(sampler2D(bare1, linearClamp), (c + offset1) * texel, 0.0).rgb;
             color[i] = f16vec3(mix(m1, m0, w0[i]));
             vec3 diff = m0 - m1;
             movedError += dot(diff, diff) * 0.25;
@@ -233,7 +255,7 @@ void main() {
 
     // AlongFlow
     {
-        vec2 ratio = vec2(flowSize - 1u) / vec2(flowOutput - 1u);
+        vec2 ratio = vec2(flowSize - 1u) / vec2(size - 1u);
         vec2 at0 = ratio * vec2(uvec2(corner));
         vec2 at1 = ratio * vec2(uvec2(corner) | uvec2(1u));
         uvec2 c0 = uvec2(floor(at0));
@@ -266,8 +288,8 @@ void main() {
             vec4 f11 = vec4(unpackHalf2x16(u11.x), unpackHalf2x16(u11.y));
             precise vec4 along = fma(f11, vec4(fw.y * fw.x), fma(f01, vec4(fn.x * fw.y), fma(f10, vec4(fn.y * fw.x), f00 * (fn.y * fn.x))));
             vec2 c = vec2(uvec2(corner) | uvec2(i & 1u, i >> 1u)) + 0.5;
-            vec3 fl0 = textureLod(sampler2D(bare0, linearClamp), (flowScale * along.xy + c) * previousTexel, 0.0).rgb;
-            vec3 fl1 = textureLod(sampler2D(bare1, linearClamp), (flowScale * along.zw + c) * nextTexel, 0.0).rgb;
+            vec3 fl0 = textureLod(sampler2D(bare0, linearClamp), (flowScale * along.xy + c) * texel, 0.0).rgb;
+            vec3 fl1 = textureLod(sampler2D(bare1, linearClamp), (flowScale * along.zw + c) * texel, 0.0).rgb;
             vec3 flowCol = mix(fl1, fl0, Weight(feature, i, 2u));
             color[i] = f16vec3(mix(flowCol, vec3(color[i]), w1[i]));
         }
@@ -284,8 +306,8 @@ void main() {
         ivec2 p = min(corner + ivec2(int(i & 1u), int(i >> 1u)), ivec2(size) - 1);
         vec4 a = texelFetch(bare0, p, 0);
         vec4 b = texelFetch(bare1, p, 0);
-        vec4 sa = texelFetch(texHeap[shown0Idx], p, 0);
-        vec4 sb = texelFetch(texHeap[shown1Idx], p, 0);
+        vec4 sa = texelFetch(texHeap[Shown0Idx()], p, 0);
+        vec4 sb = texelFetch(texHeap[Shown1Idx()], p, 0);
         bareA[i] = f16vec3(a.rgb);
         bareB[i] = f16vec3(b.rgb);
         shownA[i] = f16vec3(sa.rgb);
@@ -304,7 +326,7 @@ void main() {
     float unmoved = Linear(1.0, 0.5, (sqrt(stillError) + 0.03) / (sqrt(movedError) + 0.03));
     [[unroll]] for (uint i = 0u; i < 4u; i++) {
         vec3 stCol = mix(vec3(bareB[i]), vec3(bareA[i]), Weight(feature, i, 3u));
-        color[i] = f16vec3(mix(vec3(color[i]), stCol, unmoved * (1.0 - w2[i])));
+        color[i] = f16vec3(mix(vec3(color[i]), stCol, unmoved * (1.0 - Weight(feature, i, 4u))));
     }
 
 #if MADE
@@ -316,10 +338,10 @@ void main() {
     bool stays = (word & Moves) == 0u;
     uint goes = Goes(vec2(corner));
 #else
-    bool follows = Follows(shown0Idx, bare0, took.xy, previousTexel, 2u) ||
-                   Follows(shown1Idx, bare1, took.zw, nextTexel, 1u) ||
-                   Follows(shown0Idx, bare0, tookFlow.xy, previousTexel, 2u) ||
-                   Follows(shown1Idx, bare1, tookFlow.zw, nextTexel, 1u);
+    bool follows = Follows(Shown0Idx(), bare0, took.xy, texel, 2u) ||
+                   Follows(Shown1Idx(), bare1, took.zw, texel, 1u) ||
+                   Follows(Shown0Idx(), bare0, tookFlow.xy, texel, 2u) ||
+                   Follows(Shown1Idx(), bare1, tookFlow.zw, texel, 1u);
 
     float top[4];
     float products = 0.0, squares = 0.0, tops = 0.0, both = 0.0;
@@ -354,19 +376,19 @@ void main() {
         );
         [[unroll]] for (uint i = 0u; i < 4u; i++) {
             vec2 here = vec2(corner + ivec2(int(i & 1u), int(i >> 1u))) + 0.5;
-            vec2 fromA = (here - time * way) * previousTexel;
-            vec2 fromB = (here + (1.0 - time) * way) * nextTexel;
+            vec2 fromA = (here - time * way) * texel;
+            vec2 fromB = (here + (1.0 - time) * way) * texel;
             float inA = textureLod(sampler2D(bare0, linearClamp), fromA, 0.0).a;
             float inB = textureLod(sampler2D(bare1, linearClamp), fromB, 0.0).a;
             put[i] = color[i];
 
             if (inA > 0.0 || inB > 0.0) {
-                vec3 a = textureLod(sampler2D(texHeap[shown0Idx], linearClamp), fromA, 0.0).rgb;
-                vec3 b = textureLod(sampler2D(texHeap[shown1Idx], linearClamp), fromB, 0.0).rgb;
+                vec3 a = textureLod(sampler2D(texHeap[Shown0Idx()], linearClamp), fromA, 0.0).rgb;
+                vec3 b = textureLod(sampler2D(texHeap[Shown1Idx()], linearClamp), fromB, 0.0).rgb;
                 bool stillA = inA <= 0.0 || (textureLod(sampler2D(bare1, linearClamp), fromA, 0.0).a > 0.0 &&
-                    (abs(inA - (2.0 / 3.0)) < 0.17 || Most(abs(a - textureLod(sampler2D(texHeap[shown1Idx], linearClamp), fromA, 0.0).rgb)) < 0.03));
+                    (abs(inA - (2.0 / 3.0)) < 0.17 || Most(abs(a - textureLod(sampler2D(texHeap[Shown1Idx()], linearClamp), fromA, 0.0).rgb)) < 0.03));
                 bool stillB = inB <= 0.0 || (textureLod(sampler2D(bare0, linearClamp), fromB, 0.0).a > 0.0 &&
-                    (abs(inB - (2.0 / 3.0)) < 0.17 || Most(abs(b - textureLod(sampler2D(texHeap[shown0Idx], linearClamp), fromB, 0.0).rgb)) < 0.03));
+                    (abs(inB - (2.0 / 3.0)) < 0.17 || Most(abs(b - textureLod(sampler2D(texHeap[Shown0Idx()], linearClamp), fromB, 0.0).rgb)) < 0.03));
                 bool alike = inA > 0.0 && inB > 0.0 && Most(abs(a - b)) < 0.2;
                 if ((time < 0.5 ? inA : inB) > 0.0 && (!(time < 0.5 ? stillA : stillB) || (alike && !(stillA && stillB)))) {
                     placed[i] = true;
@@ -380,8 +402,8 @@ void main() {
 
             bool leaves = false, comes = false;
             [[unroll]] for (uint tap = 0u; tap < 9u; tap++) {
-                leaves = leaves || (hasA[i] && textureLod(sampler2D(bare1, linearClamp), (here + way + Taps[tap]) * nextTexel, 0.0).a > 0.0);
-                comes = comes || (hasB[i] && textureLod(sampler2D(bare0, linearClamp), (here - way + Taps[tap]) * previousTexel, 0.0).a > 0.0);
+                leaves = leaves || (hasA[i] && textureLod(sampler2D(bare1, linearClamp), (here + way + Taps[tap]) * texel, 0.0).a > 0.0);
+                comes = comes || (hasB[i] && textureLod(sampler2D(bare0, linearClamp), (here - way + Taps[tap]) * texel, 0.0).a > 0.0);
             }
             if (leaves != comes) {
                 placed[i] = true;
@@ -396,38 +418,48 @@ void main() {
         ivec2 p = corner + ivec2(int(i & 1u), int(i >> 1u));
         if (uint(p.x) >= size.x || uint(p.y) >= size.y)
             continue;
+        bool writeOut = false;
+        vec3 outCol = vec3(0.0);
 #if MADE
         if (placed[i]) {
-            imageStore(destination, p, vec4(vec3(put[i]), 1.0));
-            continue;
-        }
+            outCol = vec3(put[i]);
+            writeOut = true;
+        } else
 #endif
-        vec3 col = vec3(color[i]);
-        if (!hasA[i] && !hasB[i]) {
-            if (!follows && !veiled[i])
-                imageStore(destination, p, vec4(col, 1.0));
-            continue;
-        }
-        vec3 sAi = vec3(shownA[i]), sBi = vec3(shownB[i]), bAi = vec3(bareA[i]), bBi = vec3(bareB[i]);
-        float alike = 0.0;
-        vec3 over = vec3(0.0);
-        if (hasA[i] && hasB[i])
-            over = Over(sAi, bAi, sBi, bBi, col, clamp(through, 0.0, top[i]), alike);
+        {
+            vec3 col = vec3(color[i]);
+            if (!hasA[i] && !hasB[i]) {
+                if (!follows && !veiled[i]) {
+                    outCol = col;
+                    writeOut = true;
+                }
+            } else {
+                vec3 sAi = vec3(shownA[i]), sBi = vec3(shownB[i]), bAi = vec3(bareA[i]), bBi = vec3(bareB[i]);
+                float alike = 0.0;
+                vec3 over = vec3(0.0);
+                if (hasA[i] && hasB[i])
+                    over = Over(sAi, bAi, sBi, bBi, col, clamp(through, 0.0, top[i]), alike);
 
-        if (stays && alike < 1.0) {
+                if (stays && alike < 1.0) {
 #if MADE
-            vec3 withA = hasA[i] ? sAi : col;
-            vec3 withB = hasB[i] ? sBi : col;
+                    vec3 withA = hasA[i] ? sAi : col;
+                    vec3 withB = hasB[i] ? sBi : col;
 #else
-            float throughA = ThroughOne(shownA, bareA, clamp(Through(sAi, bAi), 0.0, 1.0));
-            float throughB = ThroughOne(shownB, bareB, clamp(Through(sBi, bBi), 0.0, 1.0));
-            vec3 withA = hasA[i] ? clamp(sAi + throughA * (col - bAi), 0.0, 1.0) : col;
-            vec3 withB = hasB[i] ? clamp(sBi + throughB * (col - bBi), 0.0, 1.0) : col;
+                    float throughA = ThroughOne(shownA, bareA, clamp(Through(sAi, bAi), 0.0, 1.0));
+                    float throughB = ThroughOne(shownB, bareB, clamp(Through(sBi, bBi), 0.0, 1.0));
+                    vec3 withA = hasA[i] ? clamp(sAi + throughA * (col - bAi), 0.0, 1.0) : col;
+                    vec3 withB = hasB[i] ? clamp(sBi + throughB * (col - bBi), 0.0, 1.0) : col;
 #endif
-            float nearer = mix(time, step(0.5, time), Linear(0.1, 0.25, Most(abs(withB - withA))));
-            imageStore(destination, p, vec4(mix(mix(withA, withB, nearer), over, alike), 1.0));
-        } else if (alike > 0.0) {
-            imageStore(destination, p, vec4(over, 1.0));
+                    float nearer = mix(time, step(0.5, time), Linear(0.1, 0.25, Most(abs(withB - withA))));
+                    outCol = mix(mix(withA, withB, nearer), over, alike);
+                    writeOut = true;
+                } else if (alike > 0.0) {
+                    outCol = over;
+                    writeOut = true;
+                }
+            }
         }
+        if (writeOut)
+            imageStore(destination, p, vec4(ToOutputColor(outCol), 1.0));
     }
 }
