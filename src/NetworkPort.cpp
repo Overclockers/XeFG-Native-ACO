@@ -345,12 +345,13 @@ namespace
 		std::span<const uint8_t> quarters = {}; // padded, for depth that says which quarters of a cell its pixels cover
 		WORD nativeElf = 0;
 		WORD nativePaddedElf = 0;
+		WORD nativeQuartersElf = 0;
 	};
 
 	constexpr SplatShader SplatShaders[] = {
 #ifdef XEFG_NATIVE_ACO
-		{ 4000, 0xde5e3e4d72bb12dc, XeFGSplatPadded, false, XeFGSplatPaddedQuarters, ID_ACO_FORWARD_SCATTER, ID_ACO_FORWARD_PADDED }, // model 18
-		{ 4004, 0x93ba36c35641a467, XeFGSplatPaddedInverted, false, XeFGSplatPaddedQuartersInverted, ID_ACO_SDK_7456, ID_ACO_INVERTED_PADDED }, // and with inverted depth
+		{ 4000, 0xde5e3e4d72bb12dc, XeFGSplatPadded, false, XeFGSplatPaddedQuarters, ID_ACO_FORWARD_SCATTER, ID_ACO_FORWARD_PADDED, ID_ACO_FORWARD_PADDED_QUARTERS }, // model 18
+		{ 4004, 0x93ba36c35641a467, XeFGSplatPaddedInverted, false, XeFGSplatPaddedQuartersInverted, ID_ACO_SDK_7456, ID_ACO_INVERTED_PADDED, ID_ACO_INVERTED_PADDED_QUARTERS }, // and with inverted depth
 #else
 		{ 4000, 0xde5e3e4d72bb12dc, XeFGSplatPadded, false, XeFGSplatPaddedQuarters }, // model 18
 		{ 4004, 0x93ba36c35641a467, XeFGSplatPaddedInverted, false, XeFGSplatPaddedQuartersInverted }, // and with inverted depth
@@ -368,6 +369,7 @@ namespace
 		ComPtr<ID3D12PipelineState> scale;
 		WORD nativeElf = 0;
 		WORD nativePaddedElf = 0;
+		WORD nativeQuartersElf = 0;
 	};
 	auto& splats = *new std::list<Splat>; // the entries stay where they are, a recording points to its own
 	std::mutex splatLock;
@@ -827,15 +829,15 @@ namespace
 		// Each physical layout keeps its own zero halo across mixed-arm submissions.
 		Tensor refineRowTensors[8], refineTileTensors[8];
 		Tensor coarsePitchTensors[3][4];
-		static_assert(ID_ACO_INVERTED_PADDED >= ID_ACO_COMPOSE_8BIT);
-		std::array<ComPtr<ID3D12PipelineState>, ID_ACO_INVERTED_PADDED - ID_ACO_LUMA + 1> sdkImages;
+		static_assert(ID_ACO_INVERTED_PADDED_QUARTERS >= ID_ACO_COMPOSE_8BIT);
+		std::array<ComPtr<ID3D12PipelineState>, ID_ACO_INVERTED_PADDED_QUARTERS - ID_ACO_LUMA + 1> sdkImages;
 		ComPtr<ID3D12PipelineState> fullCameraCompose;
 		ComPtr<ID3D12PipelineState> wideFeature, fullFrameFeature;
 		NativeAco::Pipeline tailCompose, tailCompose1440;
 		NativeAco::Pipeline pairFeature, pairTail, pairCompose, mapTail, mapTailHudless, mapTailScrgb, mapTailHudlessScrgb;
 		NativeAco::Pipeline acoMotionMap, acoMotionMapForward, acoMotionMapJitter;
 		NativeAco::Pipeline acoStemMap, acoStemMapPq, acoStemMapJitter, acoStemMapPqJitter;
-		NativeAco::Pipeline acoUiMaskPass0, acoCleanBlendHudless, acoCleanBlendAlpha, acoCleanBlendHudlessScrgb, acoCleanBlendAlphaScrgb;
+		NativeAco::Pipeline acoUiMaskPass0, acoCleanBlendHudless, acoCleanBlendHudlessScrgb;
 		bool triedCleanAco = false;
 		NativeAco::Pipeline cellCompose[std::size(cellTails)];
 		bool triedPair = false;
@@ -3721,8 +3723,8 @@ namespace
 		return Result::Done;
 	}
 
-	// check in XeFGUiMask.hlsl: the third to the fifth are what ReportUiCheck reads (6 words for Native ACO ui_mask_pass0)
-	constexpr uint32_t UiCheckWords = 6;
+	// check in XeFGUiMask.hlsl: the third to the fifth are what ReportUiCheck reads
+	constexpr uint32_t UiCheckWords = 5;
 
 	bool CreateUiCheck()
 	{
@@ -3756,6 +3758,17 @@ namespace
 			Log::Info("Cleaner UI: the game's HUDless image is used again, it differs from the frame in {}% of what moves", share);
 	}
 
+#ifdef XEFG_NATIVE_ACO
+	void EnsureCleanAco(ID3D12Device* device, Port& port)
+	{
+		if (std::exchange(port.triedCleanAco, true))
+			return;
+		port.acoUiMaskPass0 = NativeAco::Import(device, ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_UI_MASK_PASS0, 256, 1);
+		port.acoCleanBlendHudless = NativeAco::Import(device, ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CLEAN_BLEND_HUDLESS, 64, 1);
+		port.acoCleanBlendHudlessScrgb = NativeAco::Import(device, ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CLEAN_BLEND_HUDLESS_SCRGB, 64, 1);
+	}
+#endif
+
 	// Cleaner UI: a second pass over the sharp blend's output, where there's interface (SharpBlend.hlsl's CLEAN). The
 	// views of the two images without it are in XeFG's heap (WaveMatrix::Room). On D3D12OnVk a table can point into any
 	bool RecordClean(Recording& r, const Capture& blend, D3D12_GPU_DESCRIPTOR_HANDLE outputOverride = {}, bool scrgbOutput = false)
@@ -3774,10 +3787,67 @@ namespace
 			!Descriptor(blend, Srv, 7).ptr)
 			return false;
 
+		Prepare(device.Get());
 		const bool onVk = D3D12OnVk::IsDevice(device.Get());
+		const auto constants = BlendConstants(r, Constants(blend), blend.shader->separate);
+		const uint32_t width = constants[0], height = constants[1];
+		const uint32_t columns = (width + 7) / 8, rows = (height + 7) / 8;
+
+#ifdef XEFG_NATIVE_ACO
+		const bool canCleanAco = !onVk && r.nativeImages && !NativeAco::ReducedSet() &&
+			port.increment == 32 && constants[2] == 0 && constants[3] == 0;
+		if (canCleanAco)
+			EnsureCleanAco(device.Get(), port);
+		static const bool acoCleanMaskEnabled = [] {
+			char buf[8]{};
+			return !GetEnvironmentVariableA("XEFG_ACO_CLEAN_MASK", buf, sizeof(buf)) || atoi(buf) != 0;
+		}();
+		static const bool acoCleanBlendEnabled = [] {
+			char buf[8]{};
+			return !GetEnvironmentVariableA("XEFG_ACO_CLEAN_BLEND", buf, sizeof(buf)) || atoi(buf) != 0;
+		}();
+		const auto& cleanPipe = scrgbOutput ? port.acoCleanBlendHudlessScrgb : port.acoCleanBlendHudless;
+		const bool useAcoMask = canCleanAco && acoCleanMaskEnabled && port.acoUiMaskPass0.pso && port.acoUiMaskPass0.root;
+		bool useAcoBlend = false;
+		UINT64 acoBlendMinPtr = 0;
+		UINT acoBlendIdx[4] = {};
+		if (canCleanAco && acoCleanBlendEnabled && cleanPipe.pso && cleanPipe.root &&
+			(*s)[32] == 0 && (*s)[33] == 0 && (*s)[38] == width && (*s)[39] == height &&
+			(*s)[42] == (*s)[10] && (*s)[43] == (*s)[11] && (*s)[44] == (*s)[10] && (*s)[45] == (*s)[11])
+		{
+			const auto scalesDesc = Descriptor(blend, Srv, 6);
+			const auto biasesDesc = Descriptor(blend, Srv, 7);
+			const auto dShown0 = Descriptor(r.stem, Srv, 2);
+			const auto dShown1 = Descriptor(r.stem, Srv, 3);
+			const auto dVectors = Descriptor(r.stem, Srv, 4);
+			const auto dDither = Descriptor(r.stem, Srv, 6);
+			acoBlendMinPtr = (std::min)({ dShown0.ptr, dShown1.ptr, dVectors.ptr, dDither.ptr });
+			const UINT64 oS0 = dShown0.ptr - acoBlendMinPtr, oS1 = dShown1.ptr - acoBlendMinPtr,
+				oVec = dVectors.ptr - acoBlendMinPtr, oDit = dDither.ptr - acoBlendMinPtr;
+			if (biasesDesc.ptr == scalesDesc.ptr + 32 &&
+				!(oS0 & 31) && !(oS1 & 31) && !(oVec & 31) && !(oDit & 31) &&
+				oS0 / 32 < 65536 && oS1 / 32 < 65536 && oVec / 32 < 65536 && oDit / 32 < 65536)
+			{
+				useAcoBlend = true;
+				acoBlendIdx[0] = UINT(oS0 / 32);
+				acoBlendIdx[1] = UINT(oS1 / 32);
+				acoBlendIdx[2] = UINT(oVec / 32);
+				acoBlendIdx[3] = UINT(oDit / 32);
+			}
+		}
+		if (scrgbOutput && !useAcoBlend)
+			return false;
+#else
+		constexpr bool useAcoMask = false, useAcoBlend = false;
+#endif
+
 		const Blob kernel = HalfFloats(device.Get()) ? B(SharpBlendCleanHalf) : B(SharpBlendClean);
-		if (Ready(device.Get(), { B(XeFGUiMask), B(XeFGUiMaskCheck), B(XeFGUiMaskStays), B(XeFGUiMaskNear), kernel }, "Cleaner UI") !=
-			Result::Done)
+		std::vector<Blob> wanted{ B(XeFGUiMaskCheck), B(XeFGUiMaskStays), B(XeFGUiMaskNear) };
+		if (!useAcoMask)
+			wanted.push_back(B(XeFGUiMask));
+		if (!useAcoBlend)
+			wanted.push_back(kernel);
+		if (Ready(device.Get(), wanted, "Cleaner UI") != Result::Done)
 			return false;
 
 		constexpr uint32_t Slots = WaveMatrix::RoomSize / 2;
@@ -3809,15 +3879,8 @@ namespace
 			device->CreateShaderResourceView(image, &view, cpu);
 		}
 
-		const auto constants = BlendConstants(r, Constants(blend), blend.shader->separate);
-		const uint32_t width = constants[0], height = constants[1];
-		const uint32_t columns = (width + 7) / 8, rows = (height + 7) / 8;
-		// Two words a cell in upstream; keep four planes for Native ACO ui_mask_pass0 / clean_blend compatibility
-#ifdef XEFG_NATIVE_ACO
-		const uint64_t size = uint64_t(columns) * rows * 4 * 4;
-#else
+		// Two words a cell: the cell's bits and the bits of the cells around it
 		const uint64_t size = uint64_t(columns) * rows * 2 * 4;
-#endif
 		if (!port.uiMask || port.uiMask->GetDesc().Width < size)
 		{
 			Retire(port.uiMask);
@@ -3830,39 +3893,18 @@ namespace
 		if (!CreateUiCheck())
 			return false;
 
-#ifdef XEFG_NATIVE_ACO
-		const bool canCleanAco = !onVk && r.nativeImages && !NativeAco::ReducedSet() &&
-			port.increment == 32 && constants[2] == 0 && constants[3] == 0;
-		if (canCleanAco && !std::exchange(port.triedCleanAco, true))
-		{
-			port.acoUiMaskPass0 = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_UI_MASK_PASS0, 256, 1);
-			port.acoCleanBlendHudless = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CLEAN_BLEND_HUDLESS, 64, 1);
-			port.acoCleanBlendAlpha = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CLEAN_BLEND_ALPHA, 64, 1);
-			port.acoCleanBlendHudlessScrgb = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CLEAN_BLEND_HUDLESS_SCRGB, 64, 1);
-			port.acoCleanBlendAlphaScrgb = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CLEAN_BLEND_ALPHA_SCRGB, 64, 1);
-		}
-		static const bool acoCleanMaskEnabled = [] {
-			char buf[8]{};
-			return !GetEnvironmentVariableA("XEFG_ACO_CLEAN_MASK", buf, sizeof(buf)) || atoi(buf) != 0;
-		}();
-		static const bool acoCleanBlendEnabled = [] {
-			char buf[8]{};
-			return !GetEnvironmentVariableA("XEFG_ACO_CLEAN_BLEND", buf, sizeof(buf)) || atoi(buf) != 0;
-		}();
-#endif
-
 		if (!port.uiMasked)
 		{
 			ReportUiCheck();
 #ifdef XEFG_NATIVE_ACO
-			if (canCleanAco && acoCleanMaskEnabled && port.acoUiMaskPass0.pso && port.acoUiMaskPass0.root)
+			if (useAcoMask)
 			{
 				const UINT64 maskVa = port.uiMask->GetGPUVirtualAddress();
 				const UINT64 checkVa = port.uiCheck->GetGPUVirtualAddress();
-				const UINT maskArgs[7] = {
+				const UINT maskArgs[6] = {
 					UINT(maskVa), UINT(maskVa >> 32),
 					UINT(checkVa), UINT(checkVa >> 32),
-					width, height, 0u,
+					width, height,
 				};
 				setRootSignature(r.list, port.acoUiMaskPass0.root.Get());
 				setPipelineState(r.list, port.acoUiMaskPass0.pso.Get());
@@ -3874,7 +3916,7 @@ namespace
 				setTable(r.list, 5, Descriptor(blend, Srv, 6));
 				setTable(r.list, 6, bare[0]);
 				setTable(r.list, 7, bare[1]);
-				setConstants(r.list, 8, 7, maskArgs, 0);
+				setConstants(r.list, 8, 6, maskArgs, 0);
 				dispatch(r.list, (columns + 1) / 2, (rows + 1) / 2, 1);
 				static bool loggedAcoMask = false;
 				if (!std::exchange(loggedAcoMask, true))
@@ -3931,75 +3973,54 @@ namespace
 		UavBarrier(r.list);
 
 #ifdef XEFG_NATIVE_ACO
-		bool dispatchedAcoBlend = false;
-		auto& cleanPipe = scrgbOutput ? port.acoCleanBlendHudlessScrgb : port.acoCleanBlendHudless;
-		if (canCleanAco && acoCleanBlendEnabled && cleanPipe.pso && cleanPipe.root &&
-			(*s)[32] == 0 && (*s)[33] == 0 && (*s)[38] == width && (*s)[39] == height &&
-			(*s)[42] == (*s)[10] && (*s)[43] == (*s)[11] && (*s)[44] == (*s)[10] && (*s)[45] == (*s)[11])
+		if (useAcoBlend)
 		{
-			const auto scalesDesc = Descriptor(blend, Srv, 6);
-			const auto biasesDesc = Descriptor(blend, Srv, 7);
-			const auto dShown0 = Descriptor(r.stem, Srv, 2);
-			const auto dShown1 = Descriptor(r.stem, Srv, 3);
-			const auto dVectors = Descriptor(r.stem, Srv, 4);
-			const auto dDither = Descriptor(r.stem, Srv, 6);
-			const UINT64 minPtr = (std::min)({ dShown0.ptr, dShown1.ptr, dVectors.ptr, dDither.ptr });
-			const UINT64 oS0 = dShown0.ptr - minPtr, oS1 = dShown1.ptr - minPtr,
-				oVec = dVectors.ptr - minPtr, oDit = dDither.ptr - minPtr;
-			if (biasesDesc.ptr == scalesDesc.ptr + 32 &&
-				!(oS0 & 31) && !(oS1 & 31) && !(oVec & 31) && !(oDit & 31) &&
-				oS0 / 32 < 65536 && oS1 / 32 < 65536 && oVec / 32 < 65536 && oDit / 32 < 65536)
-			{
-				const UINT64 mapVa = port.motionMap->GetGPUVirtualAddress();
-				const UINT64 maskVa = port.uiMask->GetGPUVirtualAddress();
-				const UINT mw = (*s)[12], mh = (*s)[13];
-				const UINT mapPlane = (mw + 2) * (mh + 2);
-				const float tVal = std::bit_cast<float>((*s)[50]);
-				const bool jitterMap = r.stem.shader && r.stem.shader->sdkElf == ID_ACO_FEATURE_JITTER;
-				const float jScale = jitterMap ? (1.0f - tVal) : 0.0f;
-				const float jDx = jitterMap ? (std::bit_cast<float>((*s)[24]) - std::bit_cast<float>((*s)[22])) * jScale : 0.0f;
-				const float jDy = jitterMap ? (std::bit_cast<float>((*s)[25]) - std::bit_cast<float>((*s)[23])) * jScale : 0.0f;
-				const UINT cleanArgs[30] = {
-					UINT(mapVa), UINT(mapVa >> 32),          // DW 0..1: motionMap
-					UINT(maskVa), UINT(maskVa >> 32),        // DW 2..3: uiMask
-					width, height,                           // DW 4..5: size
-					mw, mh,                                  // DW 6..7: vectorSize
-					(*s)[26], (*s)[27],                      // DW 8..9: toOutput
-					(*s)[22], (*s)[23],                      // DW 10..11: cellOffset
-					(*s)[46],                                // DW 12: flowWidth
-					0u,                                      // DW 13: made (HUDless only)
-					(*s)[36], (*s)[37],                      // DW 14..15: flowSize
-					(*s)[10], (*s)[11],                      // DW 16..17: texel
-					(*s)[47],                                // DW 18: flowScale
-					(*s)[50],                                // DW 19: time
-					(*s)[20], (*s)[21],                      // DW 20..21: vectorScale
-					std::bit_cast<UINT>(jDx), std::bit_cast<UINT>(jDy), // DW 22..23: jitterDelta
-					constants[28],                           // DW 24: toPrevious
-					mapPlane,                                // DW 25: mapPlane
-					UINT(oS0 / 32), UINT(oS1 / 32),          // DW 26..27: shown0Idx, shown1Idx
-					UINT(oVec / 32), UINT(oDit / 32),        // DW 28..29: vectorsIdx, ditherIdx
-				};
-				setRootSignature(r.list, cleanPipe.root.Get());
-				setPipelineState(r.list, cleanPipe.pso.Get());
-				setTable(r.list, 0, Descriptor(r.stem, Srv, 0));
-				setTable(r.list, 1, Descriptor(blend, Srv, 5));
-				setTable(r.list, 2, outUav);
-				setTable(r.list, 3, Descriptor(blend, Srv, 0));
-				setTable(r.list, 4, { minPtr });
-				setTable(r.list, 5, scalesDesc);
-				setTable(r.list, 6, bare[0]);
-				setTable(r.list, 7, bare[1]);
-				setConstants(r.list, 8, 30, cleanArgs, 0);
-				dispatch(r.list, (width + 15) / 16, (height + 15) / 16, 1);
-				dispatchedAcoBlend = true;
-				static bool loggedAcoBlend = false;
-				if (!std::exchange(loggedAcoBlend, true))
-					Log::Info("Cleaner UI: Native ACO clean-blend active (scrgb={})", scrgbOutput ? 1 : 0);
-			}
+			const UINT64 mapVa = port.motionMap->GetGPUVirtualAddress();
+			const UINT64 maskVa = port.uiMask->GetGPUVirtualAddress();
+			const UINT mw = (*s)[12], mh = (*s)[13];
+			const UINT mapPlane = (mw + 2) * (mh + 2);
+			const float tVal = std::bit_cast<float>((*s)[50]);
+			const bool jitterMap = r.stem.shader && r.stem.shader->sdkElf == ID_ACO_FEATURE_JITTER;
+			const float jScale = jitterMap ? (1.0f - tVal) : 0.0f;
+			const float jDx = jitterMap ? (std::bit_cast<float>((*s)[24]) - std::bit_cast<float>((*s)[22])) * jScale : 0.0f;
+			const float jDy = jitterMap ? (std::bit_cast<float>((*s)[25]) - std::bit_cast<float>((*s)[23])) * jScale : 0.0f;
+			const UINT cleanArgs[30] = {
+				UINT(mapVa), UINT(mapVa >> 32),          // DW 0..1: motionMap
+				UINT(maskVa), UINT(maskVa >> 32),        // DW 2..3: uiMask
+				width, height,                           // DW 4..5: size
+				mw, mh,                                  // DW 6..7: vectorSize
+				(*s)[26], (*s)[27],                      // DW 8..9: toOutput
+				(*s)[22], (*s)[23],                      // DW 10..11: cellOffset
+				(*s)[46],                                // DW 12: flowWidth
+				r.quarters ? 2u : 0u,                    // DW 13: sameSize (bit 1 = quarters)
+				(*s)[36], (*s)[37],                      // DW 14..15: flowSize
+				(*s)[10], (*s)[11],                      // DW 16..17: texel
+				(*s)[47],                                // DW 18: flowScale
+				(*s)[50],                                // DW 19: time
+				(*s)[20], (*s)[21],                      // DW 20..21: vectorScale
+				std::bit_cast<UINT>(jDx), std::bit_cast<UINT>(jDy), // DW 22..23: jitterDelta
+				constants[28],                           // DW 24: toPrevious
+				mapPlane,                                // DW 25: mapPlane
+				acoBlendIdx[0], acoBlendIdx[1],          // DW 26..27: shown0Idx, shown1Idx
+				acoBlendIdx[2], acoBlendIdx[3],          // DW 28..29: vectorsIdx, ditherIdx
+			};
+			setRootSignature(r.list, cleanPipe.root.Get());
+			setPipelineState(r.list, cleanPipe.pso.Get());
+			setTable(r.list, 0, Descriptor(r.stem, Srv, 0));
+			setTable(r.list, 1, Descriptor(blend, Srv, 5));
+			setTable(r.list, 2, outUav);
+			setTable(r.list, 3, Descriptor(blend, Srv, 0));
+			setTable(r.list, 4, { acoBlendMinPtr });
+			setTable(r.list, 5, Descriptor(blend, Srv, 6));
+			setTable(r.list, 6, bare[0]);
+			setTable(r.list, 7, bare[1]);
+			setConstants(r.list, 8, 30, cleanArgs, 0);
+			dispatch(r.list, (width + 15) / 16, (height + 15) / 16, 1);
+			static bool loggedAcoBlend = false;
+			if (!std::exchange(loggedAcoBlend, true))
+				Log::Info("Cleaner UI: Native ACO clean-blend active (scrgb={})", scrgbOutput ? 1 : 0);
 		}
-		if (scrgbOutput && !dispatchedAcoBlend)
-			return false;
-		if (!dispatchedAcoBlend)
+		else
 #endif
 		{
 			UsePass(r.list, K(kernel.data));
@@ -4895,7 +4916,8 @@ namespace
 		constexpr UINT auditKeepTail = 0;
 #endif
 		if ((hudlessCompose || scrgbOutput) && auditKeepTail) return false;
-		const UINT keepTail = (keepTailForClean && !hudlessCompose) ? 1u : auditKeepTail;
+		const UINT keepTail = ((keepTailForClean && !hudlessCompose) ? 1u : auditKeepTail) |
+			(r.mapped && r.quarters ? 2u : 0u);
 		auto& pipe = (r.mapped && activeMapTail.pso) ? activeMapTail :
 			t.cell ? CurrentPort().cellCompose[t.cell - cellTails] :
 			r.pairProjection ? CurrentPort().pairTail :
@@ -5077,7 +5099,7 @@ namespace
 				{
 					const auto flowDesc = Descriptor(r, Srv, 0);
 					const UINT mw = (*mapFeat)[12], mh = (*mapFeat)[13];
-					const UINT64 mapBytes = UINT64(mw + 2) * (mh + 2) * 16;
+					const UINT64 mapBytes = UINT64(mw + 2) * (mh + 2) * (r.quarters ? 24 : 16);
 					UINT b6Param = UINT_MAX;
 					for (UINT i = 0; i < r.shader->params.size(); i++)
 					{
@@ -5097,14 +5119,16 @@ namespace
 						}
 						if (port.motionMap)
 						{
-							static bool loggedMap = false;
-							if (!std::exchange(loggedMap, true))
-								Log::Info("Full Native ACO MotionMap active ({}x{} out, {}x{} mv, pq={}, fwd={}, jitter={}, b6={})",
-									(*mapFeat)[38], (*mapFeat)[39], mw, mh, usePq ? 1 : 0, forwardMap ? 1 : 0, jitterMap ? 1 : 0, b6Param);
+							static int loggedMapQuarters = -1;
+							if (std::exchange(loggedMapQuarters, r.quarters ? 1 : 0) != (r.quarters ? 1 : 0))
+								Log::Info("Full Native ACO MotionMap active ({}x{} out, {}x{} mv, pq={}, fwd={}, jitter={}, quarters={}, b6={})",
+									(*mapFeat)[38], (*mapFeat)[39], mw, mh, usePq ? 1 : 0, forwardMap ? 1 : 0, jitterMap ? 1 : 0, r.quarters ? 1 : 0, b6Param);
 							r.stem = { r.shader, r.rootSignature, r.pso, r.args, { x, y, z } };
 							const UINT64 mapAddr = port.motionMap->GetGPUVirtualAddress();
 							const uint32_t addrWords[2] = { uint32_t(mapAddr), uint32_t(mapAddr >> 32) };
+							const uint32_t sameSizeWord = (*mapFeat)[49] | (r.quarters ? 2u : 0u);
 							setConstants(r.list, b6Param, 2, addrWords, 14);
+							setConstants(r.list, b6Param, 1, &sameSizeWord, 49);
 							setPipelineState(r.list, mapPipe.pso.Get());
 							dispatch(r.list, (mw + 2 + 15) / 16, (mh + 2 + 15) / 16, 1);
 							UavBarrier(r.list, port.motionMap.Get());
@@ -5113,7 +5137,8 @@ namespace
 							setPipelineState(r.list, r.pso);
 							r.mapped = true;
 							Plugin::motionMapRan = true;
-							ran |= NetworkPort::RanMap;
+							quartersUsable = r.canQuarter;
+							ran |= NetworkPort::RanMap | (r.quarters ? NetworkPort::RanQuarters : 0);
 							r.recordedFeature = true;
 							return;
 						}
@@ -5132,6 +5157,8 @@ namespace
 			fullFrame ? port.fullFrameFeature : wide ? port.wideFeature : full && !plain ? port.fullCameraCompose : port.sdkImages[id - ID_ACO_LUMA];
 		const bool tallFeature = id == ID_ACO_FEATURE_8BIT || id == ID_ACO_FEATURE_FORWARD_SDK_ROUNDING ||
 			id == ID_ACO_FEATURE_JITTER_SDK_ROUNDING || id == ID_ACO_FEATURE_HUDLESS_SDK_ROUNDING;
+		if (tallFeature || id == ID_ACO_FEATURE_CAMERA)
+			quartersUsable = false;
 		if (!pipeline)
 		{
 			ComPtr<ID3D12Device> device;
@@ -5169,14 +5196,8 @@ namespace
 			if (acoCleanBlendOn)
 			{
 				ComPtr<ID3D12Device> device;
-				if (!std::exchange(port.triedCleanAco, true) && SUCCEEDED(r.list->GetDevice(IID_PPV_ARGS(&device))) && Prepare(device.Get()))
-				{
-					port.acoUiMaskPass0 = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_UI_MASK_PASS0, 256, 1);
-					port.acoCleanBlendHudless = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CLEAN_BLEND_HUDLESS, 64, 1);
-					port.acoCleanBlendAlpha = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CLEAN_BLEND_ALPHA, 64, 1);
-					port.acoCleanBlendHudlessScrgb = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CLEAN_BLEND_HUDLESS_SCRGB, 64, 1);
-					port.acoCleanBlendAlphaScrgb = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CLEAN_BLEND_ALPHA_SCRGB, 64, 1);
-				}
+				if (!port.triedCleanAco && SUCCEEDED(r.list->GetDevice(IID_PPV_ARGS(&device))) && Prepare(device.Get()))
+					EnsureCleanAco(device.Get(), port);
 				const auto& scrgbCleanPipe = port.acoCleanBlendHudlessScrgb;
 				const auto* stemWords = Constants(r.stem, 6);
 				const auto scalesDesc = Descriptor(r, Srv, 6);
@@ -5633,13 +5654,24 @@ namespace
 		{
 			if (!r->shader)
 			{
-				// XeFG's forward-depth scatter and our padded replacement share its original root signature.
+				// XeFG's forward/inverted-depth scatter and our padded/quarters replacements share its original root signature.
 				WORD scatter = 0;
+				bool padded = false;
 				{
 					std::scoped_lock guard(splatLock);
 					for (const auto& splat : splats)
 						if (splat.xefg.Get() == r->pso) {
-							scatter = padSplat && splat.padded && splat.nativePaddedElf ? splat.nativePaddedElf : splat.nativeElf;
+							r->canQuarter = padSplat && !NativeAco::ReducedSet() && splat.nativeQuartersElf != 0;
+							r->quarters = r->canQuarter && quarterSplat;
+							if (r->quarters) {
+								scatter = splat.nativeQuartersElf;
+								padded = true;
+							} else if (padSplat && splat.padded && splat.nativePaddedElf) {
+								scatter = splat.nativePaddedElf;
+								padded = true;
+							} else {
+								scatter = splat.nativeElf;
+							}
 							break;
 						}
 				}
@@ -5647,7 +5679,7 @@ namespace
 				{
 					// Classified by the SDK scatter PSO registry, not the layer registry.
 					--r->diagUnknown;
-					if (padSplat && (scatter == ID_ACO_FORWARD_PADDED || scatter == ID_ACO_INVERTED_PADDED))
+					if (padded)
 						ran |= NetworkPort::RanSplat;
 					return NativeImagePass(*r, scatter, x, y, z);
 				}
@@ -5919,6 +5951,7 @@ void NetworkPort::OnPipeline(ID3D12PipelineState* pso, ID3D12RootSignature* xefg
 		Splat splat{ pso };
 		splat.nativeElf = known.nativeElf;
 		splat.nativePaddedElf = known.nativePaddedElf;
+		splat.nativeQuartersElf = known.nativeQuartersElf;
 
 		// It runs under the root signature XeFG sets, which has to be the very one it's created with. The one in XeFG's shader
 		// can be another: ReShade addons like RenoDX add parameters to those created through ReShade's device
@@ -6570,6 +6603,16 @@ NetworkPort::AcoStatus NetworkPort::End(bool generated, UINT frameIndex, UINT fr
 	for (uint32_t part = 0; recording && recording->path != Path::None && part < Parts; part++)
 		if (partPorted[part])
 			ran |= RanPart << part;
+#ifdef XEFG_NATIVE_ACO
+	if (recording && recording->strict && generated && !recording->failed && NativeAco::Dedicated(NativeAco::current))
+	{
+		ran |= RanDedicated;
+		if (recording->fused)
+			ran |= RanFused;
+		if (DirectOutput::Scope::current && DirectOutput::Scope::current->written)
+			ran |= RanDirect;
+	}
+#endif
 	if (ranOut) *ranOut = ran;
 
 	auto phase = std::exchange(recording, nullptr);

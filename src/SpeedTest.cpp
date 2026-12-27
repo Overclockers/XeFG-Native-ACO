@@ -210,8 +210,10 @@ namespace
 			parts += (ran & NetworkPort::RanPart << part) != 0;
 		if (!parts)
 			return "XeFG's shaders";
-		return parts == NetworkPort::Parts ? NetworkPort::PathName(situation.path)
-			: std::format("{} ({} of {} parts)", NetworkPort::PathName(situation.path), parts, NetworkPort::Parts);
+		const char* name = situation.dedicatedAco && (ran & NetworkPort::RanDedicated)
+			? "Dedicated ACO" : NetworkPort::PathName(situation.path);
+		return parts == NetworkPort::Parts ? name
+			: std::format("{} ({} of {} parts)", name, parts, NetworkPort::Parts);
 	}
 
 	std::string Header(uint32_t ran)
@@ -326,6 +328,8 @@ namespace
 	std::string Ran(uint32_t ran)
 	{
 		static constexpr std::pair<uint32_t, const char*> Names[] = { { NetworkPort::RanPart * 7, "kernels" },
+			{ NetworkPort::RanDedicated, "Dedicated ACO" }, { NetworkPort::RanDirect, "direct output" },
+			{ NetworkPort::RanFused, "tail fusion" },
 			{ NetworkPort::RanSharp, "sharp blend" }, { NetworkPort::RanMap, "motion map" }, { NetworkPort::RanClean, "Cleaner UI" },
 			{ NetworkPort::RanSplat, "padded splat" }, { NetworkPort::RanQuarters, "quarters" }, { NetworkPort::RanScaled, "flows scaled" },
 			{ NetworkPort::RanShared, "flows shared" }, { RanLowered, "inputs lowered" } };
@@ -573,7 +577,8 @@ void SpeedTest::Captured(const void* caller, const Situation& now)
 	}
 
 	if (now.context != situation.context || now.device != situation.device || now.frames != situation.frames ||
-		now.width != situation.width || now.height != situation.height || now.model != situation.model || now.path != situation.path)
+		now.width != situation.width || now.height != situation.height || now.model != situation.model || now.path != situation.path ||
+		now.dedicatedAco != situation.dedicatedAco)
 		End("XeFG was recreated or the number of generated frames changed, the test stopped");
 }
 

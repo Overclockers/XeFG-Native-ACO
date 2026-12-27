@@ -2,6 +2,7 @@
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
 
 #ifndef INVERTED
 #define INVERTED 1
@@ -64,6 +65,13 @@ uint MapAt(ivec2 cell) { return MapWidth() * uint(cell.y + 1) + uint(cell.x + 1)
 float NearOf(uint bits) {
     return 1.0 - float((bits >> 16) & 32767u) * (1.0 / 32767.0);
 }
+
+bool Real(uint bits) { return (bits & 0x7FF00000u) != 0u; }
+uint Steps(uint bits) { return (bits >> 20u) & 2047u; }
+ivec2 Source(ivec2 cell, uint w) {
+    return cell - ivec2(floor(vec2(unpackHalf2x16(windowX[w]).x, unpackHalf2x16(windowY[w]).x) + 0.5));
+}
+uint Halves(vec2 v) { return packHalf2x16(v); }
 
 float HoleDepth(ivec2 at) {
     float depth = texelFetch(depths, at, 0).x;
@@ -170,7 +178,78 @@ void main() {
             }
         } else {
             vec2 mv = vectorScale * texelFetch(vectors, vectorBase + picked, 0).xy;
+            if ((sameSize & 2u) != 0u) {
+                float d0 = texelFetch(depths, depthBase + picked, 0).x;
+                if ((floatBitsToUint(d0) & 15u) != 0u) {
+                    float farthest = INVERTED != 0 ? -d0 : d0;
+                    ivec2 behind = picked;
+                    [[unroll]] for (uint n = 0u; n < 9u; n++) {
+                        ivec2 beside = clamp(picked + ivec2(int(n % 3u), int(n / 3u)) - 1, ivec2(0), vectorSize - 1);
+                        float d = texelFetch(depths, depthBase + beside, 0).x;
+                        float dist = INVERTED != 0 ? -d : d;
+                        if (dist > farthest) {
+                            farthest = dist;
+                            behind = beside;
+                        }
+                    }
+                    mv = vectorScale * texelFetch(vectors, vectorBase + behind, 0).xy;
+                }
+            }
             more = floatBitsToUint(mv);
+        }
+
+        if ((sameSize & 2u) != 0u) {
+            uvec2 split = uvec2(0u);
+            if (all(greaterThanEqual(cell, ivec2(0))) && all(lessThan(cell, vectorSize)) && code != Border && x != 0u) {
+                uint y = windowY[w];
+                if (code != Hole && any(notEqual(picked, cell)) && Real(landedX)) {
+                    uint front = Steps(landedX);
+                    uint slack = max(1u, front >> 4u);
+                    uint sides = 0u;
+                    [[unroll]] for (uint n = 0u; n < 9u; n++) {
+                        uint beside = windowX[uint(int(w) + int(n % 3u) - 1 + Side * (int(n / 3u) - 1))];
+                        if (Real(beside) && Steps(beside) + slack >= front)
+                            sides |= 1u << n;
+                    }
+                    bool gap =
+                        ((((sides >> 3u) & (sides >> 5u) & 1u) != 0u) &&
+                         Source(cell + ivec2(1, 0), w + 1u).x - Source(cell - ivec2(1, 0), w - 1u).x < 2) ||
+                        ((((sides >> 1u) & (sides >> 7u) & 1u) != 0u) &&
+                         Source(cell + ivec2(0, 1), w + uint(Side)).y - Source(cell - ivec2(0, 1), w - uint(Side)).y < 2);
+                    if (!gap) {
+                        split.x = 15u;
+                        if (Real(x) || ((x ^ landedX) & 65535u) != 0u || ((y ^ landedY) & 65535u) != 0u) {
+                            split.y = (x & 65535u) | (y << 16u);
+                        } else {
+                            split.x |= 16u;
+                            split.y = Halves(vectorScale * texelFetch(vectors, vectorBase + cell, 0).xy);
+                        }
+                    }
+                } else if (code == Hole && Real(x)) {
+                    split.x = 15u;
+                    split.y = (x & 65535u) | (y << 16u);
+                } else if (code != Hole && all(equal(picked, cell)) && Real(x) && ((x >> 16u) & 15u) != 15u) {
+                    uint own = Steps(x);
+                    uint slack = max(1u, own >> 4u);
+                    uint farthest = own;
+                    uint behind = 4u;
+                    [[unroll]] for (uint n = 0u; n < 9u; n++) {
+                        uint beside = windowX[uint(int(w) + int(n % 3u) - 1 + Side * (int(n / 3u) - 1))];
+                        if (Real(beside) && Steps(beside) + slack < farthest) {
+                            farthest = Steps(beside);
+                            behind = n;
+                        }
+                    }
+                    if (behind != 4u) {
+                        uint at2 = uint(int(w) + int(behind % 3u) - 1 + Side * (int(behind / 3u) - 1));
+                        split.x = ~(x >> 16u) & 15u;
+                        split.y = (windowX[at2] & 65535u) | (windowY[at2] << 16u);
+                    }
+                }
+            }
+            uint sIdx = 4u * planeSize + 2u * at;
+            map.data[sIdx] = split.x;
+            map.data[sIdx + 1u] = split.y;
         }
 
         map.data[at] = code;

@@ -8,6 +8,7 @@
 #include "NetworkPort.h"
 #include "NvCuda.h"
 #include "Plugin.h"
+#include "Settings.h"
 #include "Util.h"
 #include "XeFGModels.h"
 #include "shaders/HalfInputs.h"
@@ -1175,20 +1176,19 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		clamp(data.motionVectors, mvecs->GetDesc());
 	}
 
-	static const bool forceHalfInputs = []
-		{
-			char setting[8]{};
-			return GetEnvironmentVariableA("DLSSG_TO_XEFG_HALF_INPUTS", setting, sizeof(setting)) && setting[0] == '1';
-		}();
+	static const bool forceHalfInputs = ::Settings::Switch("HALF_INPUTS").value_or(false);
 	// The size the game's jitter offset is in pixels of
 	const auto jitteredSize = data.depth.size;
 	const auto outputSize = data.backBuffer.size;
+	const bool acoMotionMap = !navi31 && settings.outputHooks && tweaks.sharpBlend && tweaks.motionMap &&
+		settings.model == XeFGModels::Hlsl && !debugLines && SupportedAcoOutput(settings.width, settings.height, false);
 	// From output-size depth, 2x2 pixels a block, and only for the padded splat with the motion map: without them the nearest
-	// pixel alone would widen everything in front. Keep quarters off on Dedicated ACO until the native ELFs support it.
-	frame.quarters = !settings.dedicatedAco && tweaks.sharpBlend && (tweaks.motionMap || cleanUi) &&
+	// pixel alone would widen everything in front
+	frame.quarters = (!settings.dedicatedAco || acoMotionMap) && tweaks.sharpBlend && (tweaks.motionMap || cleanUi) &&
 		!XeFGModels::Get(settings.model).cm && NetworkPort::QuartersUsable() &&
 		data.depth.size.x + 1 >= outputSize.x && data.depth.size.y + 1 >= outputSize.y;
-	const bool acoScaledInputs = settings.dedicatedAco && !forceHalfInputs && sameSize() &&
+	// Keep upscaled inputs unlowered on Navi 31 (incompatible with image kernels) and when RDNA4 MotionMap is off.
+	const bool acoScaledInputs = settings.dedicatedAco && !acoMotionMap && !forceHalfInputs && sameSize() &&
 		data.depth.size.x < outputSize.x && data.depth.size.y < outputSize.y;
 	frame.resized = tweaks.halfInputs && !acoScaledInputs && HalfUsable(depth, mvecs, data) &&
 		CaptureInputs(cmdList, depth, mvecs, depthInverted, { (outputSize.x + 1) / 2, (outputSize.y + 1) / 2 }, frame);
@@ -1814,7 +1814,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 			: context ? "a copy of the game's resources failed" : "XeFG has no context";
 
 		SpeedTest::Captured(this, { device.Get(), context.get(), settings.width, settings.height, frameCount, settings.model,
-			settings.waveMatrix, Hdr16(), context ? context->uploads.get() : nullptr });
+			settings.waveMatrix, Hdr16(), context ? context->uploads.get() : nullptr, settings.dedicatedAco });
 		if (realAfterCapture)
 			writeReal(cmdList);
 	}

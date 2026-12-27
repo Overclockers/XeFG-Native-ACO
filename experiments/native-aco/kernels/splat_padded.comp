@@ -2,13 +2,18 @@
 #extension GL_EXT_samplerless_texture_functions : require
 #extension GL_EXT_control_flow_attributes : require
 
-// Native ACO port of src/shaders/XeFGSplatPadded.hlsl (upstream build-29 / deab695).
+// Native ACO port of src/shaders/XeFGSplatPadded.hlsl (upstream build-30 / 8a280d9).
 // Same bindings, push constants, and buffer layout as XeFG's 4000/4004 scatter shaders.
-//   INVERTED=0 -> forward depth (4000, ID_ACO_FORWARD_PADDED / 742)
-//   INVERTED=1 -> inverted depth (4004, ID_ACO_INVERTED_PADDED / 798)
+//   INVERTED=0, QUARTERS=0 -> forward depth (4000, ID_ACO_FORWARD_PADDED / 742)
+//   INVERTED=1, QUARTERS=0 -> inverted depth (4004, ID_ACO_INVERTED_PADDED / 798)
+//   INVERTED=0, QUARTERS=1 -> forward depth quarters (4000, ID_ACO_FORWARD_PADDED_QUARTERS / 810)
+//   INVERTED=1, QUARTERS=1 -> inverted depth quarters (4004, ID_ACO_INVERTED_PADDED_QUARTERS / 811)
 
 #ifndef INVERTED
 #define INVERTED 0
+#endif
+#ifndef QUARTERS
+#define QUARTERS 0
 #endif
 #ifndef RDNA4_OPT
 #define RDNA4_OPT 0
@@ -104,7 +109,12 @@ void main() {
 #if RDNA4_OPT
     // Batch center mv + center depth + all 4 neighbor vector fetches in one VMEM clause.
     vec2 mv = texelFetch(vectors, id + vectorBase, 0).xy;
-    float near = Nearness(id);
+    float centerDepth = texelFetch(depths, id + depthBase, 0).x;
+#if INVERTED
+    float near = centerDepth;
+#else
+    float near = 1.0 - centerDepth;
+#endif
     const ivec2 dirs[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
     bool nIn[4];
     vec2 nMv[4];
@@ -124,11 +134,22 @@ void main() {
         return;
 
     mv *= scale;
-    float near = Nearness(id);
+    float centerDepth = texelFetch(depths, id + depthBase, 0).x;
+#if INVERTED
+    float near = centerDepth;
+#else
+    float near = 1.0 - centerDepth;
+#endif
 #endif
     ivec2 landing = Landing(id, mv);
 
-    uint priority = clamp(uint(max(near, 0.0) * 32767.0), 1u, 32767u) << 16;
+#if QUARTERS
+    uint uncovered = floatBitsToUint(centerDepth) & 15u;
+    uint steps = clamp(uint(sqrt(max(near, 0.0)) * 2047.0), 1u, 2047u) << 4u;
+    uint priority = (steps | 15u) << 16u;
+#else
+    uint priority = clamp(uint(max(near, 0.0) * 32767.0), 1u, 32767u) << 16u;
+#endif
     uint x = Half(mv.x) | 0x80000000u;
     uint y = Half(mv.y) | 0x80000000u;
 
@@ -170,7 +191,12 @@ void main() {
     }
 
     uint xp = x | priority, yp = y | priority;
+#if QUARTERS
+    if (uncovered == 0u)
+        Put(landing, xp, yp);
+#else
     Put(landing, xp, yp);
+#endif
     if (any(notEqual(low, ivec2(0))) || any(notEqual(high, ivec2(0)))) {
         for (int row = low.y; row <= high.y; row++) {
             for (int column = low.x; column <= high.x; column++)
@@ -211,8 +237,32 @@ void main() {
     }
 
     for (int row = low.y; row <= high.y; row++) {
-        for (int column = low.x; column <= high.x; column++)
+        for (int column = low.x; column <= high.x; column++) {
+#if QUARTERS
+            if (uncovered != 0u && row == 0 && column == 0)
+                continue;
+#endif
             Put(landing + ivec2(column, row), x | priority, y | priority);
+        }
+    }
+#endif
+
+#if QUARTERS
+    if (uncovered != 0u) {
+        ivec2 first = 2 * id + ivec2(floor(2.0 * mv + 0.5));
+        ivec2 base = first >> 1;
+        uint masks[4] = uint[4](0u, 0u, 0u, 0u);
+        [[unroll]] for (uint q = 0u; q < 4u; q++) {
+            if (((uncovered >> q) & 1u) == 0u) {
+                ivec2 quarter = first + ivec2(int(q & 1u), int(q >> 1u));
+                ivec2 cell = (quarter >> 1) - base;
+                masks[cell.x + 2 * cell.y] |= 1u << ((quarter.x & 1) + 2 * (quarter.y & 1));
+            }
+        }
+        [[unroll]] for (uint q = 0u; q < 4u; q++) {
+            if (masks[q] != 0u)
+                Put(base + ivec2(int(q & 1u), int(q >> 1u)), x | ((steps | masks[q]) << 16u), y | ((steps | masks[q]) << 16u));
+        }
     }
 #endif
 

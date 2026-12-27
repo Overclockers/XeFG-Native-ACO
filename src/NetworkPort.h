@@ -116,6 +116,9 @@ namespace NetworkPort
 		RanScaled = 1u << 7, // flows of nets that ran at 0.5
 		RanShared = 1u << 8, // those of the pair's first evaluation, the nets were left out
 		RanQuarters = 1u << 9, // the splat and the map by quarters of a cell
+		RanDedicated = 1u << 10, // Dedicated Native ACO path
+		RanDirect = 1u << 11, // direct final UAV output
+		RanFused = 1u << 12, // fused U-Net tail and composition
 	};
 
 	enum class AcoSupport { Unsupported, Known, NeedsTest, Passed, MatrixFailed, ImportFailed, DispatchFailed, CacheFailed, ReplayOnly, MatrixReadbackFailed };

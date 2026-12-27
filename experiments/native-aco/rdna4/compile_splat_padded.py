@@ -144,11 +144,11 @@ def build_exporter(out_dir: Path) -> Path:
     return exe
 
 
-def compile_glsl(folder: Path, source: Path, inverted: int, rdna4_opt: int = 0) -> Path:
+def compile_glsl(folder: Path, source: Path, inverted: int, rdna4_opt: int = 0, quarters: int = 0) -> Path:
     dst = folder / 'input.comp'
     dst.write_text(source.read_text(encoding='utf-8'), encoding='utf-8')
     spv = folder / 'shader.spv'
-    defs = [f'-DINVERTED={inverted}']
+    defs = [f'-DINVERTED={inverted}', f'-DQUARTERS={quarters}']
     if rdna4_opt:
         defs.append(f'-DRDNA4_OPT={rdna4_opt}')
     subprocess.run(
@@ -308,25 +308,27 @@ def main() -> None:
     # 2 reserved SGPRs + 3 descriptor tables (s2, s3, s4) + 10 push constant DW (s5..s14) = 15
     user_regs = 15
     jobs = [
-        ('gfx1201', 0, 64, 1, 'forward-padded', ELF_DIR / 'forward-padded.elf'),
-        ('gfx1201', 1, 64, 1, 'inverted-padded', ELF_DIR / 'inverted-padded.elf'),
-        ('gfx1100', 0, 32, 0, 'rdna3-742', RDNA3_ELF_DIR / '742.elf'),
-        ('gfx1100', 1, 32, 0, 'rdna3-798', RDNA3_ELF_DIR / '798.elf'),
+        ('gfx1201', 0, 64, 1, 0, 'forward-padded', ELF_DIR / 'forward-padded.elf'),
+        ('gfx1201', 1, 64, 1, 0, 'inverted-padded', ELF_DIR / 'inverted-padded.elf'),
+        ('gfx1201', 0, 64, 1, 1, 'forward-padded-quarters', ELF_DIR / 'forward-padded-quarters.elf'),
+        ('gfx1201', 1, 64, 1, 1, 'inverted-padded-quarters', ELF_DIR / 'inverted-padded-quarters.elf'),
+        ('gfx1100', 0, 32, 0, 0, 'rdna3-742', RDNA3_ELF_DIR / '742.elf'),
+        ('gfx1100', 1, 32, 0, 0, 'rdna3-798', RDNA3_ELF_DIR / '798.elf'),
     ]
 
-    for target, inverted, wave, rdna4_opt, label, dest in jobs:
+    for target, inverted, wave, rdna4_opt, quarters, label, dest in jobs:
         folder = out_dir / label
         if folder.exists():
             shutil.rmtree(folder)
         folder.mkdir(parents=True)
-        spv = compile_glsl(folder, source, inverted, rdna4_opt)
+        spv = compile_glsl(folder, source, inverted, rdna4_opt, quarters)
         cfg, total_regs = compile_body(folder, spv, exporter, read_config, drm_shim, icd, target, wave)
         elf = package_elf(folder, note_734, spv, cfg, target, user_regs, total_regs, wave)
         digest = sha256(elf.read_bytes())
         if args.write:
             shutil.copyfile(elf, dest)
         print(
-            f'{label:16s} {target} w{wave} INV={inverted} regs={total_regs} '
+            f'{label:24s} {target} w{wave} INV={inverted} Q={quarters} regs={total_regs} '
             f'sgpr={cfg["sgpr"]:3d} vgpr={cfg["vgpr"]:3d} lds={cfg["lds"]:4d} '
             f'wgp={int(bool(cfg["wgp"]))} bytes={cfg["bytes"]:5d} sha256={digest[:16]}',
             flush=True,

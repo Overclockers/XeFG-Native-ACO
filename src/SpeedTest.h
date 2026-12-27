@@ -60,6 +60,7 @@ namespace SpeedTest
 		WaveMatrix::Path path = WaveMatrix::Path::None;
 		bool hdr16 = false;
 		const XmxUploads::Context* uploads = nullptr; // model 17's
+		bool dedicatedAco = false;
 	};
 	void Captured(const void* generator, const Situation& situation);
 

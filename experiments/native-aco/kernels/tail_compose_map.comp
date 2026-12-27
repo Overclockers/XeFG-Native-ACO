@@ -20,7 +20,7 @@ layout(push_constant,std430) uniform Args {
     Filters filters;     // DW 2..3
     Quant quant;         // DW 4..5
     uint lowPitch;       // DW 6
-    uint keepTail;       // DW 7
+    uint keepTail;       // DW 7: bit 0 = store tailOutput, bit 1 = quarters motion-map plane present
     MotionMap motionMap; // DW 8..9
     uint flowWidth;      // DW 10
     float flowScale;     // DW 11
@@ -107,6 +107,16 @@ vec3 color(ivec2 p, uint phase, uvec4 value) {
                 motion = uintBitsToFloat(uvec2(m0, m1));
             } else {
                 motion = unpackHalf2x16(m0);
+            }
+        }
+        if ((keepTail & 2u) != 0u) {
+            uint sIdx = 4u * mapPlane + 2u * at;
+            uint sx = motionMap.words[sIdx];
+            if ((sx & 15u) != 0u) {
+                vec2 inCell = fract((texel * center) * vec2(vectorSize) + cellOffset);
+                uint quarter = (inCell.x >= 0.5 ? 1u : 0u) + (inCell.y >= 0.5 ? 2u : 0u);
+                if (((sx >> quarter) & 1u) != 0u)
+                    motion = unpackHalf2x16(motionMap.words[sIdx + 1u]);
             }
         }
         if (wMV * factor[0] > EPS) {
@@ -267,7 +277,7 @@ void main() {
     uvec4 myVal = (halfWave == 0u) ? uvec4(packed[0], p0Hi) : uvec4(p1Lo, packed[1]);
     ivec2 myHalf = base + ivec2(col, row + int(halfWave));
 #if !HUDLESS
-    if (keepTail != 0u && myHalf.x < int(width) && myHalf.y < int(height))
+    if ((keepTail & 1u) != 0u && myHalf.x < int(width) && myHalf.y < int(height))
         imageStore(tailOutput, myHalf, myVal);
 #endif
 

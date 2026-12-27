@@ -222,6 +222,6 @@ ID_ACO_STEM_MAP_WHOLE_PQ_JITTER RCDATA "../experiments/native-aco/elf/stem-map-w
 ID_ACO_MATRIX_SELFTEST RCDATA "../experiments/native-aco/elf/matrix-selftest.elf"
 ID_ACO_UI_MASK_PASS0 RCDATA "../experiments/native-aco/elf/ui-mask-pass0.elf"
 ID_ACO_CLEAN_BLEND_HUDLESS RCDATA "../experiments/native-aco/elf/clean-blend-hudless.elf"
-ID_ACO_CLEAN_BLEND_ALPHA RCDATA "../experiments/native-aco/elf/clean-blend-alpha.elf"
 ID_ACO_CLEAN_BLEND_HUDLESS_SCRGB RCDATA "../experiments/native-aco/elf/clean-blend-hudless-scrgb.elf"
-ID_ACO_CLEAN_BLEND_ALPHA_SCRGB RCDATA "../experiments/native-aco/elf/clean-blend-alpha-scrgb.elf"
+ID_ACO_FORWARD_PADDED_QUARTERS RCDATA "../experiments/native-aco/elf/forward-padded-quarters.elf"
+ID_ACO_INVERTED_PADDED_QUARTERS RCDATA "../experiments/native-aco/elf/inverted-padded-quarters.elf"

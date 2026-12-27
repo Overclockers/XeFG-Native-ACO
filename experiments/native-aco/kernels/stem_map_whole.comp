@@ -312,6 +312,21 @@ void main() {
             }
         }
 
+        if ((sameSize & 2u) != 0u) {
+            [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                uint sIdx = 4u * planeSize + 2u * at[i];
+                uvec2 split = uvec2(map.data[sIdx], map.data[sIdx + 1u]);
+                if ((split.x & 15u) != 0u) {
+                    vec2 inCell = fract((texel * Center(corner, i)) * vec2(vectorSize) + cellOffset);
+                    uint quarter = (inCell.x >= 0.5 ? 1u : 0u) + (inCell.y >= 0.5 ? 2u : 0u);
+                    if (((split.x >> quarter) & 1u) != 0u) {
+                        motions[i] = unpackHalf2x16(split.y);
+                        found = ((split.x & 16u) != 0u) ? (found & ~(255u << (8u * i))) : (found | (255u << (8u * i)));
+                    }
+                }
+            }
+        }
+
         float back = time / (1.0 - time);
 #if JITTERED
         vec2 jitterDelta = (pad1 - cellOffset) * (1.0 - time);
