@@ -1511,7 +1511,12 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const bool cmScaled = cmFlows && (frameCount > 1 || frameTime != 0.5f);
 	const bool runCm = cmScaled || cmBlend.device != nullptr;
 	const bool stillUiOn = model.cleanUi && tweaks.cleanUi && Plugin::options.uiInterpolation && Plugin::options.cleanUiStrength > 0;
-	const bool acoUseUpstreamCleanUi = effectiveNativeImages && stillUiOn && !jittered;
+	const bool acoStillCapable = !runCm && !navi31 && effectiveNativeImages && settings.outputHooks &&
+		tweaks.sharpBlend && tweaks.motionMap && supportedOutput && supportedCount &&
+		(inverted || forward || (tenBit && jittered)) && (tenBit || eightBit) &&
+		rw > 0 && rh > 0 && rw < w && rh < h && prevSize.x == rw && prevSize.y == rh &&
+		autoUi && (eightBit || mark == NetworkPort::ColorMark::WithCamera) && !debugLines;
+	const bool acoUseUpstreamCleanUi = effectiveNativeImages && stillUiOn && !acoStillCapable && !jittered;
 	if (runCm)
 	{
 		// At 0.5 whatever shareFlows says, which then only decides whether they're shared: XeFG writes the constant
@@ -1533,7 +1538,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			centre.newer = newer.centreBare.Get();
 		}
 
-		const NetworkPort::StillUi stillUi{ stillUiOn && (!effectiveNativeImages || acoUseUpstreamCleanUi), frameIndex == 1,
+		const NetworkPort::StillUi stillUi{ stillUiOn && (!effectiveNativeImages || acoStillCapable || acoUseUpstreamCleanUi), frameIndex == 1,
 			uint32_t(Plugin::options.cleanUiStrength), Plugin::options.cleanUiOverlay, centre };
 
 		if (!NetworkPort::Begin(cmdList, effectivePortPath, scaleFlows ? flowTime : 0.0f, effectiveDedicatedAco,

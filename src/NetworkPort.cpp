@@ -917,6 +917,7 @@ namespace
 		ComPtr<ID3D12PipelineState> wideFeature, fullFrameFeature;
 		NativeAco::Pipeline tailCompose, tailCompose1440;
 		NativeAco::Pipeline pairFeature, pairTail, pairCompose, mapTail, mapTailHudless, mapTailScrgb, mapTailHudlessScrgb;
+		NativeAco::Pipeline mapTailStill, mapTailStillScrgb, acoCentreBlend;
 		NativeAco::Pipeline acoMotionMap, acoMotionMapForward, acoMotionMapJitter;
 		NativeAco::Pipeline acoStemMap, acoStemMapPq, acoStemMapJitter, acoStemMapPqJitter;
 		NativeAco::Pipeline cellCompose[std::size(cellTails)];
@@ -5454,9 +5455,13 @@ namespace
 		const auto backDesc = hudlessCompose ? Descriptor(r, Srv, 10) : D3D12_GPU_DESCRIPTOR_HANDLE{};
 		D3D12_GPU_DESCRIPTOR_HANDLE hudBase{};
 		UINT hudIndices[2] = {};
+		const bool stillCompose = r.still && !hudlessCompose && CurrentPort().stillUi &&
+			(scrgbOutput ? CurrentPort().mapTailStillScrgb.pso != nullptr : CurrentPort().mapTailStill.pso != nullptr);
 		auto& activeMapTail = hudlessCompose
 			? (scrgbOutput ? CurrentPort().mapTailHudlessScrgb : CurrentPort().mapTailHudless)
-			: (scrgbOutput ? CurrentPort().mapTailScrgb : CurrentPort().mapTail);
+			: stillCompose
+				? (scrgbOutput ? CurrentPort().mapTailStillScrgb : CurrentPort().mapTailStill)
+				: (scrgbOutput ? CurrentPort().mapTailScrgb : CurrentPort().mapTail);
 		if (hudlessCompose)
 		{
 			const UINT inc = CurrentPort().increment;
@@ -5482,8 +5487,12 @@ namespace
 		constexpr UINT auditKeepTail = 0;
 #endif
 		if ((hudlessCompose || scrgbOutput) && auditKeepTail) return false;
-		const UINT keepTail = ((keepTailForClean && !hudlessCompose) ? 1u : auditKeepTail) |
-			(r.mapped && r.quarters ? 2u : 0u);
+		const bool runCentre = stillCompose && !scrgbOutput && CurrentPort().centreMade &&
+			CurrentPort().acoCentreBlend.pso && CurrentPort().acoCentreBlend.root &&
+			r.stillUi.centre.side && Descriptor(r, Srv, 0).ptr;
+		const UINT keepTail = (((keepTailForClean || runCentre) && !hudlessCompose) ? 1u : auditKeepTail) |
+			(r.mapped && r.quarters ? 2u : 0u) |
+			(stillCompose ? ((r.stillUi.strength & 255u) << 8u) | (r.stillUi.overlay ? (1u << 16u) : 0u) : 0u);
 		auto& pipe = (r.mapped && activeMapTail.pso) ? activeMapTail :
 			t.cell ? CurrentPort().cellCompose[t.cell - cellTails] :
 			r.pairProjection ? CurrentPort().pairTail :
@@ -5542,10 +5551,18 @@ namespace
 			setConstants(r.list, 8, 26, mapArgs, 8);
 			if (hudlessCompose)
 				setConstants(r.list, 8, 2, hudIndices, 34);
+			else if (stillCompose)
+			{
+				const UINT64 stillVa = CurrentPort().stillUi->GetGPUVirtualAddress();
+				const UINT stillArgs[3] = { UINT(stillVa), UINT(stillVa >> 32), (*s)[50] };
+				setConstants(r.list, 8, 3, stillArgs, 34);
+			}
 		}
 		r.diagTailReason = useMapTail ? (hudlessCompose
 			? (scrgbOutput ? "fused-801-map-hudless-scrgb" : "fused-797-map-hudless")
-			: (scrgbOutput ? "fused-800-map-scrgb" : "fused-793-map")) : t.cell ? t.cell->reason : r.pairProjection ? "fused-785-pair" :
+			: stillCompose
+				? (scrgbOutput ? "fused-813-map-still-scrgb" : "fused-812-map-still")
+				: (scrgbOutput ? "fused-800-map-scrgb" : "fused-793-map")) : t.cell ? t.cell->reason : r.pairProjection ? "fused-785-pair" :
 			qhd ? "fused-759-plain" : r.plainTailWidth ? "fused-758-plain" : "fused-758";
 		// Edge workgroups clip all image stores to the exact half-resolution extent.
 		dispatch(r.list, (t.words[0] + 15) / 16, (t.words[1] + 7) / 8, 1);
@@ -5554,6 +5571,56 @@ namespace
 #endif
 		r.fused = true;
 		barrier(r.list, 1, &t.transition);
+		if (runCentre && useMapTail)
+		{
+			const auto* s = Constants(r.stem, 6);
+			auto& port = CurrentPort();
+			const auto& centre = r.stillUi.centre;
+			const UINT64 mapVa = port.motionMap->GetGPUVirtualAddress();
+			const UINT64 stillVa = port.stillUi->GetGPUVirtualAddress();
+			const float tVal = std::bit_cast<float>((*s)[50]);
+			const float backVal = tVal / (1.0f - tVal);
+			const UINT mw = (*s)[12], mh = (*s)[13];
+			const UINT mapPlane = (mw + 2) * (mh + 2);
+			const bool jitterMap = r.stem.shader && r.stem.shader->sdkElf == ID_ACO_FEATURE_JITTER;
+			const float jScale = jitterMap ? (1.0f - tVal) : 0.0f;
+			const float jDx = jitterMap ? (std::bit_cast<float>((*s)[24]) - std::bit_cast<float>((*s)[22])) * jScale : 0.0f;
+			const float jDy = jitterMap ? (std::bit_cast<float>((*s)[25]) - std::bit_cast<float>((*s)[23])) * jScale : 0.0f;
+			const UINT centreArgs[34] = {
+				UINT(mapVa), UINT(mapVa >> 32),          // DW 0..1: motionMap
+				UINT(stillVa), UINT(stillVa >> 32),      // DW 2..3: still
+				(*s)[8], (*s)[9],                        // DW 4..5: size
+				centre.from[0], centre.from[1],          // DW 6..7: centreFrom
+				mw, mh,                                  // DW 8..9: vectorSize
+				(*s)[26], (*s)[27],                      // DW 10..11: toOutput
+				(*s)[22], (*s)[23],                      // DW 12..13: cellOffset
+				(*s)[36], (*s)[37],                      // DW 14..15: flowSize
+				(*s)[38], (*s)[39],                      // DW 16..17: flowOutput
+				(*s)[10], (*s)[11],                      // DW 18..19: texel
+				std::bit_cast<UINT>(jDx), std::bit_cast<UINT>(jDy), // DW 20..21: jitterDelta
+				centre.side,                             // DW 22: centreSide
+				(*s)[46],                                // DW 23: flowWidth
+				(*s)[47],                                // DW 24: flowScale
+				std::bit_cast<UINT>(backVal),            // DW 25: back
+				(*s)[50],                                // DW 26: time
+				mapPlane,                                // DW 27: mapPlane
+				(r.stillUi.overlay ? 1u : 0u) | (r.quarters ? 2u : 0u), // DW 28: flags
+				0u, 0u, 0u, 0u, 0u,                      // DW 29..33: pad
+			};
+			UavBarrier(r.list);
+			setRootSignature(r.list, port.acoCentreBlend.root.Get());
+			setPipelineState(r.list, port.acoCentreBlend.pso.Get());
+			setTable(r.list, 0, Descriptor(r.stem, Srv, 0));
+			setTable(r.list, 1, {r.args[1].value});
+			setTable(r.list, 2, output);
+			setTable(r.list, 3, Descriptor(r, Srv, 0));
+			setTable(r.list, 4, output);
+			setTable(r.list, 5, scales);
+			setTable(r.list, 6, {r.args[6].value});
+			setTable(r.list, 7, {r.args[7].value});
+			setConstants(r.list, 8, 34, centreArgs, 0);
+			dispatch(r.list, centre.side / 16, centre.side / 16, 1);
+		}
 		t = {};
 		Apply(r.list, r.rootSignature, r.pso, r.args);
 		if (!std::exchange(pipe.logged, true))
@@ -5636,6 +5703,9 @@ namespace
 					port.mapTailHudless = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP_HUDLESS, 128, 1);
 					port.mapTailScrgb = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP_SCRGB, 128, 1);
 					port.mapTailHudlessScrgb = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP_HUDLESS_SCRGB, 128, 1);
+					port.mapTailStill = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP_STILL, 128, 1);
+					port.mapTailStillScrgb = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP_STILL_SCRGB, 128, 1);
+					port.acoCentreBlend = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CENTRE_BLEND, 64, 1);
 					port.acoMotionMap = NativeAco::Import(device.Get(), 0, ID_ACO_MOTION_MAP_NOEDGE, 8, 8);
 					port.acoMotionMapForward = NativeAco::Import(device.Get(), 0, ID_ACO_MOTION_MAP_NOEDGE_FORWARD, 8, 8);
 					port.acoMotionMapJitter = NativeAco::Import(device.Get(), 0, ID_ACO_MOTION_MAP_NOEDGE_JITTER, 8, 8);
@@ -5701,6 +5771,95 @@ namespace
 							setPipelineState(r.list, stemPipe.pso.Get());
 							dispatch(r.list, x, y, z);
 							setPipelineState(r.list, r.pso);
+							if (r.stillUi.first)
+								port.stillMade = port.centreMade = false;
+							bool still = r.stillUi.on && port.mapTailStill.pso && port.mapTailStill.root;
+							if (still)
+							{
+								ComPtr<ID3D12Device> device;
+								const D3D12_GPU_DESCRIPTOR_HANDLE stillInputs[] = {
+									Descriptor(r.stem, Srv, 2), Descriptor(r.stem, Srv, 3), Descriptor(r.stem, Srv, 4)
+								};
+								const uint32_t outW = (*mapFeat)[8], outH = (*mapFeat)[9];
+								const uint32_t side = NetworkPort::CentreSide(outW, outH);
+								still = SUCCEEDED(r.list->GetDevice(IID_PPV_ARGS(&device))) &&
+									stillInputs[0].ptr && stillInputs[1].ptr && stillInputs[2].ptr &&
+									Ready(device.Get(), { B(XeFGStillUi), B(XeFGStillUiKnown), B(XeFGStillUiGrown),
+										B(XeFGPanels), B(XeFGPanelsFound) }, "Cleaner UI") == Result::Done;
+								const uint64_t stillBytes = uint64_t((outW + 15) / 16) * ((outH + 15) / 16) * 20 * 4 +
+									uint64_t((outW + 3) / 4) * ((outH + 3) / 4) * 8 * 4 +
+									(uint64_t(side / 8) * (side / 8) + uint64_t(side) * side * 2) * 4;
+								if (still && (!port.stillUi || port.stillUi->GetDesc().Width < stillBytes))
+								{
+									Retire(port.stillUi);
+									port.stillUi = CreateBuffer(stillBytes);
+									port.stillMade = port.centreMade = false;
+									still = port.stillUi != nullptr;
+								}
+								if (still && !std::exchange(port.stillMade, true))
+								{
+									auto stillConsts = *mapFeat;
+									stillConsts[49] |= (r.quarters ? 2u : 0u) | (r.stillUi.strength << 8) | ((port.stillTurn ^ 1) << 17);
+									Timing::Enter(r.list, Timing::StillUi);
+									UsePass(r.list, K(XeFGStillUi));
+									setConstants(r.list, 0, 51, stillConsts.data(), 0);
+									for (UINT i = 0; i < std::size(stillInputs); i++)
+										setTable(r.list, 1 + i, stillInputs[i]);
+									setUav(r.list, 1 + UINT(std::size(stillInputs)), port.stillUi->GetGPUVirtualAddress());
+									const uint32_t columns = (outW + 15) / 16, rows = (outH + 15) / 16;
+									dispatch(r.list, (columns + 1) / 2, rows, 1);
+
+									UsePass(r.list, K(XeFGPanels));
+									setConstants(r.list, 0, 51, stillConsts.data(), 0);
+									for (UINT i = 0; i < std::size(stillInputs); i++)
+										setTable(r.list, 1 + i, stillInputs[i]);
+									setUav(r.list, 1 + UINT(std::size(stillInputs)), port.stillUi->GetGPUVirtualAddress());
+									dispatch(r.list, ((outW + 3) / 4 + 15) / 16, ((outH + 3) / 4 + 7) / 8, 1);
+
+									const auto& centre = r.stillUi.centre;
+									if (centre.older && centre.newer && centre.side == side &&
+										port.acoCentreBlend.pso && port.acoCentreBlend.root &&
+										Ready(device.Get(), { B(XeFGCentre) }, "Cleaner UI's middle") == Result::Done)
+									{
+										const uint32_t square[] = { outW, outH, centre.from[0], centre.from[1], side, centre.format };
+										UsePass(r.list, K(XeFGCentre));
+										setConstants(r.list, 0, UINT(std::size(square)), square, 0);
+										setTable(r.list, 1, stillInputs[0]);
+										setTable(r.list, 2, stillInputs[1]);
+										setSrv(r.list, 3, centre.older->GetGPUVirtualAddress());
+										setSrv(r.list, 4, centre.newer->GetGPUVirtualAddress());
+										setUav(r.list, 5, port.stillUi->GetGPUVirtualAddress());
+										dispatch(r.list, side / 8, side / 8, 1);
+										port.centreMade = true;
+									}
+
+									const uint32_t known[] = { outW, outH, port.stillTurn ^= 1 };
+									const uint32_t panelColumns = (outW + 3) / 4, panelRows = (outH + 3) / 4;
+									for (const uint8_t* kernel : { XeFGStillUiKnown, XeFGStillUiGrown })
+									{
+										UavBarrier(r.list);
+										if (kernel == XeFGStillUiKnown)
+										{
+											UsePass(r.list, K(XeFGPanelsFound));
+											setConstants(r.list, 0, 3, known, 0);
+											setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
+											dispatch(r.list, (panelColumns + 15) / 16, (panelRows + 7) / 8, 1);
+										}
+										UsePass(r.list, K(kernel));
+										setConstants(r.list, 0, 3, known, 0);
+										setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
+										dispatch(r.list, (columns + 7) / 8, (rows + 7) / 8, 1);
+									}
+									UavBarrier(r.list, port.stillUi.Get());
+									Apply(r.list, r.rootSignature, r.pso, r.args);
+								}
+								if (still)
+								{
+									r.still = true;
+									ran |= NetworkPort::RanClean;
+									Plugin::cleanUiRan = true;
+								}
+							}
 							r.mapped = true;
 							quartersUsable = r.canQuarter;
 							ran |= NetworkPort::RanMap | (r.quarters ? NetworkPort::RanQuarters : 0);
@@ -5750,7 +5909,9 @@ namespace
 		const bool scrgbTarget = target && output.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
 		const bool hudlessCompose = words && (*words)[14] == 4;
 		const bool allowScrgbDirect = scrgbTarget && full && r.mapped &&
-			(hudlessCompose ? port.mapTailHudlessScrgb.pso != nullptr : port.mapTailScrgb.pso != nullptr);
+			(hudlessCompose ? port.mapTailHudlessScrgb.pso != nullptr
+			 : r.still ? port.mapTailStillScrgb.pso != nullptr
+			 : port.mapTailScrgb.pso != nullptr);
 		const auto view = (finalPass && (!scrgbTarget || allowScrgbDirect)) ? OutputView(r, target) : D3D12_GPU_DESCRIPTOR_HANDLE{};
 		D3D12_RESOURCE_BARRIER order{D3D12_RESOURCE_BARRIER_TYPE_UAV};
 		order.UAV.pResource = target;
@@ -5798,6 +5959,7 @@ namespace
 		{
 			r.pairProjection = false;
 			r.mapped = false;
+			r.still = false;
 			r.markedWidth = 0;
 			r.plainTailWidth = 0;
 			r.plainTailHeight = 0;

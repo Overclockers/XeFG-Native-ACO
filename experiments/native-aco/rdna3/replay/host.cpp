@@ -121,17 +121,23 @@ int wmain(int argc,wchar_t** argv) {
         static OptiDrawTabFn tab;
         static bool click,disabled;
         menu.Section=[](const char*){};
+        menu.Separator=[](){};
         menu.SameLine=[](){};
+        menu.Spacing=[](){};
         menu.ItemTooltip=[](const char*){};
         menu.Disabled=[](bool v){disabled=v;};
         menu.Text=[](const char* t){fprintf(harnessLog,"ui,%s\n",t);};
         menu.TextColored=[](float,float,float,float,const char* t){menu.Text(t);};
         menu.TextDisabled=menu.Text;
+        menu.Button=[](const char*){return false;};
         menu.Checkbox=[](const char* k,bool* v){
             if(strcmp(k,"Tail fusion (Navi 31, experimental)") || !click || disabled)return false;
             *v=!*v;fprintf(harnessLog,"switch,%d\n",*v);return true;};
+        menu.SliderFloat=[](const char*,float*,float,float,const char*){return false;};
+        menu.SliderInt=[](const char*,int32_t*,int32_t,int32_t,const char*){return false;};
         menu.Combo=[](const char*,int32_t*,const char* const*,int32_t,const bool*){return false;};
         menu.SetBool=[](OptiPlugin*,const char*,bool){};
+        menu.SetInt=[](OptiPlugin*,const char*,int32_t){};
         menu.SaveSettings=[](OptiPlugin*){return true;};
         menu.RegisterTab=[](OptiPlugin*,const char*,const char*,OptiDrawTabFn f,void*){tab=f;return true;};
         if(!symbol<PFN_OptiPluginInit>(dll,"OptiPluginInit")(&menu,reinterpret_cast<OptiPlugin*>(&menu)))throw std::runtime_error("plugin setup");

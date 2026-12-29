@@ -1,0 +1,267 @@
+#version 460
+#extension GL_EXT_integer_dot_product : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+
+// Native ACO RDNA4 port of SharpBlend.hlsl (CENTRE=1, MAP=1, WHOLE=1, build-32 Cleaner UI middle crosshair square).
+// Uses tail-compose-root (ID 757) with 29 push-constant DWORDs; runs only over the middle square (e.g. 256x256).
+// 1D local_size_x=64 maps 1:1 to 8x8 quads (matches note_758 tidig_comp_cnt=0).
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer MotionMap { uint words[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer StillBuf { uint words[]; };
+
+layout(push_constant, std430) uniform Args {
+    MotionMap motionMap; // DW 0..1   (off 0, align 8)
+    StillBuf still;      // DW 2..3   (off 8, align 8)
+    uvec2 size;          // DW 4..5   (off 16, align 8)
+    uvec2 centreFrom;    // DW 6..7   (off 24, align 8)
+    ivec2 vectorSize;    // DW 8..9   (off 32, align 8)
+    vec2 toOutput;       // DW 10..11 (off 40, align 8)
+    vec2 cellOffset;     // DW 12..13 (off 48, align 8)
+    uvec2 flowSize;      // DW 14..15 (off 56, align 8)
+    uvec2 flowOutput;    // DW 16..17 (off 64, align 8)
+    vec2 texel;          // DW 18..19 (off 72, align 8)
+    vec2 jitterDelta;    // DW 20..21 (off 80, align 8)
+    uint centreSide;     // DW 22     (off 88, align 4)
+    uint flowWidth;      // DW 23     (off 92, align 4)
+    float flowScale;     // DW 24     (off 96, align 4)
+    float back;          // DW 25     (off 100, align 4)
+    float time;          // DW 26     (off 104, align 4)
+    uint mapPlane;       // DW 27     (off 108, align 4)
+    uint flags;          // DW 28     (off 112, align 4): bit 0 = overlay, bit 1 = quarters
+    uint pad[5];         // DW 29..33 (off 116..135): keep push-constant layout identical to tail-map (spill via s10)
+};
+
+layout(set = 0, binding = 0, std430) readonly buffer Flows { uvec2 data[]; } flows;
+layout(set = 1, binding = 0, std430) readonly buffer Model { ivec4 mixing[]; };
+layout(set = 2, binding = 0) uniform writeonly image2D destination;
+layout(set = 3, binding = 0) uniform utexture2D features;
+layout(set = 4, binding = 0, rgba32ui) uniform writeonly uimage2D unusedSet4;
+layout(set = 5, binding = 0, std430) readonly buffer Scale { float scale[]; };
+layout(set = 5, binding = 2, std430) readonly buffer Bias { float bias[]; };
+layout(set = 6, binding = 0) uniform texture2D camera0;
+layout(set = 6, binding = 1) uniform sampler linearClamp;
+layout(set = 7, binding = 0) uniform texture2D camera1;
+
+const float Apart = 6.0 / 255.0;
+
+shared uint outerCount;
+
+uint TilesAt() {
+    return ((size.x + 15u) >> 4u) * ((size.y + 15u) >> 4u) * 20u +
+           ((size.x + 3u) >> 2u) * ((size.y + 3u) >> 2u) * 8u;
+}
+
+uint BareAt(uint frame) {
+    uint side8 = centreSide >> 3u;
+    return TilesAt() + side8 * side8 + frame * centreSide * centreSide;
+}
+
+vec3 Unpacked10(uint word) {
+    return vec3(word & 1023u, (word >> 10u) & 1023u, (word >> 20u) & 1023u) * (1.0 / 1023.0);
+}
+
+float Largest(vec3 v) { return max(max(v.x, v.y), v.z); }
+
+vec3 BareTexel(uint frame, uvec2 p) {
+    return Unpacked10(still.words[BareAt(frame) + p.y * centreSide + p.x]);
+}
+
+vec3 Bare(uint frame, vec2 position) {
+    vec2 at = position - 0.5 - vec2(centreFrom);
+    if (at.x < 0.0 || at.y < 0.0 || at.x >= float(centreSide) - 1.0 || at.y >= float(centreSide) - 1.0) {
+        if (frame != 0u)
+            return textureLod(sampler2D(camera1, linearClamp), position * texel, 0.0).rgb;
+        return textureLod(sampler2D(camera0, linearClamp), position * texel, 0.0).rgb;
+    }
+    vec2 f = fract(at);
+    uvec2 p = uvec2(at);
+    uint first = BareAt(frame) + p.y * centreSide + p.x;
+    vec3 a0 = Unpacked10(still.words[first]);
+    vec3 a1 = Unpacked10(still.words[first + 1u]);
+    vec3 b0 = Unpacked10(still.words[first + centreSide]);
+    vec3 b1 = Unpacked10(still.words[first + centreSide + 1u]);
+    return mix(mix(a0, a1, f.x), mix(b0, b1, f.x), f.y);
+}
+
+uint TileCount(ivec2 tile) {
+    int side8 = int(centreSide >> 3u);
+    if (tile.x < 0 || tile.y < 0 || tile.x >= side8 || tile.y >= side8)
+        return 0u;
+    return still.words[TilesAt() + uint(tile.y * side8 + tile.x)];
+}
+
+bool Touched(vec2 position) {
+    ivec2 low = ivec2(floor((position - 5.0 - vec2(centreFrom)) * 0.125));
+    ivec2 high = ivec2(floor((position + 5.0 - vec2(centreFrom)) * 0.125));
+    return (TileCount(low) | TileCount(ivec2(high.x, low.y)) | TileCount(ivec2(low.x, high.y)) | TileCount(high)) != 0u;
+}
+
+bool Usable(uint lix) {
+    if (lix == 0u)
+        outerCount = 0u;
+    barrier();
+    uint side8 = centreSide >> 3u;
+    uint last = side8 - 1u;
+    for (uint i = lix; i < 4u * last; i += 64u) {
+        uint at = i % last;
+        uint edge = i / last;
+        ivec2 tc = edge == 0u ? ivec2(int(at), 0)
+                 : edge == 1u ? ivec2(int(last), int(at))
+                 : edge == 2u ? ivec2(int(last - at), int(last))
+                              : ivec2(0, int(last - at));
+        uint c = TileCount(tc);
+        if (c != 0u)
+            atomicAdd(outerCount, c);
+    }
+    barrier();
+    return outerCount < 4u * last * 64u / 5u;
+}
+
+float MostThrough(vec3 shown, vec3 bare) {
+    vec3 low = shown / max(bare, vec3(0.002));
+    vec3 high = (1.0 - shown) / max(1.0 - bare, vec3(0.002));
+    return clamp(min(min(min(low.x, low.y), low.z), min(min(high.x, high.y), high.z)), 0.0, 1.0);
+}
+
+float HasUi(vec3 shown, vec3 bare) {
+    return smoothstep(2.0 / 255.0, Apart, Largest(abs(shown - bare)));
+}
+
+vec3 Over(vec3 shown0, vec3 bare0, vec3 shown1, vec3 bare1, vec3 scene) {
+    float has0 = HasUi(shown0, bare0);
+    float has1 = HasUi(shown1, bare1);
+    vec2 through = vec2(MostThrough(shown0, bare0), MostThrough(shown1, bare1));
+
+    vec3 behind = bare1 - bare0;
+    float told = (0.001 * min(through.x, through.y) + max(dot(shown1 - shown0, behind), 0.0)) / (0.001 + dot(behind, behind));
+    through = mix(through, min(through, vec2(told)), min(has0, has1));
+
+    vec3 over0 = mix(scene, clamp(shown0 + through.x * (scene - bare0), 0.0, 1.0), has0);
+    vec3 over1 = mix(scene, clamp(shown1 + through.y * (scene - bare1), 0.0, 1.0), has1);
+    return mix(over0, over1, time);
+}
+
+vec4 readFlow(uint x, uint y) {
+    uvec2 v = flows.data[flowWidth * y + x];
+    return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y));
+}
+
+float Weight(uvec4 feat, uint phase, uint k) {
+    uint idx = phase + 4u * k;
+    ivec4 g = mixing[idx];
+    int sum = dotPacked4x8EXT(int(feat.x), g.x)
+            + dotPacked4x8EXT(int(feat.y), g.y)
+            + dotPacked4x8EXT(int(feat.z), g.z)
+            + dotPacked4x8EXT(int(feat.w), g.w);
+    precise float affine = fma(scale[idx], float(sum), bias[idx]);
+    return 1.0 / (1.0 + exp2(-1.44269502 * affine));
+}
+
+vec2 PickMotion(ivec2 p) {
+    vec2 center = vec2(p) + 0.5;
+    ivec2 cell = clamp(ivec2(floor((texel * center) * vec2(vectorSize) + cellOffset) + 0.5), ivec2(-1), vectorSize);
+    uint at = uint(vectorSize.x + 2) * uint(cell.y + 1) + uint(cell.x + 1);
+    uint code = motionMap.words[at];
+    vec2 motion = unpackHalf2x16(code);
+    if (int(code) >= 0x7FFE7FFF) {
+        uint base2 = 2u * (mapPlane + at);
+        uint m0 = motionMap.words[base2];
+        uint m1 = motionMap.words[base2 + 1u];
+        if (code == 0x7FFE7FFFu)
+            motion = uintBitsToFloat(uvec2(m0, m1));
+        else
+            motion = unpackHalf2x16(m0);
+    }
+    if ((flags & 2u) != 0u) {
+        uint sIdx = 4u * mapPlane + 2u * at;
+        uint sx = motionMap.words[sIdx];
+        if ((sx & 15u) != 0u) {
+            vec2 inCell = fract((texel * center) * vec2(vectorSize) + cellOffset);
+            uint quarter = (inCell.x >= 0.5 ? 1u : 0u) + (inCell.y >= 0.5 ? 2u : 0u);
+            if (((sx >> quarter) & 1u) != 0u)
+                motion = unpackHalf2x16(motionMap.words[sIdx + 1u]);
+        }
+    }
+    return motion;
+}
+
+void main() {
+    uint lix = gl_LocalInvocationID.x;
+    if ((flags & 0x80000000u) != 0u)
+        imageStore(unusedSet4, ivec2(int(pad[0]), int(pad[4])), uvec4(0u));
+    if (!Usable(lix))
+        return;
+
+    uvec2 local = uvec2(lix & 7u, lix >> 3u);
+    uvec2 id = gl_WorkGroupID.xy * 8u + local + (centreFrom >> 1u);
+    ivec2 corner = ivec2(id * 2u);
+    if (uint(corner.x) >= size.x || uint(corner.y) >= size.y)
+        return;
+
+    vec2 middle = vec2(corner) + 1.0;
+    vec2 m0 = PickMotion(corner);
+    vec2 flowRatio = vec2(flowSize - 1u) / vec2(flowOutput - 1u);
+    uvec2 texelOf = min(uvec2(flowRatio * vec2(corner)), flowSize - 1u);
+    vec4 alongQ = middle.xyxy + flowScale * readFlow(texelOf.x, texelOf.y);
+
+    if (!(Touched(middle) ||
+          Touched(middle + (jitterDelta + back * m0) * toOutput) ||
+          Touched(middle + (jitterDelta - m0) * toOutput) ||
+          Touched(alongQ.xy) ||
+          Touched(alongQ.zw)))
+        return;
+
+    uvec4 feat = texelFetch(features, ivec2(id), 0);
+    bool overlay = (flags & 1u) != 0u;
+
+    [[dont_unroll]] for (uint phase = 0u; phase < 4u; phase++) {
+        ivec2 p = corner + ivec2(int(phase & 1u), int(phase >> 1u));
+        if (uint(p.x) >= size.x || uint(p.y) >= size.y)
+            continue;
+
+        vec3 shown0 = texelFetch(camera0, p, 0).rgb;
+        vec3 shown1 = texelFetch(camera1, p, 0).rgb;
+        vec3 bare0 = BareTexel(0u, uvec2(p) - centreFrom);
+        vec3 bare1 = BareTexel(1u, uvec2(p) - centreFrom);
+
+        float w0 = Weight(feat, phase, 0u);
+        float w1 = Weight(feat, phase, 1u);
+        float w2 = Weight(feat, phase, 2u);
+        float w3 = Weight(feat, phase, 3u);
+        float w4 = max(Weight(feat, phase, 4u), max(HasUi(shown0, bare0), HasUi(shown1, bare1)));
+
+        vec2 center = vec2(p) + 0.5;
+        vec2 mot = (phase == 0u) ? m0 : PickMotion(p);
+        vec3 mv0 = Bare(0u, center + (jitterDelta + back * mot) * toOutput);
+        vec3 mv1 = Bare(1u, center + (jitterDelta - mot) * toOutput);
+        vec3 mvCol = mix(mv1, mv0, w0);
+
+        vec2 atf = flowRatio * vec2(p);
+        uvec2 c0 = uvec2(floor(atf));
+        uvec2 c1 = min(c0 + 1u, flowSize - 1u);
+        vec2 fw = fract(atf), fn = 1.0 - fw;
+        vec4 f00 = readFlow(c0.x, c0.y);
+        vec4 f10 = readFlow(c1.x, c0.y);
+        vec4 f01 = readFlow(c0.x, c1.y);
+        vec4 f11 = readFlow(c1.x, c1.y);
+        precise vec4 along = fma(f11, vec4(fw.y * fw.x), fma(f01, vec4(fn.x * fw.y), fma(f10, vec4(fn.y * fw.x), f00 * (fn.y * fn.x))));
+        vec3 fl0 = Bare(0u, center + flowScale * along.xy);
+        vec3 fl1 = Bare(1u, center + flowScale * along.zw);
+        vec3 flCol = mix(fl1, fl0, w2);
+
+        vec3 warpCol = mix(flCol, mvCol, w1);
+        vec3 stillCol = mix(bare1, bare0, w3);
+        vec3 scene = mix(stillCol, warpCol, w4);
+
+        vec3 outCol = Over(shown0, bare0, shown1, bare1, scene);
+        if (overlay)
+            outCol = mix(outCol, vec3(0.0, 0.6, 0.1), 0.55 * max(HasUi(shown0, bare0), HasUi(shown1, bare1)));
+
+        imageStore(destination, p, vec4(outCol, 1.0));
+    }
+}

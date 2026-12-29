@@ -1,8 +1,7 @@
 0bc0547a7e5fc4291db8708de5b0573b471119641024d8f35cca07987e7afc49  experiments/native-aco/elf/audit-sdk.elf
+348287c4ad36a560748fe7953ae91797b43992a70f4a7a43205204051c80b0e2  experiments/native-aco/elf/centre-blend.elf
 93c191b45358d885d1c000698b5da2b2d06fd9ea94fa91a89fa0acf70a97bbc0  experiments/native-aco/elf/channel-refine-down.elf
 443d6f08289af9a59248bd1abcad55e0a9eb866023a7a06f165bc1e9dcf1ae92  experiments/native-aco/elf/channel-refine.elf
-bbc45b52dd9655ed81499ec64c53a40f618873ddd5a1fcaa074020a8c887d50f  experiments/native-aco/elf/clean-blend-hudless-scrgb.elf
-2b10f38b779d59ca828ef1e27369b0ca16789d1f9ae14ad7c8492f39356d3729  experiments/native-aco/elf/clean-blend-hudless.elf
 bcc584510473168ec4f14a8405bd148bcba3ecb71e76deab4d275ba9bae50bbc  experiments/native-aco/elf/clear-splat-view.elf
 649ff75f6851859565d551533fd5f3258476140999986e1a86fddf32fb2dc439  experiments/native-aco/elf/coarse-column-patch.elf
 81bfcc0b8f7d7d463fbac94bf08fd1fa8222df1cad4d55979489d29d1ae0b567  experiments/native-aco/elf/coarse-down.elf
@@ -133,6 +132,8 @@ c1401bbb8e56d47b2d93ac5b9cd8e4c20fbe6b0d5f9fa8b022bac87a3afd17e6  experiments/na
 802e91af7e0501114e5d2c9764afd1cd6d81bede0fcc434b5be07b6a30870fdd  experiments/native-aco/elf/tail-map-hudless-scrgb.elf
 03f2051e91a92ddf4dfa1d79710309faaf7a632e50ccb17dee0446576d8c591a  experiments/native-aco/elf/tail-map-hudless.elf
 c7f08721b90e76edd5daf584bbde34a23a3cf3a457bbbba18404363db6d3c31e  experiments/native-aco/elf/tail-map-scrgb.elf
+4f631b713ec50ee408521c5c69969ebfbd82d4446b8566cf23c7acf9942197a8  experiments/native-aco/elf/tail-map-still-scrgb.elf
+c43bc290228dfef088effb324cb65be905607057be54f4c9e473817cc4ecbf19  experiments/native-aco/elf/tail-map-still.elf
 a917859efaad45738519bef910811ef76a53b9c1184cee7c361223b84f71f48c  experiments/native-aco/elf/tail-map.elf
 4ab9e29719980024d4d7c5983baf74d2623d07582dc1721b6c14e541db8121d2  experiments/native-aco/elf/tail-matrix-16.elf
 73d6ca28141be3f9f2de493103a1ddc92165292df4a9f9b7353c3cf6046f776b  experiments/native-aco/elf/tail-matrix-32.elf
@@ -151,7 +152,6 @@ e72906dde7223ba8f3cba3ee8003e78d143dfcabaa3a334e992def4aeff619f1  experiments/na
 dbd5a46ed658f232b31023c967e9e53798d7d6032bd377cecb2cf91428ff5ee9  experiments/native-aco/elf/tile-channel-refine.elf
 fd0934a5bd60fe4262790c2e88835739ffc87f5869e6caa5a0b23d6897fe5c58  experiments/native-aco/elf/tile-head-int.elf
 324d02508f58c7f67129aa0badd094d0104867e874cbb5f241bd0b9bb6649f75  experiments/native-aco/elf/tile-refine-window.elf
-c51340d98b4726aca1d349899c445d06309981914f5bbe82a9080d50910ebd76  experiments/native-aco/elf/ui-mask-pass0.elf
 bca549edcfb1e400f2f04765342b7aaf204925670e1e28dddb350a22f8781c2f  experiments/native-aco/elf/unet-patch-10.elf
 a3b8d6c74d6d862d4b66d8fb225813c9a93b2d8d391af11d5faae1ae2257b99d  experiments/native-aco/elf/unet-patch-2.elf
 1768e3470731f4ae7fab7ed421d8795ce8198b47e5d6de0ee92b1bbecbf882b0  experiments/native-aco/elf/unet-patch-3.elf
