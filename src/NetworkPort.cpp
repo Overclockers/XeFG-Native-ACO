@@ -10,23 +10,30 @@
 #endif
 #include "Log.h"
 #include "NvCuda.h"
+#include "Products.h"
 #include "RealVendor.h"
 #include "Settings.h"
+#include "Timing.h"
 #include "Util.h"
 #include "VtableHooks.h"
 #include "shaders/PortCoarse.h"
 #include "shaders/PortCoop.h"
 #include "shaders/PortCoopRdna3.h"
 #include "shaders/PortConvAgs.h"
+#include "shaders/PortConvAgsEarly.h"
 #include "shaders/PortConvRdna3.h"
 #include "shaders/PortCudaCopy.h"
 #include "shaders/PortCudaLayout.h"
 #include "shaders/PortDot.h"
 #include "shaders/PortDotDxil.h"
+#include "shaders/PortDotRdna2.h"
 #include "shaders/PortRefine.h"
 #include "shaders/PortRefineDot.h"
 #include "shaders/PortRefineRdna3.h"
+#include "shaders/PortTensorHash.h"
 #include "shaders/PortUNetAgs.h"
+#include "shaders/PortUNetAgsEarly.h"
+#include "shaders/PortUNetProducts.h"
 #include "shaders/PortUNetRdna3.h"
 #ifdef WMMA_EMULATION
 #include "shaders/PortCoopRdna3Emu.h"
@@ -47,7 +54,9 @@
 #include "shaders/XeFGMotionMap.h"
 #include "shaders/XeFGStemMap.h"
 #include "shaders/XeFGStemMapCm.h"
-#include "shaders/XeFGUiMask.h"
+#include "shaders/XeFGCentre.h"
+#include "shaders/XeFGPanels.h"
+#include "shaders/XeFGStillUi.h"
 
 #include <Windows.h>
 #include <wrl/client.h>
@@ -231,6 +240,17 @@ namespace
 		return ids >> 16 == RealVendor::Amd && ((id >= 0x7550 && id <= 0x755F) || (id >= 0x7590 && id <= 0x759F));
 	}
 
+	// By PCI device: Navi 31 to 33, then the APUs: Phoenix and Hawk Point, Strix Point, Strix Halo, Krackan Point
+	bool IsRdna3(uint32_t id)
+	{
+		return (id >= 0x7440 && id <= 0x749F) || id == 0x73F0 || id == 0x15BF || id == 0x15C8 || id == 0x1900 || id == 0x1901 || id == 0x150E ||
+			id == 0x1586 || id == 0x1114 || id == 0x1902;
+	}
+
+	// By PCI device: NVIDIA's GB202, GB203, GB206 and GB207, then GB205, with their laptop and workstation cards. Not GB20B, which
+	// shares the CPU's memory
+	bool IsRtx50(uint32_t id) { return (id >= 0x2B80 && id <= 0x2DFF) || (id >= 0x2F00 && id <= 0x2F7F); }
+
 	// DLSSG_TO_XEFG_QUAD_UPS, 0 or 1, decides for any GPU, to compare
 	bool QuadUps(bool byDefault)
 	{
@@ -399,6 +419,7 @@ namespace
 		std::set<const uint8_t*> kernels; // that couldn't be created, by blob. With lock held
 		std::map<const uint8_t*, uint32_t> starvedKernels; // how often one had no memory. With lock held
 		std::set<std::string> said;       // what goes without one, in the log already. With lock held
+		std::set<std::string> lost;       // what those kernels were for, see NotCreated. With lock held
 		std::string cmFailure;            // the last one, with failuresLock held
 		std::string cmSharpFailure;       // and that of cmSharp, the same way
 	};
@@ -480,9 +501,11 @@ namespace
 		return it == failures.end() ? nullptr : it->second;
 	}
 
-	// DLSSG_TO_XEFG_FAIL, for development: what is made to fail, as words. coarse, refine, unet, map, blend, clean: the first
-	// kernel created for it, once in the process. memory: the first large buffer. upsample: the dll's flow upsample, once.
-	// matrices: the cooperative matrix self-test's answer, always
+	// DLSSG_TO_XEFG_FAIL, for development: what is made to fail, as words. coarse, refine, unet, map, blend, clean, grouped: the
+	// first kernel created for it, once in the process. memory: the first large buffer. upsample: the dll's flow upsample, once.
+	// matrices: the cooperative matrix self-test's answer, always. Of the other kernel sets, tuned and products: a kernel of
+	// KernelSet::Tuned and Fewer, weights: one layer's don't fit in Fewer's, check: the comparison finds another value, compare: it
+	// can't be made
 	bool FailOnPurpose(std::string_view word)
 	{
 		static const std::string setting = Settings::Variable("FAIL").value_or("");
@@ -589,6 +612,8 @@ namespace
 	};
 
 	using NetworkPort::BufferView;
+	using NetworkPort::KernelSet;
+	using NetworkPort::KernelSets;
 
 	// What XeFG set on the list it records into, from Begin to End
 	struct Recording
@@ -644,7 +669,11 @@ namespace
 		bool blended = false; // XeFG's blend was one the sharp one can replace
 		Capture stem;       // XeFG's stem: the sharp blend needs what it was bound to
 		bool motionMap = true;
-		NetworkPort::Bare bare; // Cleaner UI's
+		KernelSet kernels = KernelSet::Present; // that run, choice.kernels is what was asked for
+		NetworkPort::StillUi stillUi; // Cleaner UI's
+		bool still = false;     // port.stillUi is this pair's, and the blend's kernel that takes it is there
+		NetworkPort::Choice choice;
+		bool grouped = false;   // the map and the stem ran with choice.newPasses, the blend's kernel for it is there
 		bool mapped = false; // it went by the motion map (RecordStem) and stored no warps
 		bool canQuarter = false; // the splat is a padded one that has a twin for quarters
 		bool quarters = false;   // which ran
@@ -721,6 +750,7 @@ namespace
 	{
 		ComPtr<ID3D12Resource> weights[UNetLayers], params[UNetLayers];
 		Tensor tensors[UNetLayers], ups[UNetLayers];
+		uint32_t idle[UNetLayers]{}; // evaluations in a row that had no use for one of the ups
 		bool repacked = false, logged = false;
 
 		// The CUDA kernels' (Path::Cuda): the convs' weights and params repacked once more for them, and their tensors,
@@ -754,6 +784,7 @@ namespace
 		const uint8_t* data;
 		size_t size;
 		const CudaSpec* cuda = nullptr;
+		std::span<const uint8_t> rootSignature{}; // of a SPIR-V kernel that isn't in a table: ProductKernels'
 	};
 
 	template <size_t N> constexpr Blob B(const uint8_t (&blob)[N]) { return { blob, N }; }
@@ -804,11 +835,62 @@ namespace
 	// DLSSG_TO_XEFG_COOP_RDNA3_EMU=1)
 	enum class MatrixLayout { Rdna4, Rdna3, Rdna3Emulated };
 
+	// KernelSet::Fewer's kernels of the U-Net's layers with fewer products (Products.h), made from XeFG's weights
+	struct ProductKernels
+	{
+		struct Layer
+		{
+			std::vector<std::vector<uint32_t>> code; // for every 16 output channels, empty: the weights don't fit
+			uint64_t params = 0;                     // where the layer's start in params
+		} layers[std::size(PortUNetProducts)];
+		std::vector<uint32_t> params;
+	};
+
+	constexpr uint32_t Bit(KernelSet set) { return 1u << uint32_t(set); }
+
+	// The kernel sets beside the present one (NetworkPort::KernelSet)
+	struct Sets
+	{
+		uint32_t asked = 0;      // Bit by set: made and compared, or on their way
+		uint32_t kept = 0;       // the ones that not only a trial asked for, which FreeTrials leaves
+		bool off = false;        // given up, for as long as the port has its device
+		bool ready = false;      // compared, they can run
+		uint32_t settled = 0;    // bit by part: its kernels are created or given up
+		uint32_t sizes[Parts]{}; // bit by size class: a part's that settled
+		std::vector<std::string> notes; // see KernelSetsCheck
+		uint32_t layers = 0;            // whose outputs were compared
+		uint64_t ran[KernelSets]{};     // evaluations
+
+		// Not to run: [Tuned's kernel, Fewer's][part][layer, or 0 for a flow net's first conv and 1 for the others]
+		bool banned[2][Parts][UNetLayers]{};
+
+		// The comparison: hashes of what every set's layers wrote for the same inputs
+		uint32_t checking = 0, pending = 0; // the sets it's of, in the evaluation being recorded and in one the GPU may not be through
+		uint32_t compared = 0, waited = 0;  // times they were all alike, evaluations since the last one
+		uint32_t tries = 0;
+		uint32_t unsettled = 0;             // evaluations in a row without all kernels, since
+		ULONGLONG since = 0;
+		ComPtr<ID3D12Resource> hashes;
+		uint32_t* words = nullptr; // theirs, mapped: SetHash
+		std::function<bool()> done;
+
+		// Fewer's: XeFG's weights copied to where the CPU reads them, the kernels made from them, their parameters
+		struct Products
+		{
+			ComPtr<ID3D12Resource> weights, upload, params;
+			std::function<bool()> copied;
+			uint32_t waited = 0;
+			bool making = false, off = false, ready = false;
+			std::shared_ptr<const ProductKernels> kernels;
+		} products;
+	};
+
 	struct Port
 	{
 		ID3D12Device* device = nullptr;
 		UINT increment = 0;
 		std::map<const uint8_t*, Kernel> kernels; // the created ones, by blob
+		std::set<const uint8_t*> wanted;          // the ones that not only a trial (Choice::trial) asked for
 		ComPtr<ID3D12Resource> magic;             // the AMD intrinsics' UAV
 		int rdna4 = -1;                           // IsRdna4, -1: not asked yet
 		ComPtr<ID3D12Resource> matrixTestOut;     // the self-test's answer, mapped
@@ -837,8 +919,6 @@ namespace
 		NativeAco::Pipeline pairFeature, pairTail, pairCompose, mapTail, mapTailHudless, mapTailScrgb, mapTailHudlessScrgb;
 		NativeAco::Pipeline acoMotionMap, acoMotionMapForward, acoMotionMapJitter;
 		NativeAco::Pipeline acoStemMap, acoStemMapPq, acoStemMapJitter, acoStemMapPqJitter;
-		NativeAco::Pipeline acoUiMaskPass0, acoCleanBlendHudless, acoCleanBlendHudlessScrgb;
-		bool triedCleanAco = false;
 		NativeAco::Pipeline cellCompose[std::size(cellTails)];
 		bool triedPair = false;
 		NativeAco::Pipeline flow;
@@ -849,14 +929,13 @@ namespace
 #endif
 		bool triedFlow = false;
 #endif
+		Sets sets;
 		ComPtr<ID3D12Resource> motionMap; // XeFGMotionMap.hlsl's
 		ComPtr<ID3D12Resource> lastLayer; // XeFGLastLayer.hlsl's
-		ComPtr<ID3D12Resource> uiMask;    // XeFGUiMask.hlsl's, of the pair being recorded once uiMasked
-		ComPtr<ID3D12Resource> uiCheck, uiCheckReadback; // and whether the image without interface is of use, for all pairs
-		const volatile uint32_t* uiChecked = nullptr;    // the latter, mapped
-		bool uiMasked = false;
-		ComPtr<ID3D12DescriptorHeap> bareHeap; // the views of Recording::bare
-		uint32_t bareNext = 0;
+		ComPtr<ID3D12Resource> stillUi; // XeFGStillUi.hlsl's, of the pair being recorded once stillMade
+		bool stillMade = false;
+		bool centreMade = false; // and has XeFGCentre.hlsl's square
+		uint32_t stillTurn = 0; // which of its two states is the last pair's
 		std::shared_ptr<Failures> failures; // the device's
 		std::function<bool()> done;         // whether the GPU is through the last evaluation that used the port
 		bool tracked = false;               // and whether that is more than a guess (DeferredDestroy::Entry)
@@ -974,15 +1053,20 @@ namespace
 		ComPtr<ID3D12Device> device;
 		Blob blob;
 		const char* what; // it's for
-		Port* port = &defaultPort;
+		uint64_t trial = 0;               // for one, which FreeTrials ends: trials then
+		std::shared_ptr<const void> keep; // what the blob is in, where that isn't the dll
+		std::function<void()> make;       // to do instead of creating a kernel, the blob is only its name
+		Port* port = nullptr;
 	};
+
+	std::tuple<uint64_t, uint64_t, const uint8_t*> Name(const Job& job) { return { job.generation, job.trial, job.blob.data }; }
 
 	struct Queue
 	{
 		std::mutex mutex; // never held together with lock the other way round: lock, then this
 		std::condition_variable wake, idle;
 		std::deque<Job> jobs;
-		std::set<std::pair<uint64_t, const uint8_t*>> pending; // queued or being created, by generation and blob
+		std::set<std::tuple<uint64_t, uint64_t, const uint8_t*>> pending; // queued or being created: Name
 		std::atomic_uint32_t total = 0, done = 0;              // of the work since the queue was last empty
 		bool started = false;
 		ID3D12Device* busy = nullptr; // the device of the job the worker holds
@@ -992,20 +1076,32 @@ namespace
 	Queue& queue = *new Queue;
 	// Counts the port's devices: a job of an older one is dropped instead of written into the port
 	std::atomic_uint64_t generation = 0;
+	// and how often what trials asked for was freed, the same way
+	std::atomic_uint64_t trials = 1;
+
+	// NetworkPort::EndTrials was called. The next evaluation frees, not the caller: one that is being recorded may be between two
+	// passes that need each other
+	std::atomic_bool trialsEnded = false;
+
+	bool Stale(const Job& job) { return job.generation != generation || (job.trial && job.trial != trials); }
 
 	// Set while this thread creates one of the port's own pipelines, which OnPipeline then leaves alone
 	thread_local bool creatingKernel = false;
 
 #ifdef XEFG_NATIVE_ACO
-	Blob ConvBlob(Path path, ConvKind kind, int sizeClass);
+	Blob ConvBlob(Path path, ConvKind kind, int sizeClass, bool early = false);
 	Blob RefineInBlob();
 #endif
+	// What some kernels are for, in the log and in the test's line (NotCreated)
+	constexpr const char *TunedName = "RDNA2 kernels", *ProductsName = "fewer products", *HashName = "kernel check",
+		*GroupedName = "new passes";
 
 	HRESULT CreateKernel(const Job& job, Kernel& kernel)
 	{
 		// See FailOnPurpose, by the names Ready gets
 		constexpr std::pair<const char*, const char*> Words[] = { { "coarse", "coarse flow net" }, { "refine", "refinement flow net" },
-			{ "unet", "fusion U-Net" }, { "map", "motion map" }, { "blend", "sharp blend" }, { "clean", "Cleaner UI" } };
+			{ "unet", "fusion U-Net" }, { "tuned", TunedName }, { "products", ProductsName }, { "map", "motion map" },
+			{ "compare", HashName }, { "blend", "sharp blend" }, { "clean", "Cleaner UI" }, { "grouped", GroupedName } };
 		static bool failedOnce[std::size(Words)]{};
 		for (size_t i = 0; i < std::size(Words); i++)
 			if (!failedOnce[i] && !strcmp(Words[i].second, job.what) && FailOnPurpose(Words[i].first))
@@ -1033,6 +1129,10 @@ namespace
 		find(PortCoopKernels);
 		find(PortCoopRdna3Kernels);
 		find(PortDotKernels);
+		find(PortDotRdna2Kernels);
+		find(PortTensorHashKernels);
+		if (!job.blob.rootSignature.empty())
+			rootSignature = { job.blob.rootSignature.data(), job.blob.rootSignature.size() };
 #ifdef WMMA_EMULATION
 		find(PortCoopRdna3EmuKernels);
 #endif
@@ -1200,10 +1300,12 @@ namespace
 				queue.busy = job.device.Get();
 			}
 
-			const bool stale = job.generation != generation;
+			const bool stale = Stale(job);
 			Kernel kernel;
 			HRESULT result = S_OK;
-			if (!stale)
+			if (!stale && job.make)
+				job.make();
+			else if (!stale)
 			{
 				if (!created)
 					started = std::chrono::steady_clock::now();
@@ -1216,12 +1318,13 @@ namespace
 			bool again = false;
 			{
 				std::scoped_lock guard(lock);
-				if (job.generation == generation)
+				if (!Stale(job) && !job.make)
 				{
 					auto& port = *job.port;
 					again = result == E_OUTOFMEMORY && !job.blob.cuda && ++port.failures->starvedKernels[job.blob.data] < MemoryTries;
+					// It's there already where a trial and the settings asked for it at once
 					if (SUCCEEDED(result))
-						port.kernels[job.blob.data] = std::move(kernel);
+						port.kernels.try_emplace(job.blob.data, std::move(kernel));
 					// The CUDA path goes as a whole
 					else if (job.blob.cuda)
 						port.failures->cuda = true;
@@ -1229,7 +1332,7 @@ namespace
 						NoMemory("a kernel", job.blob.size, result);
 					// Only what needs this one goes without, see Ready
 					else
-						port.failures->kernels.insert(job.blob.data);
+						port.failures->kernels.insert(job.blob.data), port.failures->lost.insert(job.what);
 				}
 			}
 
@@ -1241,12 +1344,13 @@ namespace
 
 			// Nothing of the job's device is held once the worker is idle (Release waits for that)
 			job.device.Reset();
+			job.keep.reset();
 			kernel = {};
 
 			bool drained;
 			{
 				std::scoped_lock guard(queue.mutex);
-				queue.pending.erase({ job.generation, job.blob.data });
+				queue.pending.erase(Name(job));
 				queue.done++;
 				if (drained = queue.jobs.empty())
 					queue.total = queue.done = 0;
@@ -1264,7 +1368,7 @@ namespace
 	}
 
 	// Queues the kernels that aren't queued yet, with lock held. False: no worker
-	bool Enqueue(ID3D12Device* device, const std::vector<Blob>& blobs, const char* what)
+	bool Enqueue(std::vector<Job> jobs)
 	{
 		std::scoped_lock guard(queue.mutex);
 		if (!queue.started)
@@ -1282,14 +1386,31 @@ namespace
 			PinThisModule();
 		}
 
-		for (const auto& blob : blobs)
-			if (queue.pending.insert({ generation, blob.data }).second)
+		for (auto& job : jobs)
+			if (queue.pending.insert(Name(job)).second)
 			{
-				queue.jobs.push_back({ generation, device, blob, what, &CurrentPort() });
+				if (!job.port)
+					job.port = &CurrentPort();
+				queue.jobs.push_back(std::move(job));
 				queue.total++;
 			}
 		queue.wake.notify_one();
 		return true;
+	}
+
+	// Takes the jobs which says back that no worker has begun, with queue.mutex held
+	void Unqueue(const std::function<bool(const Job&)>& which)
+	{
+		std::erase_if(queue.jobs, [&](const Job& job)
+			{
+				if (!which(job))
+					return false;
+				queue.pending.erase(Name(job));
+				queue.total--;
+				return true;
+			});
+		if (queue.jobs.empty() && !queue.busy)
+			queue.total = queue.done = 0;
 	}
 
 	// What recording a part or a pass gave. All but Done: nothing recorded that matters, XeFG's dispatches run. For Mismatch
@@ -1307,9 +1428,12 @@ namespace
 	Result Ready(ID3D12Device* device, const std::vector<Blob>& blobs, const char* what)
 	{
 		auto& port = CurrentPort();
-		std::vector<Blob> missing;
+		const bool trial = recording && recording->choice.trial;
+		std::vector<Job> missing;
 		for (const auto& blob : blobs)
 		{
+			if (!trial)
+				port.wanted.insert(blob.data);
 			if (port.kernels.contains(blob.data))
 				continue;
 			if (port.failures->kernels.contains(blob.data))
@@ -1318,7 +1442,7 @@ namespace
 					Log::Error("Network port: {}: off on this device, one of its kernels couldn't be created", what);
 				return Result::Refused;
 			}
-			missing.push_back(blob);
+			missing.push_back({ generation, device, blob, what, trial ? trials.load() : 0, {}, {}, &port });
 		}
 
 		if (missing.empty())
@@ -1327,17 +1451,17 @@ namespace
 #ifdef XEFG_NATIVE_ACO
 		if (NativeAco::Configuration().test != NativeAco::Mode::Individual)
 		{
-			for (const auto& blob : missing)
+			for (const auto& job : missing)
 			{
 				Kernel kernel;
-				if (FAILED(CreateKernel({ generation, device, blob, what, &port }, kernel)))
+				if (FAILED(CreateKernel(job, kernel)))
 					return Result::Refused;
-				port.kernels.emplace(blob.data, std::move(kernel));
+				port.kernels.emplace(job.blob.data, std::move(kernel));
 			}
 			return Result::Done;
 		}
 #endif
-		if (!WaitsForMemory() && !Enqueue(device, missing, what))
+		if (!WaitsForMemory() && !Enqueue(std::move(missing)))
 		{
 			static const bool logged = (Log::Error("Network port: its worker thread doesn't start, XeFG's shaders run until it does"), true);
 			(void)logged;
@@ -1396,9 +1520,38 @@ namespace
 		}
 	}
 
+	// The set of kernels being recorded, while one of these is alive
+	KernelSet recorded = KernelSet::Present; // with lock held
+	struct Kernels
+	{
+		explicit Kernels(KernelSet set) { recorded = set; }
+		~Kernels() { recorded = KernelSet::Present; }
+	};
+
+	// blob, the tuned kernel of a layer (Sets::banned's), is to run in the present one's place
+	bool Tuned(uint32_t part, uint32_t layer, const uint8_t* blob)
+	{
+		const auto& port = CurrentPort();
+		return recorded != KernelSet::Present && !port.sets.banned[0][part][layer] && port.kernels.contains(blob);
+	}
+
+	// blob was recorded, for NetworkPort::Ran
+	void RanKernel(const uint8_t* blob)
+	{
+		if (recorded != KernelSet::Present && std::ranges::any_of(PortDotRdna2Kernels, [blob](const auto& k) { return k.blob == blob; }))
+			ran |= NetworkPort::RanTuned;
+	}
+
 	const PortDotConv& DotConv(ConvKind kind, int sizeClass)
 	{
 		const auto& port = CurrentPort();
+		if (recorded != KernelSet::Present)
+		{
+			const bool down = kind == ConvKind::Stride2In112 || kind == ConvKind::Stride2In32;
+			const auto& tuned = PortDotRdna2Convs[int(kind)][sizeClass];
+			if (Tuned(kind == ConvKind::In224 || kind == ConvKind::Stride2In112 ? 0 : 1, down ? 0 : 1, tuned.blob))
+				return tuned;
+		}
 		return (port.dxilDots ? PortDotDxilConvs : PortDotConvs)[port.dotTable][int(kind)][sizeClass];
 	}
 
@@ -1426,13 +1579,16 @@ namespace
 		return (kind == ConvKind::In64 ? in64 : stride2In32)[sizeClass];
 	}
 
-	Blob ConvBlob(Path path, ConvKind kind, int sizeClass)
+	// early: see Early
+	Blob ConvBlob(Path path, ConvKind kind, int sizeClass, bool early)
 	{
 #define PORT_CONV(prefix, layer) \
 	{ { prefix##layer##Small, sizeof(prefix##layer##Small) }, { prefix##layer##Medium, sizeof(prefix##layer##Medium) }, \
 	  { prefix##layer##Large, sizeof(prefix##layer##Large) } }
 		static constexpr Blob ags[4][3] = { PORT_CONV(PortConvAgs, In224), PORT_CONV(PortConvAgs, Stride2In112),
 			PORT_CONV(PortConvAgs, In64), PORT_CONV(PortConvAgs, Stride2In32) };
+		static constexpr Blob agsEarly[4][3] = { PORT_CONV(PortConvAgsEarly, In224), PORT_CONV(PortConvAgsEarly, Stride2In112),
+			PORT_CONV(PortConvAgsEarly, In64), PORT_CONV(PortConvAgsEarly, Stride2In32) };
 		static constexpr Blob rdna3[4][3] = { PORT_CONV(PortConvRdna3, In224), PORT_CONV(PortConvRdna3, Stride2In112),
 			PORT_CONV(PortConvRdna3, In64), PORT_CONV(PortConvRdna3, Stride2In32) };
 #ifdef WMMA_EMULATION
@@ -1454,7 +1610,7 @@ namespace
 			return rdna3Emu[int(kind)][sizeClass];
 #endif
 		default:
-			return ags[int(kind)][sizeClass];
+			return (early ? agsEarly : ags)[int(kind)][sizeClass];
 		}
 	}
 
@@ -1475,7 +1631,7 @@ namespace
 	}
 
 	// The U-Net's kernels per size class and layer
-	const PortUNetVariant (*UNetVariants(Path path))[12]
+	const PortUNetVariant (*UNetVariants(Path path, bool early))[12]
 	{
 		if (path == Path::CooperativeMatrix)
 		{
@@ -1501,8 +1657,37 @@ namespace
 			return PortUNetRdna3EmuLayers;
 #endif
 		default:
-			return PortUNetAgsLayers;
+			return early ? PortUNetAgsEarlyLayers : PortUNetAgsLayers;
 		}
+	}
+
+	// A kernel that only this one of the AMD intrinsics' two sets for RDNA4 has couldn't be created. With lock held
+	bool SetFailed(bool early)
+	{
+		const auto& failed = CurrentPort().failures->kernels;
+		if (failed.empty())
+			return false;
+		const auto lost = [&failed](const uint8_t* blob, const uint8_t* other) { return blob != other && failed.contains(blob); };
+		for (int size = 0; size < 3; size++)
+		{
+			for (const auto kind : { ConvKind::In224, ConvKind::Stride2In112, ConvKind::In64, ConvKind::Stride2In32 })
+				if (lost(ConvBlob(Path::AmdIntrinsics, kind, size, early).data, ConvBlob(Path::AmdIntrinsics, kind, size, !early).data))
+					return true;
+			for (int layer = 0; layer < 12; layer++)
+				if (lost(UNetVariants(Path::AmdIntrinsics, early)[size][layer].blob, UNetVariants(Path::AmdIntrinsics, !early)[size][layer].blob))
+					return true;
+		}
+		return false;
+	}
+
+	// The AMD intrinsics' kernels are the second set's (ags_early in shaders/build.py), which wait less for memory: always but
+	// for a test or DLSSG_TO_XEFG_EARLY_LOADS=0. RDNA4's layout has one, the others run what they always do. Where one of a
+	// set's kernels couldn't be created it's the other set, also in a test, which else turned the part off for good
+	bool Early(const Recording& r)
+	{
+		if (r.strict || r.path != Path::AmdIntrinsics || WaveMatrix::Layout() != WaveMatrix::AmdLayout::Rdna4)
+			return false;
+		return r.choice.earlyLoads != SetFailed(r.choice.earlyLoads);
 	}
 
 	// PortUNetConvDot.comp's (and .hlsl's) groups along x for outW x outH output pixels (its header comment)
@@ -1518,6 +1703,13 @@ namespace
 		return v.patch ? up(up(outW, v.PX) * outH, threads) : up(outW * outH, threads * v.PX);
 	}
 
+	void LogSets(const Port& port)
+	{
+		if (const auto& ran = port.sets.ran; ran[1] || ran[2])
+			Log::Info("Network port: kernel sets: {} generated frames on the present kernels, {} on the ones tuned for RDNA2, {} with fewer "
+				"products too", ran[0], ran[1], ran[2]);
+	}
+
 	// Lists that use what the port has on its device may still run
 	void LeaveDevice()
 	{
@@ -1525,6 +1717,7 @@ namespace
 			{
 				if (p.device)
 				{
+					LogSets(p);
 					auto done = std::move(p.done);
 					const bool tracked = p.tracked;
 					ID3D12Device* const old = p.device;
@@ -2024,6 +2217,315 @@ namespace
 		UavBarrier(list);
 	}
 
+	// ---- The kernel sets beside the present one (NetworkPort::KernelSet) ----
+
+	constexpr uint32_t HashWords = KernelSets * Parts * UNetLayers * 4;
+	// PortTensorHash.comp's sums for what a layer of a set wrote, the third counts the pixels
+	uint32_t* SetHash(KernelSet set, uint32_t part, uint32_t layer)
+	{
+		return CurrentPort().sets.words + ((uint32_t(set) * Parts + part) * UNetLayers + layer) * 4;
+	}
+
+	void SetNote(std::string text)
+	{
+		auto& notes = CurrentPort().sets.notes;
+		if (std::ranges::find(notes, text) != notes.end())
+			return;
+		Log::Warn("Network port: kernel sets: {}, the present one runs there", text);
+		notes.push_back(std::move(text));
+	}
+
+	void GiveSetsUp(const char* why)
+	{
+		auto& s = CurrentPort().sets;
+		s.off = true;
+		s.ready = false;
+		s.checking = 0;
+		s.notes = { std::format("all kernels: {}", why) };
+		Log::Warn("Network port: kernel sets: given up ({}), the present one runs", why);
+	}
+
+	// What only trials asked for (NetworkPort::EndTrials), which the lists before may still use
+	void FreeTrials()
+	{
+		auto& port = CurrentPort();
+		trials++;
+		{
+			std::scoped_lock guard(queue.mutex);
+			Unqueue([](const Job& job) { return job.trial != 0; });
+		}
+
+		auto& s = port.sets;
+		auto old = std::make_unique<Port>();
+		for (auto it = port.kernels.begin(); it != port.kernels.end();)
+			if (const auto kernel = it++; !port.wanted.contains(kernel->first))
+				old->kernels.insert(port.kernels.extract(kernel));
+		if (!(s.kept & Bit(KernelSet::Fewer)))
+		{
+			for (size_t n = 0; s.products.kernels && n < std::size(PortUNetProducts); n++)
+				for (const auto& code : s.products.kernels->layers[n].code)
+				{
+					// Something else can get its address
+					const auto blob = reinterpret_cast<const uint8_t*>(code.data());
+					port.failures->kernels.erase(blob);
+					port.failures->starvedKernels.erase(blob);
+				}
+			old->sets.products = std::exchange(s.products, {});
+		}
+		if (!s.kept)
+		{
+			LogSets(port);
+			old->sets.hashes = std::move(s.hashes);
+			s = {};
+		}
+		s.asked = s.kept;
+		if (const size_t count = old->kernels.size())
+			Log::Info("Network port: {} kernels that only the test ran are freed", count);
+		Retire(std::make_shared<Retired>(Retired{ port.device, nullptr, std::move(old) }), port.done, port.tracked);
+	}
+
+	enum class Made { Yes, No, NotYet };
+
+	// A kernel of the sets: there, given up, or on its way from now on. kept: one of them stays after a trial
+	Made MakeKernel(ID3D12Device* device, const Blob& blob, const char* what, bool kept, std::shared_ptr<const void> keep = nullptr)
+	{
+		auto& port = CurrentPort();
+		if (kept)
+			port.wanted.insert(blob.data);
+		if (port.kernels.contains(blob.data))
+			return Made::Yes;
+		if (port.failures->kernels.contains(blob.data))
+			return Made::No;
+		if (!WaitsForMemory())
+			Enqueue({ { generation, device, blob, what, kept ? 0 : trials.load(), std::move(keep), {}, &port } });
+		return Made::NotYet;
+	}
+
+	// A tuned kernel, of a layer or a flow net's convs (what). sets: a Bit for each it's for
+	struct SetKernel
+	{
+		Blob blob;
+		uint32_t sets;
+		const char* what;
+		int layer = -1;
+	};
+
+	// Gets a part's kernels made, each by itself: the present one stands in for one that can't be. more: something of the part's
+	// is still to come
+	void SettlePart(ID3D12Device* device, uint32_t part, int sizeClass, const std::vector<SetKernel>& kernels, bool more = false)
+	{
+		auto& s = CurrentPort().sets;
+		bool settled = !more;
+		for (const auto& blob : { B(PortTensorHash), B(PortTextureHash) })
+		{
+			const Made made = MakeKernel(device, blob, HashName, s.kept != 0);
+			if (made == Made::No)
+				return GiveSetsUp("they can't be compared");
+			settled &= made == Made::Yes;
+		}
+		for (const auto& kernel : kernels)
+		{
+			if (!(kernel.sets & s.asked))
+				continue;
+			const Made made = MakeKernel(device, kernel.blob, TunedName, (kernel.sets & s.kept) != 0);
+			if (made == Made::No)
+				SetNote(std::format("tuned, {} {}{}: its kernel couldn't be created", PartNames[part], kernel.what,
+					kernel.layer < 0 ? "" : std::format(" {}", kernel.layer)));
+			settled &= made != Made::NotYet;
+		}
+
+		// Another size can take other kernels. One that was compared before counts, two contexts could take turns
+		if (settled && !(s.sizes[part] & 1u << sizeClass))
+			s.compared = s.tries = 0;
+		s.sizes[part] |= settled ? 1u << sizeClass : 0;
+		s.settled = settled ? s.settled | 1u << part : s.settled & ~(1u << part);
+	}
+
+	// Hashes a layer's output for the comparison. texture: the U-Net's, of the tensor's size
+	void HashTensor(ID3D12GraphicsCommandList* list, uint32_t part, uint32_t layer, const Tensor& t, D3D12_GPU_DESCRIPTOR_HANDLE texture = {})
+	{
+		auto& port = CurrentPort();
+		Use(list, K(texture.ptr ? PortTextureHash : PortTensorHash));
+		const uint32_t blocks = texture.ptr ? 1 : t.channels / 16;
+		const uint32_t k[12] = { t.width, t.height, t.padded, t.rows, blocks, uint32_t(SetHash(recorded, part, layer) - port.sets.words) };
+		setConstants(list, 0, 12, k, 0);
+		if (texture.ptr)
+			setTable(list, 6, texture);
+		else
+			setUav(list, 1, t.buffer->GetGPUVirtualAddress());
+		setUav(list, texture.ptr ? 5 : 3, port.sets.hashes->GetGPUVirtualAddress());
+		dispatch(list, (t.width * t.height + 63) / 64, blocks, 1);
+		UavBarrier(list);
+	}
+
+	const ProductKernels::Layer* ProductLayer(uint32_t layer)
+	{
+		const auto& s = CurrentPort().sets;
+		for (size_t n = 0; s.products.ready && !s.banned[1][2][layer] && n < std::size(PortUNetProducts); n++)
+			if (PortUNetProducts[n].layer == layer && !s.products.kernels->layers[n].code.empty())
+				return &s.products.kernels->layers[n];
+		return nullptr;
+	}
+
+	constexpr uint32_t Comparisons = 3; // evaluations whose layers have to be alike
+
+	// What the comparison found, once the GPU is through it
+	void CompareSets()
+	{
+		constexpr uint32_t Tensors[Parts] = { 8, 8, UNetLayers };
+		auto& s = CurrentPort().sets;
+		const uint32_t sets = std::exchange(s.pending, 0);
+		// One was asked for or freed since: another time
+		if (sets != s.asked)
+			return;
+		// The first of them, whose flow nets are the others' too
+		const KernelSet flows = sets & Bit(KernelSet::Tuned) ? KernelSet::Tuned : KernelSet::Fewer;
+
+		static bool failedOnce = false;
+		if (FailOnPurpose("check") && !std::exchange(failedOnce, true))
+			SetHash(KernelSet::Fewer, 2, 1)[0]++;
+
+		uint32_t tensors = 0;
+		bool same = true;
+		for (const KernelSet set : { KernelSet::Tuned, KernelSet::Fewer })
+			for (uint32_t part = 0; part < Parts && (sets & Bit(set)); part++)
+				// A flow net's first tensor is its input layer's, the same kernel's
+				for (uint32_t i = part == 2 ? 0 : 1; i < Tensors[part] && (part == 2 || set == flows); i++)
+				{
+					const uint32_t* const present = SetHash(KernelSet::Present, part, i);
+					const uint32_t* const other = SetHash(set, part, i);
+					// Not all of it was recorded, or run: another time
+					if (!present[2] || !other[2])
+						return;
+					tensors++;
+					if (std::equal(present, present + 3, other))
+						continue;
+					same = false;
+					const uint32_t layer = part == 2 ? i : i == 1 ? 0 : 1;
+					const bool products = part == 2 && set == KernelSet::Fewer && ProductLayer(i);
+					s.banned[products][part][layer] = true;
+					SetNote(std::format("{}, {} layer {}: IT GIVES OTHER VALUES THAN THE PRESENT ONE", products ? "fewer products" : "tuned",
+						PartNames[part], i));
+					// The layers after it had other inputs
+					break;
+				}
+
+		// Every ban takes a kernel out, so this ends
+		s.compared = same ? s.compared + 1 : 0;
+		s.layers = tensors;
+		if (s.compared == Comparisons)
+			Log::Info("Network port: kernel sets: ready, {} layers' outputs are the present kernels' to the bit in {} generated frames",
+				tensors, Comparisons);
+	}
+
+	// For an evaluation about to be recorded on dot products, first: of a pair. Returns the set it runs with, choice's once that is
+	// ready, and has it compare the sets where that is due
+	KernelSet BeginSets(const NetworkPort::Choice& choice, bool first)
+	{
+		constexpr uint32_t Wait = 48;
+		// Far more than a comparison takes that finds something: each time it can also find nothing in the hashes
+		constexpr uint32_t MostTries = 100;
+		auto& port = CurrentPort();
+		auto& s = port.sets;
+		s.checking = 0;
+		if (choice.kernels != KernelSet::Present && !s.off)
+		{
+			const uint32_t bit = Bit(choice.kernels);
+			if (!(s.asked & bit))
+			{
+				if (!NetworkPort::HasKernelSets(port.device, Path::DotProduct))
+					return KernelSet::Present;
+				// All are compared together, so the ones that ran wait for the new one
+				s.asked |= bit;
+				s.settled = s.compared = s.tries = 0;
+				Log::Info("Network port: kernel sets: making the {}", choice.kernels == KernelSet::Fewer ? ProductsName : TunedName);
+			}
+			s.kept |= choice.trial ? 0 : bit;
+		}
+		if (!s.asked || s.off)
+			return KernelSet::Present;
+
+		s.waited++;
+		if (s.pending && s.waited >= Wait && (!s.done || s.done()))
+			CompareSets();
+		const bool settled = s.settled == (1u << Parts) - 1;
+		s.ready = settled && s.compared >= Comparisons;
+		if (s.ready)
+			return choice.kernels;
+		// A part whose present kernels can't be created never gets to these. Both limits: the game can also have been paused
+		if (settled)
+			s.unsettled = 0;
+		else if (!s.unsettled++)
+			s.since = GetTickCount64();
+		else if (s.unsettled > 2000 && GetTickCount64() - s.since > 90000)
+		{
+			GiveSetsUp("some of the network's kernels are missing");
+			return KernelSet::Present;
+		}
+		if (!settled || s.pending || s.waited < Wait || !first)
+			return KernelSet::Present;
+
+		if (!s.hashes)
+		{
+			// D3D12OnVk's kernels write into mapped memory
+			if (!(s.hashes = CreateBuffer(HashWords * 4, D3D12_HEAP_TYPE_READBACK)))
+				return KernelSet::Present;
+			if (FAILED(s.hashes->Map(0, nullptr, reinterpret_cast<void**>(&s.words))) || !s.words)
+			{
+				GiveSetsUp("they can't be compared");
+				return KernelSet::Present;
+			}
+		}
+		if (++s.tries > MostTries)
+		{
+			GiveSetsUp("the comparison doesn't come to an end");
+			return KernelSet::Present;
+		}
+		std::fill_n(s.words, HashWords, 0);
+		s.waited = 0;
+		s.checking = s.asked;
+		return KernelSet::Present;
+	}
+
+	// The seven 3x3 convs of a flow net (part) on wave matrices or dot products
+	void RecordConvs(Recording& r, uint32_t index, Part& part, const FlowTensors& t, uint32_t count,
+		ConvKind down, ConvKind conv, int sizeClass, const std::vector<uint32_t>* (&k)[Layers], const char* stage)
+	{
+		auto& port = CurrentPort();
+		const auto run = [&](KernelSet set)
+			{
+				const Kernels with(set);
+				for (uint32_t i = 1; i < count; i++)
+				{
+					const ConvKind kind = i == 1 ? down : conv;
+					const Blob blob = ConvBlob(r.path, kind, sizeClass, Early(r));
+					RecordConv(r.list, r.path, K(blob.data), Config(r.path, kind, sizeClass), t[i - 1], t[i],
+						part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], r.captured[i].shader->clamp, stage, i);
+					RanKernel(blob.data);
+				}
+				for (uint32_t i = 1; i < count && port.sets.checking; i++)
+					HashTensor(r.list, index, i, t[i]);
+			};
+		if (const uint32_t sets = port.sets.checking)
+		{
+			// The flow nets are the same in both
+			const uint32_t before = ran;
+			run(sets & Bit(KernelSet::Tuned) ? KernelSet::Tuned : KernelSet::Fewer);
+			ran = before;
+		}
+		run(r.kernels);
+	}
+
+	void SettleConvs(ID3D12Device* device, uint32_t index, ConvKind down, ConvKind conv, int sizeClass)
+	{
+		auto& port = CurrentPort();
+		if (!port.sets.asked || port.sets.off)
+			return;
+		const auto& first = PortDotRdna2Convs[int(down)][sizeClass];
+		const auto& others = PortDotRdna2Convs[int(conv)][sizeClass];
+		SettlePart(device, index, sizeClass, { { { first.blob, first.size }, ~0u, "first conv" }, { { others.blob, others.size }, ~0u, "six convs" } });
+	}
+
 	// ---- The convs on CUDA kernels (Path::Cuda, NvCuda.h): shaders/PortCuda.cu's, with tensors and weights in layouts
 	// of their own (shaders/PortCudaLayout.h). A part's other kernels stay the DXIL ones the dot product path has, so
 	// a flow net's first tensor is converted for its convs and their outputs the head reads converted back, and the
@@ -2315,11 +2817,12 @@ namespace
 		const NativeAco::ScopedGridRoute gridRoute(NativeAco::Stage::Coarse,w1,h1);
 #endif
 		const int sizeClass = CoarseSizeClass(w1);
+		const bool early = Early(r);
 		const bool cuda = r.path == Path::Cuda;
 		const CudaPick* const pickDown = cuda ? &Pick(CudaLayer::CoarseDown, sizeClass) : nullptr;
 		const CudaPick* const pickConv = cuda ? &Pick(CudaLayer::CoarseConv, sizeClass) : nullptr;
-		const Blob convDown = cuda ? C(pickDown->spec) : ConvBlob(r.path, ConvKind::Stride2In112, sizeClass);
-		const Blob conv = cuda ? C(pickConv->spec) : ConvBlob(r.path, ConvKind::In224, sizeClass);
+		const Blob convDown = cuda ? C(pickDown->spec) : ConvBlob(r.path, ConvKind::Stride2In112, sizeClass, early);
+		const Blob conv = cuda ? C(pickConv->spec) : ConvBlob(r.path, ConvKind::In224, sizeClass, early);
 		std::vector<Blob> wanted = { B(PortCoarseIn), B(PortCoarseHead), B(PortRepack6468), B(PortRepackConv),
 			B(PortRepackParams), B(PortRepackHead), B(PortRepackHeadBias), convDown, conv };
 		if (cuda)
@@ -2375,6 +2878,7 @@ namespace
 				PathName(r.path), k0[2], k0[3], w0, h0, w1, h1);
 		}
 
+		SettleConvs(device.Get(), 0, ConvKind::Stride2In112, ConvKind::In224, sizeClass);
 		UavBarrier(list);
 
 		// 6468: features + t -> 128 channels
@@ -2399,10 +2903,8 @@ namespace
 		// 11764 and 12068 x6: 3x3 convs on wave matrices, dot products or CUDA kernels
 		if (cuda && !RecordCudaFlow(list, part, *pickDown, *pickConv, 112, k, c))
 			return CudaStopped();
-		for (uint32_t i = 1; i < 8 && !cuda; i++)
-			RecordConv(list, r.path, K(i == 1 ? convDown.data : conv.data),
-				Config(r.path, i == 1 ? ConvKind::Stride2In112 : ConvKind::In224, sizeClass), t[i - 1], t[i],
-				part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp, "coarse", i);
+		if (!cuda)
+			RecordConvs(r, 0, part, t, 8, ConvKind::Stride2In112, ConvKind::In224, sizeClass, k, "coarse");
 
 		// 6972: head on (last + first 224-channel tensor) -> XeFG's flow buffer
 		const auto& kh = *k[8];
@@ -2479,13 +2981,14 @@ namespace
 		const NativeAco::ScopedGridRoute gridRoute(NativeAco::Stage::Refine,w1,h1);
 #endif
 		const int sizeClass = RefineSizeClass(w1);
+		const bool early = Early(r);
 		// The CUDA path's input layer is the dot product one
 		const bool cuda = r.path == Path::Cuda, dotIn = r.path == Path::DotProduct || cuda;
 		const Blob in = r.path == Path::CooperativeMatrix ? CoopRefineIn() : dotIn ? B(PortRefineInDot) : RefineInBlob();
 		const CudaPick* const pickDown = cuda ? &Pick(CudaLayer::RefineDown, sizeClass) : nullptr;
 		const CudaPick* const pickConv = cuda ? &Pick(CudaLayer::RefineConv, sizeClass) : nullptr;
-		const Blob convDown = cuda ? C(pickDown->spec) : ConvBlob(r.path, ConvKind::Stride2In32, sizeClass);
-		const Blob conv = cuda ? C(pickConv->spec) : ConvBlob(r.path, ConvKind::In64, sizeClass);
+		const Blob convDown = cuda ? C(pickDown->spec) : ConvBlob(r.path, ConvKind::Stride2In32, sizeClass, early);
+		const Blob conv = cuda ? C(pickConv->spec) : ConvBlob(r.path, ConvKind::In64, sizeClass, early);
 		std::vector<Blob> wanted = { B(PortRefineHead), B(PortRepack16432), B(PortRepackConv),
 			B(PortRepackParams), in, convDown, conv };
 		if (cuda)
@@ -2560,6 +3063,7 @@ namespace
 				PathName(r.path), w0, h0, w1, h1);
 		}
 
+		SettleConvs(device.Get(), 1, ConvKind::Stride2In32, ConvKind::In64, sizeClass);
 		UavBarrier(list);
 
 		// 16432: warped features + 1/4 flow + t -> 32 channels, on wave matrices or (one thread per pixel and 16
@@ -2594,10 +3098,8 @@ namespace
 		// 20336 and 20832 x6
 		if (cuda && !RecordCudaFlow(list, part, *pickDown, *pickConv, 32, k, c))
 			return CudaStopped();
-		for (uint32_t i = 1; i < (fuse ? 7u : 8u) && !cuda; i++)
-			RecordConv(list, r.path, K(i == 1 ? convDown.data : conv.data),
-				Config(r.path, i == 1 ? ConvKind::Stride2In32 : ConvKind::In64, sizeClass), t[i - 1], t[i],
-				part.weights[i].Get(), part.params[i].Get(), (*k[i])[9], (*k[i])[10], c[i].shader->clamp, "refine", i);
+		if (!cuda)
+			RecordConvs(r, 1, part, t, fuse ? 7u : 8u, ConvKind::Stride2In32, ConvKind::In64, sizeClass, k, "refine");
 
 #ifdef XEFG_NATIVE_ACO
 		if (fuse)
@@ -2689,6 +3191,187 @@ namespace
 		}
 		ToRead(list, part);
 		return Result::Done;
+	}
+
+	// For the worker: Fewer's kernels from XeFG's weights and scales as PrepareProducts copied them
+	ProductKernels MakeProducts(std::vector<int8_t> weights)
+	{
+		// A sum that three weights can't make, in layer 1
+		if (FailOnPurpose("weights"))
+		{
+			const size_t at = PortUNetProducts[0].cin * PortUNetProducts[0].cout * 9 + PortUNetProducts[0].cout * 8;
+			weights[at] = weights[at + 512] = 127, weights[at + 256] = -128;
+		}
+
+		ProductKernels made;
+		const int8_t* data = weights.data();
+		for (size_t n = 0; n < std::size(PortUNetProducts); n++)
+		{
+			const auto& l = PortUNetProducts[n];
+			auto& layer = made.layers[n];
+			const auto lists = Products::MakeLists(data, l.cin, l.cout, l.layer == 0);
+			data += l.cin * l.cout * 9;
+			std::vector<float> scales(l.cout * 2); // then the biases
+			std::memcpy(scales.data(), data, scales.size() * 4);
+			data += scales.size() * 4;
+
+			const size_t slices = l.cout / 16, count = lists.products.size() / slices;
+			for (uint32_t slice = 0; slice < slices && count; slice++)
+			{
+				auto code = Products::Fill(l.code, slice, std::span(lists.products).subspan(slice * count, count));
+				if (code.empty())
+				{
+					layer.code.clear();
+					break;
+				}
+				layer.code.push_back(std::move(code));
+			}
+			if (layer.code.empty())
+				continue;
+
+			// The shader's sums are twice the conv's
+			layer.params = made.params.size() * 4;
+			for (uint32_t i = 0; i < l.cout; i++)
+				for (const float value : { scales[i] * 0.5f, scales[l.cout + i] })
+					made.params.push_back(std::bit_cast<uint32_t>(value));
+			for (const int32_t value : lists.start)
+				made.params.push_back(uint32_t(value));
+		}
+		return made;
+	}
+
+	// Gets Fewer's layers ready to run. They have XeFG's weights in their code, which only the GPU has: copied once, read some
+	// evaluations later. False: not there yet
+	bool PrepareProducts(ID3D12GraphicsCommandList* list, ID3D12Device* device)
+	{
+		constexpr uint32_t WaitEvaluations = 30, MostEvaluations = 600;
+		auto& port = CurrentPort();
+		auto& p = port.sets.products;
+		const auto& part = port.unet;
+		if (p.off || p.ready)
+			return true;
+
+		const bool kept = port.sets.kept & Bit(KernelSet::Fewer);
+		const auto off = [&p](const char* what)
+			{
+				p.off = true;
+				SetNote(std::format("fewer products, all layers: {}", what));
+				return true;
+			};
+
+		size_t bytes = 0;
+		for (const auto& l : PortUNetProducts)
+			bytes += l.cin * l.cout * 9 + l.cout * 8;
+
+		if (!p.weights && !p.making)
+		{
+			if (!(p.weights = CreateBuffer(bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE)))
+				return false;
+			UavBarrier(list);
+			uint64_t at = 0;
+			for (const auto& l : PortUNetProducts)
+				for (const auto& [from, size] : { std::pair{ part.weights[l.layer].Get(), l.cin * l.cout * 9 },
+					std::pair{ part.params[l.layer].Get(), l.cout * 8 } })
+				{
+					list->CopyBufferRegion(p.weights.Get(), at, from, 0, size);
+					at += size;
+				}
+			p.copied = DeferredDestroy::currentDone;
+			return false;
+		}
+
+		if (!p.making)
+		{
+			if (++p.waited > MostEvaluations)
+				return off("their weights never came");
+			if (p.waited % WaitEvaluations || (p.copied && !p.copied()))
+				return false;
+			const int8_t* data = nullptr;
+			if (FAILED(p.weights->Map(0, nullptr, reinterpret_cast<void**>(const_cast<int8_t**>(&data)))) || !data)
+				return off("their weights can't be read");
+			// Still zero: the list with the copy never ran, or not yet
+			const auto& first = PortUNetProducts[0];
+			if (std::all_of(data, data + first.cin * first.cout * 9, [](int8_t w) { return !w; }))
+				return false;
+
+			Job job{ generation, device, { reinterpret_cast<const uint8_t*>(PortUNetProducts), 0 }, ProductsName, kept ? 0 : trials.load(), {}, {}, &port };
+			job.make = [weights = std::vector(data, data + bytes), of = job.generation, trial = job.trial, targetPort = &port]
+				{
+					auto made = std::make_shared<const ProductKernels>(MakeProducts(weights));
+					std::scoped_lock guard(lock);
+					if (of == generation && (!trial || trial == trials))
+						targetPort->sets.products.kernels = std::move(made);
+				};
+			std::vector<Job> jobs;
+			jobs.push_back(std::move(job));
+			p.making = Enqueue(std::move(jobs));
+			return false;
+		}
+
+		if (!p.kernels)
+			return false;
+		Retire(p.weights);
+		if (p.kernels->params.empty())
+			return off("the weights don't fit in any");
+
+		bool there = true;
+		for (size_t n = 0; n < std::size(PortUNetProducts); n++)
+		{
+			const auto& l = PortUNetProducts[n];
+			if (p.kernels->layers[n].code.empty())
+				SetNote(std::format("fewer products, {} layer {}: the weights don't fit", PartNames[2], l.layer));
+			for (const auto& code : p.kernels->layers[n].code)
+			{
+				const Made made = MakeKernel(device, { reinterpret_cast<const uint8_t*>(code.data()), code.size() * 4, nullptr,
+					l.rootSignature }, ProductsName, kept, p.kernels);
+				if (made == Made::No)
+				{
+					port.sets.banned[1][2][l.layer] = true;
+					SetNote(std::format("fewer products, {} layer {}: a kernel couldn't be created", PartNames[2], l.layer));
+				}
+				there &= made != Made::NotYet;
+			}
+		}
+		if (!there)
+			return false;
+
+		const auto& params = p.kernels->params;
+		void* mapped = nullptr;
+		if (!p.upload)
+			p.upload = CreateBuffer(params.size() * 4, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+		if (!p.params)
+			p.params = CreateBuffer(params.size() * 4);
+		if (!p.upload || !p.params || FAILED(p.upload->Map(0, nullptr, &mapped)))
+			return false;
+		std::memcpy(mapped, params.data(), params.size() * 4);
+		p.upload->Unmap(0, nullptr);
+		list->CopyBufferRegion(p.params.Get(), 0, p.upload.Get(), 0, params.size() * 4);
+		UavBarrier(list);
+		Retire(p.upload);
+		p.ready = true;
+		return true;
+	}
+
+	// The U-Net's kernels of the sets, of a size class
+	void SettleUNet(ID3D12GraphicsCommandList* list, ID3D12Device* device, int sizeClass)
+	{
+		auto& s = CurrentPort().sets;
+		if (!s.asked || s.off)
+			return;
+		const bool fewer = s.asked & Bit(KernelSet::Fewer);
+		const bool products = !fewer || PrepareProducts(list, device);
+		std::vector<SetKernel> kernels;
+		for (uint32_t i = 0; i < UNetLayers; i++)
+		{
+			// Fewer has the present kernel where one of its own is missing
+			const bool own = std::ranges::find(PortUNetProducts, i, &PortUNetProduct::layer) != std::end(PortUNetProducts);
+			const uint32_t sets = own ? Bit(KernelSet::Tuned) : ~0u;
+			const auto& tuned = PortUNetDotRdna2Layers[sizeClass][i];
+			kernels.push_back({ { tuned.blob, tuned.size }, sets, "layer", int(i) });
+			if (UNetDefs[i].kind == UNetKind::Up && !tuned.fused)
+				kernels.push_back({ UNetDefs[i].skip < 0 ? B(PortUNetUpTexPacked) : B(PortUNetUpPacked), sets, "upsample of layer", int(i) });
+		}
+		SettlePart(device, 2, sizeClass, kernels, !products);
 	}
 
 	// The captured U-Net on CUDA kernels (Path::Cuda): XeFG's input texture -> pm[UNetLayers], channels in order with
@@ -2820,12 +3503,18 @@ namespace
 #endif
 		const int sizeClass = UNetSizeClass(W, H);
 		const bool dot = r.path == Path::DotProduct;
-		const auto& variants = UNetVariants(r.path)[sizeClass];
+		const bool early = Early(r);
+		const auto& variants = UNetVariants(r.path, early)[sizeClass];
 		const auto& dots = (port.dxilDots ? PortUNetDotDxilLayers : PortUNetDotLayers)[port.dotTable][sizeClass];
 		// A layer's kernel, and whether it computes the up layer's input itself
+		const auto dotsOf = [&](uint32_t i) -> const PortUNetDotVariant&
+			{
+				const auto& tuned = PortUNetDotRdna2Layers[sizeClass][i];
+				return Tuned(2, i, tuned.blob) ? tuned : dots[i];
+			};
 		const auto blobOf = [&](uint32_t i)
-			{ return dot ? Blob{ dots[i].blob, dots[i].size } : Blob{ variants[i].blob, variants[i].size }; };
-		const auto fused = [&](uint32_t i) { return dot ? dots[i].fused : variants[i].fused; };
+			{ return dot ? Blob{ dotsOf(i).blob, dotsOf(i).size } : Blob{ variants[i].blob, variants[i].size }; };
+		const auto fused = [&](uint32_t i) { return dot ? dotsOf(i).fused : variants[i].fused; };
 		auto& part = port.unet;
 		Tensor* layers[UNetLayers];
 		for (UINT i = 0; i < UNetLayers; ++i)
@@ -2872,18 +3561,28 @@ namespace
 		if (!EnsureMagic())
 			return Result::NoMemory;
 
+		// Longer than a test takes to come back to a set that needs them
+		constexpr uint32_t IdleEvaluations = 2000;
 		for (uint32_t i = 0; i < UNetLayers; i++)
 		{
 			const auto& d = UNetDefs[i];
-			bool needUp = !fused(i);
+			if (d.kind == UNetKind::Up)
+			{
+				// The set's conv may make its input itself, the present one can be recorded for the comparison
+				const Kernels with(r.kernels);
+				bool needUp = !fused(i) && (port.sets.checking || recorded != KernelSet::Fewer || !ProductLayer(i));
 #ifdef XEFG_NATIVE_ACO
-			if (i==5 && r.path==Path::AmdIntrinsics && K(variants[i].blob).splitUp.Active()) needUp=true;
+				if (i==5 && r.path==Path::AmdIntrinsics && K(variants[i].blob).splitUp.Active()) needUp=true;
 #endif
 #ifdef XEFG_LAYER_PROBE
-			needUp=needUp || TensorAudit::EdgesEnabled();
+				needUp=needUp || TensorAudit::EdgesEnabled();
 #endif
-			if (d.kind == UNetKind::Up && needUp && !EnsureTensor(part.ups[i], widths[i], heights[i], d.cin, 4))
-				return Result::NoMemory;
+				part.idle[i] = !needUp ? part.idle[i] + 1 : 0;
+				if (part.idle[i] > IdleEvaluations)
+					Retire(part.ups[i].buffer);
+				if (needUp && !EnsureTensor(part.ups[i], widths[i], heights[i], d.cin, 4))
+					return Result::NoMemory;
+			}
 #ifdef XEFG_NATIVE_ACO
 			if (reuseSkips && (i == 6 || i == 8 || i == 10))
 			{
@@ -2911,390 +3610,435 @@ namespace
 				PathName(r.path), W, H);
 		}
 
+		SettleUNet(list, device.Get(), sizeClass);
 		UavBarrier(list);
 
-		for (uint32_t i = 0; i < UNetLayers; i++)
-		{
-			const auto& d = UNetDefs[i];
-			const auto& v = variants[i];
-			const Tensor* in = i > 0 ? layers[i - 1] : nullptr;
-			const Tensor* skip = d.kind == UNetKind::Up && d.skip >= 0 ? layers[d.skip] : nullptr;
+		const auto run = [&](KernelSet set)
+			{
+				const Kernels with(set);
+				for (uint32_t i = 0; i < UNetLayers; i++)
+				{
+					const auto& d = UNetDefs[i];
+					const auto& v = variants[i];
+					const auto* fewer = recorded == KernelSet::Fewer ? ProductLayer(i) : nullptr; // makes an up layer's input itself
+					const bool ownUp = d.kind == UNetKind::Up && (fused(i) || fewer);
+					const Tensor* in = i > 0 ? layers[i - 1] : nullptr;
+					const Tensor* skip = d.kind == UNetKind::Up && d.skip >= 0 ? layers[d.skip] : nullptr;
 
 #ifdef XEFG_NATIVE_ACO
-			if (i<=3 && r.path==Path::AmdIntrinsics &&
-				(K(v.blob).alternate.Active() || (NativeAco::ReducedSet() && K(v.blob).columnPool.Active())))
-			{
-				const auto& dst=*layers[i];
-				const auto& kernel=K(v.blob);
-				const bool measuredShape=(W==1280 && H==720) || (W==1920 && H==1080) || NativeAco::V2AnyRes();
-				const bool twoBlocks=(kernel.poolPairs.Active() || (NativeAco::ReducedSet() && i >= 2 && kernel.columnPool.Active())) &&
-					(NativeAco::ReducedSet() || !NativeAco::UsesSelectedKernels(NativeAco::current) || measuredShape);
-				const UINT blocksPerWave=twoBlocks ? 2 : 1;
-				const UINT channelWaves=(std::min)(4u,dst.channels/(16*blocksPerWave));
-				const UINT tileHeight=(4/channelWaves)*(kernel.imagePair.Active() ? 2 : 1);
-				const auto& columns=kernel.parityPool.Active() ? kernel.parityPool : kernel.directPool.Active() ? kernel.directPool : kernel.columnPool;
-				const bool columnPool=columns.Active() && (i<2 || twoBlocks);
-				const auto& pool=columnPool ? columns : kernel.imageRow.Active() ? kernel.imageRow : kernel.imagePair.Active() ? kernel.imagePair :
-					twoBlocks ? kernel.poolPairs : kernel.alternate;
-				NativeArgs args{dst.width,dst.height,dst.padded,dst.rows,in?in->width:W,in?in->height:H,
-					in?in->padded:0,in?in->rows:0};
-				args.Buffer(0,part.weights[i].Get());
-				args.Buffer(1,part.params[i].Get());
-				args.Buffer(2,dst.buffer.Get());
-				if (in) args.Buffer(3,in->buffer.Get());
-				args.Bind(list,pool,in?4:3);
-				if (!in) setTable(list,1,input);
-				PROBE_BEGIN(list,"unet",i);
-				PROBE_COUNT_BEGIN(list,columnPool ? (pool.resource>=676 ? 1180 : pool.resource>=672 ? 1170 : 1020)+i : pool.resource==632 ? 930 : pool.resource==633 ? 931 : (twoBlocks ? 870 : 720)+i);
-				dispatch(list,(dst.width+15)/16,(dst.height+tileHeight-1)/tileHeight,dst.channels/(channelWaves*blocksPerWave*16));
-				PROBE_COUNT_END(list);
-				PROBE_END(list);
-				PROBE_TENSOR(list,"unet",dst);
-				UavBarrier(list);
-				continue;
-			}
-			const bool nativeSize = (W == 1280 && H == 720) || (W == 1920 && H == 1080) ||
-				NativeAco::Strict();
-			if (i == 11 && r.path == Path::AmdIntrinsics && (NativeAco::playerDedicated || WaveMatrix::Layout() == WaveMatrix::AmdLayout::Rdna4) &&
-				nativeSize)
-			{
-				auto& kernel = port.kernels.at(v.blob);
-				const bool cells = kernel.dedicated.Active();
-				auto* pipeline=cells ? &kernel.dedicated : &kernel.tail;
-				UINT rows=cells ? 16 : 8, columns=cells ? 16 : 32, query=cells ? 511 : i;
-				for (size_t j=0;j<std::size(tailKernels);++j)
-				{
-					if (!kernel.tailVariants[j].Active()) continue;
-					pipeline=&kernel.tailVariants[j];
-					rows=tailKernels[j].rows;
-					columns=tailKernels[j].columns;
-					query=tailKernels[j].query;
-					break;
-				}
-				auto& tail=*pipeline;
-#ifdef XEFG_LAYER_PROBE
-				if (!tail.Active() && v.fused && !r.strict && TensorAudit::EdgesEnabled())
-				{
-					const Tensor& up=part.ups[i];
-					const auto& original=K(upTexKernel.data);
-					const UINT shape[]{up.width,up.height,up.padded,up.rows,in->padded,in->rows,0,0,0,0,0,0};
-					setRootSignature(list,original.rootSignature.Get());
-					setPipelineState(list,original.pso.Get());
-					setConstants(list,0,12,shape,0);
-					setUav(list,1,in->buffer->GetGPUVirtualAddress());
-					setUav(list,2,in->buffer->GetGPUVirtualAddress());
-					setUav(list,3,up.buffer->GetGPUVirtualAddress());
-					setTable(list,4,input);
-					dispatch(list,(up.width*up.height+63)/64,1,1);
-					PROBE_TENSOR(list,"up-final",up);
-					UavBarrier(list);
-				}
-#endif
-				if (tail.Active())
-				{
-					const auto& up = part.ups[i];
-					bool audit = false;
-#ifdef XEFG_LAYER_PROBE
-					audit = TensorAudit::active && (!v.fused || TensorAudit::EdgesEnabled());
-#endif
-					NativeArgs args{W, H, in->padded, audit ? up.padded : 0};
-					ID3D12Resource* buffers[]{in->buffer.Get(), part.weights[i].Get(), part.params[i].Get(),
-						audit ? up.buffer.Get() : in->buffer.Get()};
-					for (UINT j = 0; j < 4; ++j)
-						args.Buffer(j, buffers[j]);
-					auto* scope = DirectOutput::Scope::current;
-					r.diagTail = tail.resource;
-                    r.diagHeap = r.activeHeap != nullptr; r.diagMark = r.markedWidth;
-                    r.diagTailReason = !scope ? "no-direct-scope" : (!scope->fuseTail && !(scope->motionMap && r.mapped)) ? "frame-gate" :
-                        !r.activeHeap ? "no-sdk-heap" : (r.markedWidth!=3840 && !r.plainTailWidth) ? "feature-geometry" :
-                        audit ? "tensor-audit" : tail.resource!=680 ? "different-tail" : "tail-grid";
-					const CellTail* cell = nullptr;
-					if (scope && (scope->cellTailWidth || r.mapped) && !NativeAco::ReducedSet() && tail.resource == 508 && columns == 16)
-						for (const auto& spec : cellTails)
-							if ((scope->cellTailWidth == spec.width || r.mapped) && r.plainTailWidth == spec.width &&
-								W * 2 == spec.width && H * 2 == spec.height)
-								cell = &spec;
-					const bool compatibleTail =
-						(W == 1920 && H == 1080 && (r.markedWidth == 3840 || r.plainTailWidth == 3840)) ||
-						(W == 1280 && H == 720 && r.plainTailWidth == 2560);
-					const bool qhdTail = !NativeAco::ReducedSet() && W == 1280 && H == 720 && tail.resource == 681;
-					const bool mapTailMatch = scope && scope->motionMap && r.mapped && !NativeAco::ReducedSet() &&
-						r.plainTailWidth && r.plainTailHeight && W * 2 == r.plainTailWidth && H * 2 == r.plainTailHeight &&
-						(tail.resource == 680 || tail.resource == 681 || tail.resource == 508);
-					if (scope && r.activeHeap && !audit && rows == 16 &&
-						(mapTailMatch || (scope->fuseTail && (cell || (compatibleTail && (tail.resource == 680 || qhdTail) && columns == 32)))))
+					if (i<=3 && r.path==Path::AmdIntrinsics &&
+						(K(v.blob).alternate.Active() || (NativeAco::ReducedSet() && K(v.blob).columnPool.Active())))
 					{
-						auto& pending = r.tail;
-						r.diagTailReason = "pending-compose";
-						pending.pso = tail.pso.Get();
-						pending.columns = columns;
-						pending.cell = cell;
-						pending.root = tail.root.Get();
-						pending.heap = r.activeHeap;
-						pending.skip = input;
-						pending.output = output;
-						std::copy_n(args.words, pending.words.size(), pending.words.begin());
-						for (size_t j = 0; j < pending.addresses.size(); ++j)
-							pending.addresses[j] = buffers[j]->GetGPUVirtualAddress();
+						const auto& dst=*layers[i];
+						const auto& kernel=K(v.blob);
+						const bool measuredShape=(W==1280 && H==720) || (W==1920 && H==1080) || NativeAco::V2AnyRes();
+						const bool twoBlocks=(kernel.poolPairs.Active() || (NativeAco::ReducedSet() && i >= 2 && kernel.columnPool.Active())) &&
+							(NativeAco::ReducedSet() || !NativeAco::UsesSelectedKernels(NativeAco::current) || measuredShape);
+						const UINT blocksPerWave=twoBlocks ? 2 : 1;
+						const UINT channelWaves=(std::min)(4u,dst.channels/(16*blocksPerWave));
+						const UINT tileHeight=(4/channelWaves)*(kernel.imagePair.Active() ? 2 : 1);
+						const auto& columns=kernel.parityPool.Active() ? kernel.parityPool : kernel.directPool.Active() ? kernel.directPool : kernel.columnPool;
+						const bool columnPool=columns.Active() && (i<2 || twoBlocks);
+						const auto& pool=columnPool ? columns : kernel.imageRow.Active() ? kernel.imageRow : kernel.imagePair.Active() ? kernel.imagePair :
+							twoBlocks ? kernel.poolPairs : kernel.alternate;
+						NativeArgs args{dst.width,dst.height,dst.padded,dst.rows,in?in->width:W,in?in->height:H,
+							in?in->padded:0,in?in->rows:0};
+						args.Buffer(0,part.weights[i].Get());
+						args.Buffer(1,part.params[i].Get());
+						args.Buffer(2,dst.buffer.Get());
+						if (in) args.Buffer(3,in->buffer.Get());
+						args.Bind(list,pool,in?4:3);
+						if (!in) setTable(list,1,input);
+						PROBE_BEGIN(list,"unet",i);
+						PROBE_COUNT_BEGIN(list,columnPool ? (pool.resource>=676 ? 1180 : pool.resource>=672 ? 1170 : 1020)+i : pool.resource==632 ? 930 : pool.resource==633 ? 931 : (twoBlocks ? 870 : 720)+i);
+						dispatch(list,(dst.width+15)/16,(dst.height+tileHeight-1)/tileHeight,dst.channels/(channelWaves*blocksPerWave*16));
+						PROBE_COUNT_END(list);
+						PROBE_END(list);
+						PROBE_TENSOR(list,"unet",dst);
+						UavBarrier(list);
 						continue;
 					}
-					args.Bind(list, tail, 4);
-					setTable(list, 1, input);
-					setTable(list, 4, output);
-					PROBE_BEGIN(list, "unet", i);
-					PROBE_COUNT_BEGIN(list, query);
-					dispatch(list,(W+columns-1)/columns,(H+rows-1)/rows,1);
-					PROBE_COUNT_END(list);
-					PROBE_END(list);
-					PROBE_TENSOR_IF(audit, list, v.fused ? "up-final" : "up", up);
-					UavBarrier(list);
-					if (!std::exchange(tail.logged, true))
-						Log::Info("{} ACO dispatch U-Net {} {}x{}, fused upsample and convolution", NativeAco::TargetName(WaveMatrix::Layout()), i, W, H);
-					continue;
-				}
-			}
-#endif
-#ifdef XEFG_NATIVE_ACO
-			if (i==5 && r.path==Path::AmdIntrinsics && K(v.blob).splitUp.Active())
-			{
-				const auto& pipeline=K(v.blob);
-				const auto& up=part.ups[i];
-				const auto& dst=*layers[i];
-				NativeArgs resize{up.width,up.height,up.padded,up.rows,in->width,in->height,
-					in->padded,in->rows,skip->padded,skip->rows};
-				resize.Buffer(0,in->buffer.Get());
-				resize.Buffer(1,skip->buffer.Get());
-				resize.Buffer(2,up.buffer.Get());
-				resize.Bind(list,pipeline.splitUp,3);
-				PROBE_BEGIN(list,"up",i);
-				PROBE_COUNT_BEGIN(list,850);
-				dispatch(list,(up.width+16)/16,(up.height+8)/8,up.channels/16);
-				PROBE_COUNT_END(list);
-				PROBE_END(list);
-				PROBE_TENSOR(list,"up",up);
-				UavBarrier(list);
-				NativeArgs conv{dst.width,dst.height,dst.padded,dst.rows,up.width,up.height,up.padded,up.rows};
-				conv.Buffer(0,part.weights[i].Get());
-				conv.Buffer(1,part.params[i].Get());
-				conv.Buffer(2,dst.buffer.Get());
-				conv.Buffer(3,up.buffer.Get());
-				conv.Bind(list,pipeline.splitConv,4);
-				PROBE_BEGIN(list,"unet",i);
-				PROBE_COUNT_BEGIN(list,851);
-				dispatch(list,(dst.width+15)/16,(dst.height+3)/4,1);
-				PROBE_COUNT_END(list);
-				PROBE_END(list);
-				PROBE_TENSOR(list,"unet",dst);
-				UavBarrier(list);
-				continue;
-			}
-			if (i >= 2 && i <= 10 && r.path == Path::AmdIntrinsics &&
-				(K(v.blob).dedicated.Active() || (NativeAco::ReducedSet() &&
-					(K(v.blob).columnLoad.Active() || K(v.blob).paddedDecoder.Active()))))
-			{
-				const auto& dst = *layers[i];
-				const auto& intermediate = part.ups[i];
-				bool audit = false;
+					const bool nativeSize = (W == 1280 && H == 720) || (W == 1920 && H == 1080) ||
+						NativeAco::Strict();
+					if (i == 11 && r.path == Path::AmdIntrinsics && (NativeAco::playerDedicated || WaveMatrix::Layout() == WaveMatrix::AmdLayout::Rdna4) &&
+						nativeSize)
+					{
+						auto& kernel = port.kernels.at(v.blob);
+						const bool cells = kernel.dedicated.Active();
+						auto* pipeline=cells ? &kernel.dedicated : &kernel.tail;
+						UINT rows=cells ? 16 : 8, columns=cells ? 16 : 32, query=cells ? 511 : i;
+						for (size_t j=0;j<std::size(tailKernels);++j)
+						{
+							if (!kernel.tailVariants[j].Active()) continue;
+							pipeline=&kernel.tailVariants[j];
+							rows=tailKernels[j].rows;
+							columns=tailKernels[j].columns;
+							query=tailKernels[j].query;
+							break;
+						}
+						auto& tail=*pipeline;
 #ifdef XEFG_LAYER_PROBE
-				audit = skip && TensorAudit::active;
+						if (!tail.Active() && v.fused && !r.strict && TensorAudit::EdgesEnabled())
+						{
+							const Tensor& up=part.ups[i];
+							const auto& original=K(upTexKernel.data);
+							const UINT shape[]{up.width,up.height,up.padded,up.rows,in->padded,in->rows,0,0,0,0,0,0};
+							setRootSignature(list,original.rootSignature.Get());
+							setPipelineState(list,original.pso.Get());
+							setConstants(list,0,12,shape,0);
+							setUav(list,1,in->buffer->GetGPUVirtualAddress());
+							setUav(list,2,in->buffer->GetGPUVirtualAddress());
+							setUav(list,3,up.buffer->GetGPUVirtualAddress());
+							setTable(list,4,input);
+							dispatch(list,(up.width*up.height+63)/64,1,1);
+							PROBE_TENSOR(list,"up-final",up);
+							UavBarrier(list);
+						}
 #endif
-				const UINT channels = (std::min)(4u,dst.channels/16), tileWidth = 16/channels;
-				NativeArgs a{dst.width,dst.height,dst.padded,dst.rows,in->width,in->height,in->padded,in->rows,
-					skip ? skip->padded : 0,skip ? skip->rows : 0,audit ? intermediate.padded : 0,audit ? intermediate.rows : 0};
-				a.Buffer(0,part.weights[i].Get());
-				a.Buffer(1,part.params[i].Get());
-				a.Buffer(2,dst.buffer.Get());
-				a.Buffer(3,in->buffer.Get());
-				if (skip)
-				{
-					a.Buffer(4,skip->buffer.Get());
-					a.Buffer(5,audit ? intermediate.buffer.Get() : in->buffer.Get());
-				}
-				const auto& kernel=K(v.blob);
-				const bool packed=kernel.channel.Active();
-				const auto& decoder=kernel.shiftDecoder.Active() ? kernel.shiftDecoder :
-					kernel.paddedDecoder.Active() ? kernel.paddedDecoder : kernel.columnDecoder;
-				const bool column=kernel.columnLoad.Active();
-				const bool stripe=kernel.stripe.Active();
-				a.Bind(list,decoder.Active() ? decoder : column ? kernel.columnLoad : packed ? kernel.channel : stripe ? kernel.stripe : kernel.dedicated,skip ? 6 : 4);
-				PROBE_BEGIN(list,"unet",i);
-				PROBE_COUNT_BEGIN(list,(decoder.Active() ? (decoder.resource>=669 ? 1160 : decoder.resource>=666 ? 1150 : 1040) : column ? 990 : packed ? 800 : stripe ? (skip?650:630) : 510)+i);
-				if (packed || stripe || (NativeAco::ReducedSet() && (column || decoder.Active()))) dispatch(list,(dst.width+15)/16,(dst.height+16/channels-1)/(16/channels),dst.channels/(16*channels));
-				else dispatch(list,(dst.width+tileWidth-1)/tileWidth,(dst.height+3)/4,dst.channels/(16*channels));
-				PROBE_COUNT_END(list);
-				PROBE_END(list);
-				PROBE_TENSOR_IF(audit,list,"up",intermediate);
-				PROBE_TENSOR(list,"unet",dst);
-				UavBarrier(list);
-				continue;
-			}
+						if (tail.Active())
+						{
+							const auto& up = part.ups[i];
+							bool audit = false;
+#ifdef XEFG_LAYER_PROBE
+							audit = TensorAudit::active && (!v.fused || TensorAudit::EdgesEnabled());
 #endif
-			if (d.kind == UNetKind::Up && !fused(i))
-			{
-				// skip + upsampled previous output -> the conv's input
-				const Tensor& up = part.ups[i];
-				const auto& upPipeline = K((skip ? upKernel : upTexKernel).data);
-				const uint32_t ku[12] = { up.width, up.height, up.padded, up.rows, in->padded, in->rows,
-					skip ? skip->padded : 0, skip ? skip->rows : 0, 0, 0, 0, 0 };
+							NativeArgs args{W, H, in->padded, audit ? up.padded : 0};
+							ID3D12Resource* buffers[]{in->buffer.Get(), part.weights[i].Get(), part.params[i].Get(),
+								audit ? up.buffer.Get() : in->buffer.Get()};
+							for (UINT j = 0; j < 4; ++j)
+								args.Buffer(j, buffers[j]);
+							auto* scope = DirectOutput::Scope::current;
+							r.diagTail = tail.resource;
+							r.diagHeap = r.activeHeap != nullptr; r.diagMark = r.markedWidth;
+							r.diagTailReason = !scope ? "no-direct-scope" : (!scope->fuseTail && !(scope->motionMap && r.mapped)) ? "frame-gate" :
+								!r.activeHeap ? "no-sdk-heap" : (r.markedWidth!=3840 && !r.plainTailWidth) ? "feature-geometry" :
+								audit ? "tensor-audit" : tail.resource!=680 ? "different-tail" : "tail-grid";
+							const CellTail* cell = nullptr;
+							if (scope && (scope->cellTailWidth || r.mapped) && !NativeAco::ReducedSet() && tail.resource == 508 && columns == 16)
+								for (const auto& spec : cellTails)
+									if ((scope->cellTailWidth == spec.width || r.mapped) && r.plainTailWidth == spec.width &&
+										W * 2 == spec.width && H * 2 == spec.height)
+										cell = &spec;
+							const bool compatibleTail =
+								(W == 1920 && H == 1080 && (r.markedWidth == 3840 || r.plainTailWidth == 3840)) ||
+								(W == 1280 && H == 720 && r.plainTailWidth == 2560);
+							const bool qhdTail = !NativeAco::ReducedSet() && W == 1280 && H == 720 && tail.resource == 681;
+							const bool mapTailMatch = scope && scope->motionMap && r.mapped && !NativeAco::ReducedSet() &&
+								r.plainTailWidth && r.plainTailHeight && W * 2 == r.plainTailWidth && H * 2 == r.plainTailHeight &&
+								(tail.resource == 680 || tail.resource == 681 || tail.resource == 508);
+							if (scope && r.activeHeap && !audit && rows == 16 &&
+								(mapTailMatch || (scope->fuseTail && (cell || (compatibleTail && (tail.resource == 680 || qhdTail) && columns == 32)))))
+							{
+								auto& pending = r.tail;
+								r.diagTailReason = "pending-compose";
+								pending.pso = tail.pso.Get();
+								pending.columns = columns;
+								pending.cell = cell;
+								pending.root = tail.root.Get();
+								pending.heap = r.activeHeap;
+								pending.skip = input;
+								pending.output = output;
+								std::copy_n(args.words, pending.words.size(), pending.words.begin());
+								for (size_t j = 0; j < pending.addresses.size(); ++j)
+									pending.addresses[j] = buffers[j]->GetGPUVirtualAddress();
+								continue;
+							}
+							args.Bind(list, tail, 4);
+							setTable(list, 1, input);
+							setTable(list, 4, output);
+							PROBE_BEGIN(list, "unet", i);
+							PROBE_COUNT_BEGIN(list, query);
+							dispatch(list,(W+columns-1)/columns,(H+rows-1)/rows,1);
+							PROBE_COUNT_END(list);
+							PROBE_END(list);
+							PROBE_TENSOR_IF(audit, list, v.fused ? "up-final" : "up", up);
+							UavBarrier(list);
+							if (!std::exchange(tail.logged, true))
+								Log::Info("{} ACO dispatch U-Net {} {}x{}, fused upsample and convolution", NativeAco::TargetName(WaveMatrix::Layout()), i, W, H);
+							continue;
+						}
+					}
+					if (i==5 && r.path==Path::AmdIntrinsics && K(v.blob).splitUp.Active())
+					{
+						const auto& pipeline=K(v.blob);
+						const auto& up=part.ups[i];
+						const auto& dst=*layers[i];
+						NativeArgs resize{up.width,up.height,up.padded,up.rows,in->width,in->height,
+							in->padded,in->rows,skip->padded,skip->rows};
+						resize.Buffer(0,in->buffer.Get());
+						resize.Buffer(1,skip->buffer.Get());
+						resize.Buffer(2,up.buffer.Get());
+						resize.Bind(list,pipeline.splitUp,3);
+						PROBE_BEGIN(list,"up",i);
+						PROBE_COUNT_BEGIN(list,850);
+						dispatch(list,(up.width+16)/16,(up.height+8)/8,up.channels/16);
+						PROBE_COUNT_END(list);
+						PROBE_END(list);
+						PROBE_TENSOR(list,"up",up);
+						UavBarrier(list);
+						NativeArgs conv{dst.width,dst.height,dst.padded,dst.rows,up.width,up.height,up.padded,up.rows};
+						conv.Buffer(0,part.weights[i].Get());
+						conv.Buffer(1,part.params[i].Get());
+						conv.Buffer(2,dst.buffer.Get());
+						conv.Buffer(3,up.buffer.Get());
+						conv.Bind(list,pipeline.splitConv,4);
+						PROBE_BEGIN(list,"unet",i);
+						PROBE_COUNT_BEGIN(list,851);
+						dispatch(list,(dst.width+15)/16,(dst.height+3)/4,1);
+						PROBE_COUNT_END(list);
+						PROBE_END(list);
+						PROBE_TENSOR(list,"unet",dst);
+						UavBarrier(list);
+						continue;
+					}
+					if (i >= 2 && i <= 10 && r.path == Path::AmdIntrinsics &&
+						(K(v.blob).dedicated.Active() || (NativeAco::ReducedSet() &&
+							(K(v.blob).columnLoad.Active() || K(v.blob).paddedDecoder.Active()))))
+					{
+						const auto& dst = *layers[i];
+						const auto& intermediate = part.ups[i];
+						bool audit = false;
+#ifdef XEFG_LAYER_PROBE
+						audit = skip && TensorAudit::active;
+#endif
+						const UINT channels = (std::min)(4u,dst.channels/16), tileWidth = 16/channels;
+						NativeArgs a{dst.width,dst.height,dst.padded,dst.rows,in->width,in->height,in->padded,in->rows,
+							skip ? skip->padded : 0,skip ? skip->rows : 0,audit ? intermediate.padded : 0,audit ? intermediate.rows : 0};
+						a.Buffer(0,part.weights[i].Get());
+						a.Buffer(1,part.params[i].Get());
+						a.Buffer(2,dst.buffer.Get());
+						a.Buffer(3,in->buffer.Get());
+						if (skip)
+						{
+							a.Buffer(4,skip->buffer.Get());
+							a.Buffer(5,audit ? intermediate.buffer.Get() : in->buffer.Get());
+						}
+						const auto& kernel=K(v.blob);
+						const bool packed=kernel.channel.Active();
+						const auto& decoder=kernel.shiftDecoder.Active() ? kernel.shiftDecoder :
+							kernel.paddedDecoder.Active() ? kernel.paddedDecoder : kernel.columnDecoder;
+						const bool column=kernel.columnLoad.Active();
+						const bool stripe=kernel.stripe.Active();
+						a.Bind(list,decoder.Active() ? decoder : column ? kernel.columnLoad : packed ? kernel.channel : stripe ? kernel.stripe : kernel.dedicated,skip ? 6 : 4);
+						PROBE_BEGIN(list,"unet",i);
+						PROBE_COUNT_BEGIN(list,(decoder.Active() ? (decoder.resource>=669 ? 1160 : decoder.resource>=666 ? 1150 : 1040) : column ? 990 : packed ? 800 : stripe ? (skip?650:630) : 510)+i);
+						if (packed || stripe || (NativeAco::ReducedSet() && (column || decoder.Active()))) dispatch(list,(dst.width+15)/16,(dst.height+16/channels-1)/(16/channels),dst.channels/(16*channels));
+						else dispatch(list,(dst.width+tileWidth-1)/tileWidth,(dst.height+3)/4,dst.channels/(16*channels));
+						PROBE_COUNT_END(list);
+						PROBE_END(list);
+						PROBE_TENSOR_IF(audit,list,"up",intermediate);
+						PROBE_TENSOR(list,"unet",dst);
+						UavBarrier(list);
+						continue;
+					}
+#endif
+					if (d.kind == UNetKind::Up && !ownUp)
+					{
+						// skip + upsampled previous output -> the conv's input
+						const Tensor& up = part.ups[i];
+						const uint8_t* const packed = skip ? PortUNetUpPacked : PortUNetUpTexPacked;
+						const uint8_t* const upBlob = !quads && Tuned(2, i, packed) ? packed : (skip ? upKernel : upTexKernel).data;
+						const auto& upPipeline = K(upBlob);
+						const uint32_t ku[12] = { up.width, up.height, up.padded, up.rows, in->padded, in->rows,
+							skip ? skip->padded : 0, skip ? skip->rows : 0, 0, 0, 0, 0 };
 #ifdef XEFG_NATIVE_ACO
-				const bool nativeUp = skip && r.path == Path::AmdIntrinsics && upPipeline.unet.Active() &&
-					(!NativeAco::Fast());
-				if (nativeUp)
-				{
-					NativeArgs args;
-					std::copy_n(ku, 8, args.words);
-					args.Buffer(1, in->buffer.Get());
-					args.Buffer(2, skip->buffer.Get());
-					args.Buffer(3, up.buffer.Get());
-					args.Bind(list, upPipeline.unet, 4);
-					PROBE_COUNT_BEGIN(list, 300+i);
-				}
-				else
+						const bool nativeUp = skip && r.path == Path::AmdIntrinsics && upPipeline.unet.Active() &&
+							(!NativeAco::Fast());
+						if (nativeUp)
+						{
+							NativeArgs args;
+							std::copy_n(ku, 8, args.words);
+							args.Buffer(1, in->buffer.Get());
+							args.Buffer(2, skip->buffer.Get());
+							args.Buffer(3, up.buffer.Get());
+							args.Bind(list, upPipeline.unet, 4);
+							PROBE_COUNT_BEGIN(list, 300+i);
+						}
+						else
 #endif
-				{
-					Use(list, upPipeline);
-					setConstants(list, 0, 12, ku, 0);
-					setUav(list, 1, in->buffer->GetGPUVirtualAddress());
-					setUav(list, 2, (skip ? skip : in)->buffer->GetGPUVirtualAddress());
-					setUav(list, 3, up.buffer->GetGPUVirtualAddress());
-					if (!skip)
-						setTable(list, 4, input);
-				}
-				PROBE_BEGIN(list, "up", i);
-				// A thread per pixel, or per low-res one
+						{
+							Use(list, upPipeline);
+							setConstants(list, 0, 12, ku, 0);
+							setUav(list, 1, in->buffer->GetGPUVirtualAddress());
+							setUav(list, 2, (skip ? skip : in)->buffer->GetGPUVirtualAddress());
+							setUav(list, 3, up.buffer->GetGPUVirtualAddress());
+							if (!skip)
+								setTable(list, 4, input);
+						}
+						PROBE_BEGIN(list, "up", i);
+						// A thread per pixel, or per low-res one
 #ifdef XEFG_NATIVE_ACO
-				const uint32_t threads = (!nativeUp && quads) ? (up.width + 1) / 2 * ((up.height + 1) / 2) : up.width * up.height;
+						const uint32_t threads = (!nativeUp && quads) ? (up.width + 1) / 2 * ((up.height + 1) / 2) : up.width * up.height;
 #else
-				const uint32_t threads = quads ? (up.width + 1) / 2 * ((up.height + 1) / 2) : up.width * up.height;
+						const uint32_t threads = quads ? (up.width + 1) / 2 * ((up.height + 1) / 2) : up.width * up.height;
 #endif
-				dispatch(list, (threads + 63) / 64, d.cin / 16, 1);
+						dispatch(list, (threads + 63) / 64, d.cin / 16, 1);
 #if defined(XEFG_NATIVE_ACO) && defined(XEFG_LAYER_PROBE)
-				if (nativeUp) PROBE_COUNT_END(list);
+						if (nativeUp) PROBE_COUNT_END(list);
 #endif
-				PROBE_END(list);
-				PROBE_TENSOR(list, "up", up);
-				UavBarrier(list);
-				in = &up;
-			}
+						PROBE_END(list);
+						PROBE_TENSOR(list, "up", up);
+						UavBarrier(list);
+						RanKernel(upBlob);
+						in = &up;
+					}
 
 #ifdef XEFG_NATIVE_ACO
-			if (i >= 2 && i <= 10 && r.path == Path::AmdIntrinsics && K(v.blob).unet.Active() &&
-				(!NativeAco::Fast() || (i <= 3 && nativeSize)))
-			{
-				const auto& dst = *layers[i];
-				const bool pooling = d.kind == UNetKind::Pool;
-				const UINT cw = pooling ? 2 * dst.width : dst.width, ch = pooling ? 2 * dst.height : dst.height;
-				const UINT tiles = (cw+15)/16, nx = pooling ? tiles : (tiles+1)/2;
-				NativeArgs args{cw, ch, dst.padded, nx, in->rows, in->padded, dst.width, dst.height,
-					dst.rows, dst.height};
-				args.Buffer(1, in->buffer.Get());
-				args.Buffer(2, part.weights[i].Get());
-				args.Buffer(3, part.params[i].Get());
-				args.Buffer(4, part.params[i].Get(), d.cout * 4);
-				args.Buffer(5, dst.buffer.Get());
-				args.Bind(list, K(v.blob).unet, 6);
-				PROBE_BEGIN(list, "unet", i);
-				PROBE_COUNT_BEGIN(list, i);
-				dispatch(list, (nx * dst.height + 3) / 4, (d.cout / 16 + 1) / 2, 1);
-				PROBE_COUNT_END(list);
-				PROBE_END(list);
-				PROBE_TENSOR(list, "unet", dst);
-				UavBarrier(list);
-				continue;
-			}
-			if (i <= 1 && r.path == Path::AmdIntrinsics && (NativeAco::playerDedicated || WaveMatrix::Layout() == WaveMatrix::AmdLayout::Rdna4) &&
-				nativeSize)
-			{
-				auto& k=port.kernels.at(v.blob);
-				if (k.dedicated.Active())
-				{
-					const auto& dst=*layers[i];
-					NativeArgs args{dst.width,dst.height,dst.padded,dst.rows,in ? in->padded : 0,dst.channels};
-					args.Buffer(0,part.weights[i].Get());
-					args.Buffer(1,part.params[i].Get());
-					args.Buffer(2,dst.buffer.Get());
-					if (in) args.Buffer(3,in->buffer.Get());
-					args.Bind(list,k.dedicated,in?4:3);
-					if (!in) setTable(list,1,input);
-					PROBE_BEGIN(list,"unet",i);
-					PROBE_COUNT_BEGIN(list,550+i);
-					dispatch(list,(dst.width+7)/8,(dst.height+7)/8,dst.channels/16);
-					PROBE_COUNT_END(list);
-					PROBE_END(list);
-					PROBE_TENSOR(list,"unet",dst);
-					UavBarrier(list);
-					continue;
-				}
-				auto& pool=k.pool;
-				if (pool.Active())
-				{
-					const auto& dst = *layers[i];
-					struct Args
+					if (i >= 2 && i <= 10 && r.path == Path::AmdIntrinsics && K(v.blob).unet.Active() &&
+						(!NativeAco::Fast() || (i <= 3 && nativeSize)))
 					{
-						uint64_t weights, params, output;
-						uint32_t width, height, pitch, inputPitch;
-						uint64_t previous;
-						uint32_t outputRows;
-					};
-					static_assert(offsetof(Args, outputRows) == 48);
-					const Args args{part.weights[i]->GetGPUVirtualAddress(), part.params[i]->GetGPUVirtualAddress(),
-						dst.buffer->GetGPUVirtualAddress(), dst.width, dst.height, dst.padded, i ? layers[0]->padded : 0,
-						i ? layers[0]->buffer->GetGPUVirtualAddress() : 0, dst.rows};
-					setRootSignature(list, pool.root.Get());
-					setPipelineState(list, pool.pso.Get());
-					setConstants(list, 0, i ? 13 : 9, &args, 0);
-					setTable(list, 1, input);
-					setUav(list, 2, args.output);
-					PROBE_BEGIN(list, "unet", i);
-					PROBE_COUNT_BEGIN(list, i);
-					dispatch(list, (dst.width + 15) / 16, (dst.height + 1) / 2, dst.channels / 16);
-					PROBE_COUNT_END(list);
-					PROBE_END(list);
-					PROBE_TENSOR(list, "unet", dst);
-					UavBarrier(list);
-					if (!std::exchange(pool.logged, true))
-						Log::Info("{} ACO dispatch U-Net {} {}x{}, 128 threads", NativeAco::TargetName(WaveMatrix::Layout()), i, W, H);
-					continue;
-				}
-			}
+						const auto& dst = *layers[i];
+						const bool pooling = d.kind == UNetKind::Pool;
+						const UINT cw = pooling ? 2 * dst.width : dst.width, ch = pooling ? 2 * dst.height : dst.height;
+						const UINT tiles = (cw+15)/16, nx = pooling ? tiles : (tiles+1)/2;
+						NativeArgs args{cw, ch, dst.padded, nx, in->rows, in->padded, dst.width, dst.height,
+							dst.rows, dst.height};
+						args.Buffer(1, in->buffer.Get());
+						args.Buffer(2, part.weights[i].Get());
+						args.Buffer(3, part.params[i].Get());
+						args.Buffer(4, part.params[i].Get(), d.cout * 4);
+						args.Buffer(5, dst.buffer.Get());
+						args.Bind(list, K(v.blob).unet, 6);
+						PROBE_BEGIN(list, "unet", i);
+						PROBE_COUNT_BEGIN(list, i);
+						dispatch(list, (nx * dst.height + 3) / 4, (d.cout / 16 + 1) / 2, 1);
+						PROBE_COUNT_END(list);
+						PROBE_END(list);
+						PROBE_TENSOR(list, "unet", dst);
+						UavBarrier(list);
+						continue;
+					}
+					if (i <= 1 && r.path == Path::AmdIntrinsics && (NativeAco::playerDedicated || WaveMatrix::Layout() == WaveMatrix::AmdLayout::Rdna4) &&
+						nativeSize)
+					{
+						auto& k=port.kernels.at(v.blob);
+						if (k.dedicated.Active())
+						{
+							const auto& dst=*layers[i];
+							NativeArgs args{dst.width,dst.height,dst.padded,dst.rows,in ? in->padded : 0,dst.channels};
+							args.Buffer(0,part.weights[i].Get());
+							args.Buffer(1,part.params[i].Get());
+							args.Buffer(2,dst.buffer.Get());
+							if (in) args.Buffer(3,in->buffer.Get());
+							args.Bind(list,k.dedicated,in?4:3);
+							if (!in) setTable(list,1,input);
+							PROBE_BEGIN(list,"unet",i);
+							PROBE_COUNT_BEGIN(list,550+i);
+							dispatch(list,(dst.width+7)/8,(dst.height+7)/8,dst.channels/16);
+							PROBE_COUNT_END(list);
+							PROBE_END(list);
+							PROBE_TENSOR(list,"unet",dst);
+							UavBarrier(list);
+							continue;
+						}
+						auto& pool=k.pool;
+						if (pool.Active())
+						{
+							const auto& dst = *layers[i];
+							struct Args
+							{
+								uint64_t weights, params, output;
+								uint32_t width, height, pitch, inputPitch;
+								uint64_t previous;
+								uint32_t outputRows;
+							};
+							static_assert(offsetof(Args, outputRows) == 48);
+							const Args args{part.weights[i]->GetGPUVirtualAddress(), part.params[i]->GetGPUVirtualAddress(),
+								dst.buffer->GetGPUVirtualAddress(), dst.width, dst.height, dst.padded, i ? layers[0]->padded : 0,
+								i ? layers[0]->buffer->GetGPUVirtualAddress() : 0, dst.rows};
+							setRootSignature(list, pool.root.Get());
+							setPipelineState(list, pool.pso.Get());
+							setConstants(list, 0, i ? 13 : 9, &args, 0);
+							setTable(list, 1, input);
+							setUav(list, 2, args.output);
+							PROBE_BEGIN(list, "unet", i);
+							PROBE_COUNT_BEGIN(list, i);
+							dispatch(list, (dst.width + 15) / 16, (dst.height + 1) / 2, dst.channels / 16);
+							PROBE_COUNT_END(list);
+							PROBE_END(list);
+							PROBE_TENSOR(list, "unet", dst);
+							UavBarrier(list);
+							if (!std::exchange(pool.logged, true))
+								Log::Info("{} ACO dispatch U-Net {} {}x{}, 128 threads", NativeAco::TargetName(WaveMatrix::Layout()), i, W, H);
+							continue;
+						}
+					}
 #endif
-			// Conv positions in units of MT x 16 pixels of a row, or (pooling, fused up) 16 pixels x MT rows; the dot
-			// product kernels have no units
-			const bool pool = d.kind == UNetKind::Pool, vertical = pool || fused(i);
-			const uint32_t outW = widths[i], outH = heights[i];
-			const uint32_t convW = pool ? 2 * outW : outW, convH = pool ? 2 * outH : outH;
-			const uint32_t tilesX = (convW + 15) / 16;
-			const uint32_t unitsX = dot ? 0 : vertical ? tilesX : (tilesX + v.MT - 1) / v.MT;
-			const uint32_t unitsY = dot ? 0 : pool ? outH : vertical ? (convH + v.MT - 1) / v.MT : convH;
-			const Tensor* out = i < UNetLayers - 1 ? layers[i] : nullptr;
-			const uint32_t kc[12] = { convW, convH, out ? out->padded : 0, unitsX, in ? in->rows : 0, in ? in->padded : 0,
-				outW, outH, out ? out->rows : 0, unitsY, skip ? skip->padded : 0, skip ? skip->rows : 0 };
-			const auto params = part.params[i]->GetGPUVirtualAddress();
-			Use(list, K(blobOf(i).data));
-			setConstants(list, 0, 12, kc, 0);
-			setUav(list, 1, (in ? in->buffer : port.magic)->GetGPUVirtualAddress());
-			setSrv(list, 2, part.weights[i]->GetGPUVirtualAddress());
-			setSrv(list, 3, params);
-			setSrv(list, 4, params + d.cout * 4);
-			setUav(list, 5, (out ? out->buffer : port.magic)->GetGPUVirtualAddress());
-			UINT slot = 6;
-			if (i == 0 || (fused(i) && !skip))
-				setTable(list, slot++, input);
-			else if (fused(i))
-				setUav(list, slot++, skip->buffer->GetGPUVirtualAddress());
-			if (!out)
-				setTable(list, slot++, output);
-			if (r.path == Path::AmdIntrinsics)
-				setUav(list, slot++, port.magic->GetGPUVirtualAddress());
-			PROBE_BEGIN(list, "unet", i);
-			if (dot)
-				dispatch(list, UNetDotGroups(dots[i], outW, outH), d.cout / (dots[i].OC * dots[i].OSPLIT), 1);
-			else
-				dispatch(list, (unitsX * unitsY + v.WAVES - 1) / v.WAVES, d.cout / 16 / v.NT, 1);
-			PROBE_END(list);
-			PROBE_TENSOR_IF(out, list, "unet", *out);
-			UavBarrier(list);
+					// Conv positions in units of MT x 16 pixels of a row, or (pooling, fused up) 16 pixels x MT rows; the dot
+					// product kernels have no units
+					const bool pool = d.kind == UNetKind::Pool, vertical = pool || fused(i);
+					const uint32_t outW = widths[i], outH = heights[i];
+					const uint32_t convW = pool ? 2 * outW : outW, convH = pool ? 2 * outH : outH;
+					const uint32_t tilesX = (convW + 15) / 16;
+					const uint32_t unitsX = dot ? 0 : vertical ? tilesX : (tilesX + v.MT - 1) / v.MT;
+					const uint32_t unitsY = dot ? 0 : pool ? outH : vertical ? (convH + v.MT - 1) / v.MT : convH;
+					const Tensor* out = i < UNetLayers - 1 ? layers[i] : nullptr;
+					const uint32_t kc[12] = { convW, convH, out ? out->padded : 0, unitsX, in ? in->rows : 0, in ? in->padded : 0,
+						outW, outH, out ? out->rows : 0, unitsY, skip ? skip->padded : 0, skip ? skip->rows : 0 };
+					const auto params = fewer ? port.sets.products.params->GetGPUVirtualAddress() + fewer->params : part.params[i]->GetGPUVirtualAddress();
+					const auto bind = [&](const uint8_t* blob)
+						{
+							Use(list, K(blob));
+							setConstants(list, 0, 12, kc, 0);
+							setUav(list, 1, (in ? in->buffer : port.magic)->GetGPUVirtualAddress());
+							setSrv(list, 2, part.weights[i]->GetGPUVirtualAddress());
+							setSrv(list, 3, params);
+							setSrv(list, 4, params + d.cout * (fewer ? 8 : 4));
+							setUav(list, 5, (out ? out->buffer : port.magic)->GetGPUVirtualAddress());
+							UINT slot = 6;
+							if (i == 0 || (ownUp && !skip))
+								setTable(list, slot++, input);
+							else if (ownUp)
+								setUav(list, slot++, skip->buffer->GetGPUVirtualAddress());
+							if (!out)
+								setTable(list, slot++, output);
+							if (r.path == Path::AmdIntrinsics)
+								setUav(list, slot++, port.magic->GetGPUVirtualAddress());
+						};
+					PROBE_BEGIN(list, "unet", i);
+					if (fewer)
+					{
+						// A kernel for every 16 output channels, side by side: one barrier after all of them
+						const auto& l = *std::ranges::find(PortUNetProducts, i, &PortUNetProduct::layer);
+						for (const auto& code : fewer->code)
+						{
+							bind(reinterpret_cast<const uint8_t*>(code.data()));
+							dispatch(list, (outW + l.wide - 1) / l.wide, (outH + l.tall - 1) / l.tall, 1);
+						}
+						ran |= NetworkPort::RanFewer;
+					}
+					else
+					{
+						bind(blobOf(i).data);
+						if (dot)
+							dispatch(list, UNetDotGroups(dotsOf(i), outW, outH), d.cout / (dotsOf(i).OC * dotsOf(i).OSPLIT), 1);
+						else
+							dispatch(list, (unitsX * unitsY + v.WAVES - 1) / v.WAVES, d.cout / 16 / v.NT, 1);
+						RanKernel(blobOf(i).data);
+					}
+					PROBE_END(list);
+					PROBE_TENSOR_IF(out, list, "unet", *out);
+					UavBarrier(list);
+				}
+				for (uint32_t i = 0; i < UNetLayers && port.sets.checking; i++)
+				{
+					const bool last = i == UNetLayers - 1;
+					HashTensor(list, 2, i, last ? Tensor{ nullptr, W, H, 16 } : *layers[i], last ? output : D3D12_GPU_DESCRIPTOR_HANDLE{});
+				}
+			};
+		auto& sets = port.sets;
+		if (sets.checking)
+		{
+			const uint32_t before = ran;
+			for (const KernelSet set : { KernelSet::Tuned, KernelSet::Fewer })
+				if (sets.checking & Bit(set))
+					run(set);
+			ran = before;
+			sets.pending = sets.checking;
+			sets.done = DeferredDestroy::currentDone;
 		}
+		run(r.kernels);
+		sets.ran[uint32_t(r.kernels)] += sets.asked != 0;
 		return Result::Done;
 	}
 
@@ -3510,10 +4254,15 @@ namespace
 			options.Native16BitShaderOpsSupported;
 	}
 
-	// The sharp blend for stem s, by its constants: mapped, it warps by the motion map. cm: model 17's
-	Blob SharpBlendFor(ID3D12Device* device, bool mapped, bool whole, bool cm)
+	// The sharp blend for stem s, by its constants: mapped, it warps by the motion map. cm: model 17's. grouped: Choice::newPasses, mapped
+	// and not cm
+	Blob SharpBlendFor(ID3D12Device* device, bool mapped, bool whole, bool cm, bool grouped = false)
 	{
 		const bool half = HalfFloats(device);
+		if (grouped && whole)
+			return half ? B(SharpBlendMapWholeHalfGrouped) : B(SharpBlendMapWholeGrouped);
+		if (grouped)
+			return half ? B(SharpBlendMapHalfGrouped) : B(SharpBlendMapGrouped);
 		if (cm && !mapped)
 			return half ? B(SharpBlend17Half) : B(SharpBlend17);
 		if (cm && whole)
@@ -3525,6 +4274,15 @@ namespace
 		if (whole)
 			return half ? B(SharpBlendMapWholeHalf) : B(SharpBlendMapWhole);
 		return half ? B(SharpBlendMapHalf) : B(SharpBlendMap);
+	}
+
+	// The one with Cleaner UI, only for whole frames with a motion map
+	Blob StillBlendFor(ID3D12Device* device, bool grouped)
+	{
+		const bool half = HalfFloats(device);
+		if (grouped)
+			return half ? B(SharpBlendStillHalfGrouped) : B(SharpBlendStillGrouped);
+		return half ? B(SharpBlendStillHalf) : B(SharpBlendStill);
 	}
 
 	// The two real frames are all of their textures, by the stem's constants
@@ -3553,7 +4311,7 @@ namespace
 
 	// XeFG's stem by a motion map (shaders/XeFGMotionMap.hlsl), without the textures it stores its four warps in: the sharp
 	// blend samples the ones it reads itself. XeFG's own blend couldn't run after it, so only once the sharp one ran after
-	// this stem, which says that all it takes is there. Cleaner UI (r.bare) needs it whatever the setting says. Done: r has
+	// this stem, which says that all it takes is there. Cleaner UI needs it whatever the setting says. Done: r has
 	// XeFG's state no more. Else nothing was recorded
 	Result RecordStem(Recording& r)
 	{
@@ -3561,7 +4319,7 @@ namespace
 		ComPtr<ID3D12Device> device;
 		const auto* s = Constants(r.stem, 6);
 		if (!r.stem.shader->map || !r.stem.shader->blended || !s ||
-			!(r.bare.older || r.motionMap) || s->size() < 51 || FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))))
+			!(r.stillUi.on || r.motionMap) || s->size() < 51 || FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))))
 			return Result::Mismatch;
 		Prepare(device.Get());
 
@@ -3573,13 +4331,49 @@ namespace
 			return Result::Mismatch;
 
 		const bool whole = WholeFrames(*s);
-		const Blob map = r.stem.shader->inverted ? B(XeFGMotionMapInverted) : B(XeFGMotionMap);
-		const Blob stem = r.cm ? whole ? B(XeFGStemMap17Whole) : B(XeFGStemMap17) : whole ? B(XeFGStemMapWhole) : B(XeFGStemMap);
+		Blob map = r.stem.shader->inverted ? B(XeFGMotionMapInverted) : B(XeFGMotionMap);
+		Blob stem = r.cm ? whole ? B(XeFGStemMap17Whole) : B(XeFGStemMap17) : whole ? B(XeFGStemMapWhole) : B(XeFGStemMap);
 		std::vector<Blob> kernels{ map, stem, SharpBlendFor(device.Get(), true, whole, r.cm) };
 		if (r.cm)
 			kernels.push_back(B(XeFGLastLayer));
-		if (const Result ready = Ready(device.Get(), kernels, "motion map"); ready != Result::Done)
-			return ready;
+
+		bool grouped = r.choice.newPasses && !r.cm;
+		if (grouped)
+		{
+			const std::vector<Blob> others{ r.stem.shader->inverted ? B(XeFGMotionMapInvertedGrouped) : B(XeFGMotionMapGrouped),
+				whole ? B(XeFGStemMapWholeGrouped) : B(XeFGStemMapGrouped), SharpBlendFor(device.Get(), true, whole, false, true) };
+			const Result ready = Ready(device.Get(), others, GroupedName);
+			// While they're created the ones above run if they're there, they aren't created for that
+			if (ready == Result::NotReady && !std::ranges::all_of(kernels, [&port](const Blob& k) { return port.kernels.contains(k.data); }))
+				return ready;
+			if (grouped = ready == Result::Done)
+				map = others[0], stem = others[1];
+		}
+		if (!grouped)
+			if (const Result ready = Ready(device.Get(), kernels, "motion map"); ready != Result::Done)
+				return ready;
+
+		// Cleaner UI, without it until its kernels are there
+		bool still = r.stillUi.on && whole && !r.cm;
+		if (r.stillUi.first)
+			port.stillMade = port.centreMade = false;
+		const uint32_t side = NetworkPort::CentreSide((*s)[8], (*s)[9]);
+		if (still)
+		{
+			still = Ready(device.Get(), { B(XeFGStillUi), B(XeFGStillUiKnown), B(XeFGStillUiGrown), B(XeFGPanels), B(XeFGPanelsFound), StillBlendFor(device.Get(), grouped) },
+				"Cleaner UI") == Result::Done;
+			// Twenty words for each 16x16 pixels, and for the panels eight for each 4x4
+			// And the middle square's tiles and two images
+			const uint64_t size = uint64_t(((*s)[8] + 15) / 16) * (((*s)[9] + 15) / 16) * 20 * 4 +
+				uint64_t(((*s)[8] + 3) / 4) * (((*s)[9] + 3) / 4) * 8 * 4 + (uint64_t(side / 8) * (side / 8) + uint64_t(side) * side * 2) * 4;
+			if (still && (!port.stillUi || port.stillUi->GetDesc().Width < size))
+			{
+				Retire(port.stillUi);
+				port.stillUi = CreateBuffer(size);
+				port.stillMade = port.centreMade = false;
+				still = port.stillUi != nullptr;
+			}
+		}
 
 		constexpr auto Cbv = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
 		const D3D12_GPU_DESCRIPTOR_HANDLE mapInputs[] = { Descriptor(r.stem, Srv, 4), Descriptor(r.stem, Srv, 5),
@@ -3598,6 +4392,8 @@ namespace
 		const uint64_t size = uint64_t(width + 2) * (height + 2) * (r.quarters ? 24 : 16);
 		auto constants = *s;
 		constants[49] |= r.quarters ? 2u : 0u;
+		if (still)
+			constants[49] |= r.stillUi.strength << 8 | (port.stillTurn ^ 1) << 17;
 		if (!port.motionMap || port.motionMap->GetDesc().Width < size)
 		{
 			Retire(port.motionMap);
@@ -3608,17 +4404,72 @@ namespace
 
 		static bool logged = false;
 		if (!std::exchange(logged, true))
-			Log::Info("Stem: by a motion map of {}x{}, the sharp blend warps the frames itself", width, height);
+			Log::Info("Stem: by a motion map of {}x{}, the sharp blend warps the frames itself{}", width, height,
+				grouped ? ", with grouped reads" : "");
 
+		Timing::Enter(r.list, Timing::MotionMap);
 		UsePass(r.list, K(map.data));
 		setConstants(r.list, 0, 51, constants.data(), 0);
 		for (UINT i = 0; i < std::size(mapInputs); i++)
 			setTable(r.list, 1 + i, mapInputs[i]);
 		setUav(r.list, 1 + UINT(std::size(mapInputs)), port.motionMap->GetGPUVirtualAddress());
-		// 8x8 threads of 2x2 cells
+		// Groups of 16x16 cells
 		dispatch(r.list, (width + 2 + 15) / 16, (height + 2 + 15) / 16, 1);
+		if (still && !std::exchange(port.stillMade, true))
+		{
+			// Beside the map, neither reads the other's
+			const D3D12_GPU_DESCRIPTOR_HANDLE stillInputs[] = { Descriptor(r.stem, Srv, 2), Descriptor(r.stem, Srv, 3), Descriptor(r.stem, Srv, 4) };
+			Timing::Enter(r.list, Timing::StillUi);
+			UsePass(r.list, K(XeFGStillUi));
+			setConstants(r.list, 0, 51, constants.data(), 0);
+			for (UINT i = 0; i < std::size(stillInputs); i++)
+				setTable(r.list, 1 + i, stillInputs[i]);
+			setUav(r.list, 1 + UINT(std::size(stillInputs)), port.stillUi->GetGPUVirtualAddress());
+			const uint32_t columns = ((*s)[8] + 15) / 16, rows = ((*s)[9] + 15) / 16;
+			dispatch(r.list, (columns + 1) / 2, rows, 1);
+			UsePass(r.list, K(XeFGPanels));
+			setConstants(r.list, 0, 51, constants.data(), 0);
+			for (UINT i = 0; i < std::size(stillInputs); i++)
+				setTable(r.list, 1 + i, stillInputs[i]);
+			setUav(r.list, 1 + UINT(std::size(stillInputs)), port.stillUi->GetGPUVirtualAddress());
+			dispatch(r.list, (((*s)[8] + 3) / 4 + 15) / 16, (((*s)[9] + 3) / 4 + 7) / 8, 1);
+			const auto& centre = r.stillUi.centre;
+			if (centre.older && centre.newer && centre.side == side &&
+				Ready(device.Get(), { B(XeFGCentre), B(SharpBlendCentre) }, "Cleaner UI's middle") == Result::Done)
+			{
+				const uint32_t square[] = { (*s)[8], (*s)[9], centre.from[0], centre.from[1], side, centre.format };
+				UsePass(r.list, K(XeFGCentre));
+				setConstants(r.list, 0, UINT(std::size(square)), square, 0);
+				setTable(r.list, 1, stillInputs[0]);
+				setTable(r.list, 2, stillInputs[1]);
+				setSrv(r.list, 3, centre.older->GetGPUVirtualAddress());
+				setSrv(r.list, 4, centre.newer->GetGPUVirtualAddress());
+				setUav(r.list, 5, port.stillUi->GetGPUVirtualAddress());
+				dispatch(r.list, side / 8, side / 8, 1);
+				port.centreMade = true;
+			}
+			const uint32_t known[] = { (*s)[8], (*s)[9], port.stillTurn ^= 1 };
+			// The panels' cells are 4x4 pixels, and their passes and these don't read each other's
+			const uint32_t panelColumns = ((*s)[8] + 3) / 4, panelRows = ((*s)[9] + 3) / 4;
+			for (const uint8_t* kernel : { XeFGStillUiKnown, XeFGStillUiGrown })
+			{
+				UavBarrier(r.list);
+				if (kernel == XeFGStillUiKnown)
+				{
+					UsePass(r.list, K(XeFGPanelsFound));
+					setConstants(r.list, 0, 3, known, 0);
+					setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
+					dispatch(r.list, (panelColumns + 15) / 16, (panelRows + 7) / 8, 1);
+				}
+				UsePass(r.list, K(kernel));
+				setConstants(r.list, 0, 3, known, 0);
+				setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
+				dispatch(r.list, (columns + 7) / 8, (rows + 7) / 8, 1);
+			}
+		}
 		UavBarrier(r.list);
 
+		Timing::Enter(r.list, Timing::Stem);
 		UsePass(r.list, K(stem.data));
 		setConstants(r.list, 0, 51, constants.data(), 0);
 		if (flows)
@@ -3627,6 +4478,13 @@ namespace
 			setTable(r.list, 1 + i, inputs[i]);
 		setUav(r.list, 1 + UINT(std::size(inputs)), port.motionMap->GetGPUVirtualAddress());
 		dispatch(r.list, r.stem.groups[0], r.stem.groups[1], r.stem.groups[2]);
+		r.grouped = grouped;
+		r.still = still;
+		if (still)
+		{
+			ran |= NetworkPort::RanClean;
+			Plugin::cleanUiRan = true;
+		}
 		return Result::Done;
 	}
 
@@ -3645,7 +4503,8 @@ namespace
 			(*s)[26], (*s)[27], (*s)[22], (*s)[23], // a cell in output pixels, their offset
 			std::bit_cast<uint32_t>(t / (1.0f - t)),
 			((r.stem.shader->layer == Layer::Stem || ((*s)[12] == (*b)[12] && (*s)[13] == (*b)[13])) ? 1u : 0u) |
-				(r.mapped && r.quarters ? 2u : 0u),
+				(r.mapped && r.quarters ? 2u : 0u) |
+				(r.still ? r.stillUi.strength << 8 | (r.stillUi.overlay ? 1u << 16 : 0u) : 0u),
 			(*b)[0], (*b)[1], (*b)[2], (*b)[3],     // the back buffer's and the UI's base
 			(*b)[4], (*b)[5], (*b)[14] };           // the HUD-less color's, the UI mode
 		if (r.mapped)
@@ -3701,7 +4560,8 @@ namespace
 			return Result::Mismatch;
 
 		// Last: a stem the passes belong to can have the map also where this very kernel is missing, which it doesn't take
-		const Blob kernel = SharpBlendFor(device.Get(), r.mapped, r.mapped && WholeFrames(*s), false);
+		const Blob kernel = r.still ? StillBlendFor(device.Get(), r.grouped)
+			: SharpBlendFor(device.Get(), r.mapped, r.mapped && WholeFrames(*s), false, r.grouped);
 		if (const Result ready = Ready(device.Get(), { kernel }, "sharp blend"); ready != Result::Done)
 			return ready;
 
@@ -3718,324 +4578,31 @@ namespace
 		setTable(r.list, 1 + UINT(inputs.size()), output);
 		if (r.mapped)
 			setUav(r.list, 2 + UINT(inputs.size()), port.motionMap->GetGPUVirtualAddress());
+		if (r.still)
+			setUav(r.list, 3 + UINT(inputs.size()), port.stillUi->GetGPUVirtualAddress());
 		// 8x8 threads of 2x2 pixels
 		dispatch(r.list, (constants[0] + 15) / 16, (constants[1] + 15) / 16, 1);
-		return Result::Done;
-	}
 
-	// check in XeFGUiMask.hlsl: the third to the fifth are what ReportUiCheck reads
-	constexpr uint32_t UiCheckWords = 5;
-
-	bool CreateUiCheck()
-	{
-		auto& port = CurrentPort();
-		if (port.uiChecked)
-			return true;
-
-		void* mapped = nullptr;
-		port.uiCheck = CreateBuffer(UiCheckWords * 4);
-		port.uiCheckReadback = CreateBuffer(UiCheckWords * 4, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
-			D3D12_RESOURCE_FLAG_NONE);
-		if (!port.uiCheck || !port.uiCheckReadback || FAILED(port.uiCheckReadback->Map(0, nullptr, &mapped)))
-			return false;
-
-		port.uiChecked = static_cast<const volatile uint32_t*>(mapped);
-		return true;
-	}
-
-	// Says whether the GPU takes the game's image without interface, which it decides itself for the very pair of frames
-	void ReportUiCheck()
-	{
-		auto& port = CurrentPort();
-		const uint32_t wait = port.uiChecked[2], share = port.uiChecked[3];
-		Plugin::hudlessShare = port.uiChecked[4] ? int32_t(share) : -1;
-		if (Plugin::hudlessRejected.exchange(wait != 0) == (wait != 0))
-			return;
-		if (wait)
-			Log::Info("Cleaner UI: the game's HUDless image isn't used for now, it differs from the frame in {}% of what moves. A menu "
-				"covers the screen, or it's another frame's or from before the game's last effects", share);
-		else
-			Log::Info("Cleaner UI: the game's HUDless image is used again, it differs from the frame in {}% of what moves", share);
-	}
-
-#ifdef XEFG_NATIVE_ACO
-	void EnsureCleanAco(ID3D12Device* device, Port& port)
-	{
-		if (std::exchange(port.triedCleanAco, true))
-			return;
-		port.acoUiMaskPass0 = NativeAco::Import(device, ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_UI_MASK_PASS0, 256, 1);
-		port.acoCleanBlendHudless = NativeAco::Import(device, ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CLEAN_BLEND_HUDLESS, 64, 1);
-		port.acoCleanBlendHudlessScrgb = NativeAco::Import(device, ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CLEAN_BLEND_HUDLESS_SCRGB, 64, 1);
-	}
-#endif
-
-	// Cleaner UI: a second pass over the sharp blend's output, where there's interface (SharpBlend.hlsl's CLEAN). The
-	// views of the two images without it are in XeFG's heap (WaveMatrix::Room). On D3D12OnVk a table can point into any
-	bool RecordClean(Recording& r, const Capture& blend, D3D12_GPU_DESCRIPTOR_HANDLE outputOverride = {}, bool scrgbOutput = false)
-	{
-		auto& port = CurrentPort();
-		ComPtr<ID3D12Device> device;
-		const auto* s = Constants(r.stem, 6);
-		if (r.bare.first)
-			port.uiMasked = false;
-		if (!r.bare.older || !r.bare.newer || !r.mapped || !s || !WholeFrames(*s) || FAILED(r.list->GetDevice(IID_PPV_ARGS(&device))))
-			return false;
-		const auto outUav = outputOverride.ptr ? outputOverride : Descriptor(blend, Uav, 0);
-		if (!outUav.ptr || !Descriptor(r.stem, Srv, 0).ptr || !Descriptor(r.stem, Srv, 2).ptr ||
-			!Descriptor(r.stem, Srv, 3).ptr || !Descriptor(r.stem, Srv, 4).ptr || !Descriptor(r.stem, Srv, 6).ptr ||
-			!Descriptor(blend, Srv, 0).ptr || !Descriptor(blend, Srv, 5).ptr || !Descriptor(blend, Srv, 6).ptr ||
-			!Descriptor(blend, Srv, 7).ptr)
-			return false;
-
-		Prepare(device.Get());
-		const bool onVk = D3D12OnVk::IsDevice(device.Get());
-		const auto constants = BlendConstants(r, Constants(blend), blend.shader->separate);
-		const uint32_t width = constants[0], height = constants[1];
-		const uint32_t columns = (width + 7) / 8, rows = (height + 7) / 8;
-
-#ifdef XEFG_NATIVE_ACO
-		const bool canCleanAco = !onVk && r.nativeImages && !NativeAco::ReducedSet() &&
-			port.increment == 32 && constants[2] == 0 && constants[3] == 0;
-		if (canCleanAco)
-			EnsureCleanAco(device.Get(), port);
-		static const bool acoCleanMaskEnabled = [] {
-			char buf[8]{};
-			return !GetEnvironmentVariableA("XEFG_ACO_CLEAN_MASK", buf, sizeof(buf)) || atoi(buf) != 0;
-		}();
-		static const bool acoCleanBlendEnabled = [] {
-			char buf[8]{};
-			return !GetEnvironmentVariableA("XEFG_ACO_CLEAN_BLEND", buf, sizeof(buf)) || atoi(buf) != 0;
-		}();
-		const auto& cleanPipe = scrgbOutput ? port.acoCleanBlendHudlessScrgb : port.acoCleanBlendHudless;
-		const bool useAcoMask = canCleanAco && acoCleanMaskEnabled && port.acoUiMaskPass0.pso && port.acoUiMaskPass0.root;
-		bool useAcoBlend = false;
-		UINT64 acoBlendMinPtr = 0;
-		UINT acoBlendIdx[4] = {};
-		if (canCleanAco && acoCleanBlendEnabled && cleanPipe.pso && cleanPipe.root &&
-			(*s)[32] == 0 && (*s)[33] == 0 && (*s)[38] == width && (*s)[39] == height &&
-			(*s)[42] == (*s)[10] && (*s)[43] == (*s)[11] && (*s)[44] == (*s)[10] && (*s)[45] == (*s)[11])
+		// The middle again where there is interface, over what that wrote
+		if (r.still && port.centreMade && constants[36] < 2)
 		{
-			const auto scalesDesc = Descriptor(blend, Srv, 6);
-			const auto biasesDesc = Descriptor(blend, Srv, 7);
-			const auto dShown0 = Descriptor(r.stem, Srv, 2);
-			const auto dShown1 = Descriptor(r.stem, Srv, 3);
-			const auto dVectors = Descriptor(r.stem, Srv, 4);
-			const auto dDither = Descriptor(r.stem, Srv, 6);
-			acoBlendMinPtr = (std::min)({ dShown0.ptr, dShown1.ptr, dVectors.ptr, dDither.ptr });
-			const UINT64 oS0 = dShown0.ptr - acoBlendMinPtr, oS1 = dShown1.ptr - acoBlendMinPtr,
-				oVec = dVectors.ptr - acoBlendMinPtr, oDit = dDither.ptr - acoBlendMinPtr;
-			if (biasesDesc.ptr == scalesDesc.ptr + 32 &&
-				!(oS0 & 31) && !(oS1 & 31) && !(oVec & 31) && !(oDit & 31) &&
-				oS0 / 32 < 65536 && oS1 / 32 < 65536 && oVec / 32 < 65536 && oDit / 32 < 65536)
-			{
-				useAcoBlend = true;
-				acoBlendIdx[0] = UINT(oS0 / 32);
-				acoBlendIdx[1] = UINT(oS1 / 32);
-				acoBlendIdx[2] = UINT(oVec / 32);
-				acoBlendIdx[3] = UINT(oDit / 32);
-			}
-		}
-		if (scrgbOutput && !useAcoBlend)
-			return false;
-#else
-		constexpr bool useAcoMask = false, useAcoBlend = false;
-#endif
-
-		const Blob kernel = HalfFloats(device.Get()) ? B(SharpBlendCleanHalf) : B(SharpBlendClean);
-		std::vector<Blob> wanted{ B(XeFGUiMaskCheck), B(XeFGUiMaskStays), B(XeFGUiMaskNear) };
-		if (!useAcoMask)
-			wanted.push_back(B(XeFGUiMask));
-		if (!useAcoBlend)
-			wanted.push_back(kernel);
-		if (Ready(device.Get(), wanted, "Cleaner UI") != Result::Done)
-			return false;
-
-		constexpr uint32_t Slots = WaveMatrix::RoomSize / 2;
-		if (onVk && !port.bareHeap)
-		{
-			const D3D12_DESCRIPTOR_HEAP_DESC desc{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, Slots * 2,
-				D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
-			if (FAILED(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&port.bareHeap))))
-				return false;
-		}
-		const uint32_t slot = port.bareNext++ % Slots;
-		D3D12_GPU_DESCRIPTOR_HANDLE bare[2];
-		for (uint32_t i = 0; i < 2; i++)
-		{
-			ID3D12Resource* image = i ? r.bare.newer : r.bare.older;
-			D3D12_SHADER_RESOURCE_VIEW_DESC view{ image->GetDesc().Format, D3D12_SRV_DIMENSION_TEXTURE2D,
-				D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING };
-			view.Texture2D.MipLevels = 1;
-			const uint32_t index = slot * 2 + i;
-			D3D12_CPU_DESCRIPTOR_HANDLE cpu{};
-			if (onVk)
-			{
-				const uint64_t offset = uint64_t(index) * port.increment;
-				cpu = { port.bareHeap->GetCPUDescriptorHandleForHeapStart().ptr + SIZE_T(offset) };
-				bare[i] = { port.bareHeap->GetGPUDescriptorHandleForHeapStart().ptr + offset };
-			}
-			else if (!WaveMatrix::Room(Descriptor(r.stem, Srv, 2), index, cpu, bare[i]))
-				return false;
-			device->CreateShaderResourceView(image, &view, cpu);
-		}
-
-		// Two words a cell: the cell's bits and the bits of the cells around it
-		const uint64_t size = uint64_t(columns) * rows * 2 * 4;
-		if (!port.uiMask || port.uiMask->GetDesc().Width < size)
-		{
-			Retire(port.uiMask);
-			port.uiMask = CreateBuffer(size);
-			port.uiMasked = false;
-			if (!port.uiMask)
-				return false;
-		}
-
-		if (!CreateUiCheck())
-			return false;
-
-		if (!port.uiMasked)
-		{
-			ReportUiCheck();
-#ifdef XEFG_NATIVE_ACO
-			if (useAcoMask)
-			{
-				const UINT64 maskVa = port.uiMask->GetGPUVirtualAddress();
-				const UINT64 checkVa = port.uiCheck->GetGPUVirtualAddress();
-				const UINT maskArgs[6] = {
-					UINT(maskVa), UINT(maskVa >> 32),
-					UINT(checkVa), UINT(checkVa >> 32),
-					width, height,
-				};
-				setRootSignature(r.list, port.acoUiMaskPass0.root.Get());
-				setPipelineState(r.list, port.acoUiMaskPass0.pso.Get());
-				setTable(r.list, 0, Descriptor(r.stem, Srv, 2));
-				setTable(r.list, 1, Descriptor(r.stem, Srv, 3));
-				setTable(r.list, 2, outUav);
-				setTable(r.list, 3, Descriptor(blend, Srv, 0));
-				setTable(r.list, 4, outUav);
-				setTable(r.list, 5, Descriptor(blend, Srv, 6));
-				setTable(r.list, 6, bare[0]);
-				setTable(r.list, 7, bare[1]);
-				setConstants(r.list, 8, 6, maskArgs, 0);
-				dispatch(r.list, (columns + 1) / 2, (rows + 1) / 2, 1);
-				static bool loggedAcoMask = false;
-				if (!std::exchange(loggedAcoMask, true))
-					Log::Info("Cleaner UI: Native ACO ui-mask-pass0 active");
-			}
-			else
-#endif
-			{
-				UsePass(r.list, K(XeFGUiMask));
-				setConstants(r.list, 0, 2, constants.data(), 0);
-				setTable(r.list, 1, Descriptor(r.stem, Srv, 2));
-				setTable(r.list, 2, Descriptor(r.stem, Srv, 3));
-				setTable(r.list, 3, bare[0]);
-				setTable(r.list, 4, bare[1]);
-				setUav(r.list, 5, port.uiMask->GetGPUVirtualAddress());
-				setUav(r.list, 6, port.uiCheck->GetGPUVirtualAddress());
-				dispatch(r.list, columns, rows, 1);
-			}
+			const auto& centre = r.stillUi.centre;
+			auto middle = constants;
+			middle[30] = centre.from[0];
+			middle[31] = centre.from[1];
+			middle[32] = centre.side;
 			UavBarrier(r.list);
-			UsePass(r.list, K(XeFGUiMaskCheck));
-			setConstants(r.list, 0, 2, constants.data(), 0);
-			setUav(r.list, 1, port.uiMask->GetGPUVirtualAddress());
-			setUav(r.list, 2, port.uiCheck->GetGPUVirtualAddress());
-			dispatch(r.list, 1, 1, 1);
-			UavBarrier(r.list);
-			// What changes in its place
-			UsePass(r.list, K(XeFGUiMaskStays));
-			setConstants(r.list, 0, UINT(constants.size()), constants.data(), 0);
-			setTable(r.list, 1, Descriptor(r.stem, Srv, 2));
-			setTable(r.list, 2, Descriptor(r.stem, Srv, 3));
-			setTable(r.list, 3, bare[0]);
-			setTable(r.list, 4, bare[1]);
-			setTable(r.list, 5, Descriptor(r.stem, Srv, 0));
-			setUav(r.list, 6, port.uiMask->GetGPUVirtualAddress());
-			setUav(r.list, 7, port.uiCheck->GetGPUVirtualAddress());
-			setUav(r.list, 8, port.motionMap->GetGPUVirtualAddress());
-			dispatch(r.list, (width + 15) / 16, (height + 15) / 16, 1);
-			UavBarrier(r.list);
-			UsePass(r.list, K(XeFGUiMaskNear));
-			setConstants(r.list, 0, 2, constants.data(), 0);
-			setUav(r.list, 1, port.uiMask->GetGPUVirtualAddress());
-			setUav(r.list, 2, port.uiCheck->GetGPUVirtualAddress());
-			dispatch(r.list, (columns + 7) / 8, (rows + 7) / 8, 1);
-			port.uiMasked = true;
-
-			// For ReportUiCheck, some frames later
-			D3D12_RESOURCE_BARRIER b{ D3D12_RESOURCE_BARRIER_TYPE_TRANSITION };
-			b.Transition = { port.uiCheck.Get(), 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE };
-			barrier(r.list, 1, &b);
-			r.list->CopyBufferRegion(port.uiCheckReadback.Get(), 0, port.uiCheck.Get(), 0, UiCheckWords * 4);
-			std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
-			barrier(r.list, 1, &b);
-		}
-		UavBarrier(r.list);
-
-#ifdef XEFG_NATIVE_ACO
-		if (useAcoBlend)
-		{
-			const UINT64 mapVa = port.motionMap->GetGPUVirtualAddress();
-			const UINT64 maskVa = port.uiMask->GetGPUVirtualAddress();
-			const UINT mw = (*s)[12], mh = (*s)[13];
-			const UINT mapPlane = (mw + 2) * (mh + 2);
-			const float tVal = std::bit_cast<float>((*s)[50]);
-			const bool jitterMap = r.stem.shader && r.stem.shader->sdkElf == ID_ACO_FEATURE_JITTER;
-			const float jScale = jitterMap ? (1.0f - tVal) : 0.0f;
-			const float jDx = jitterMap ? (std::bit_cast<float>((*s)[24]) - std::bit_cast<float>((*s)[22])) * jScale : 0.0f;
-			const float jDy = jitterMap ? (std::bit_cast<float>((*s)[25]) - std::bit_cast<float>((*s)[23])) * jScale : 0.0f;
-			const UINT cleanArgs[30] = {
-				UINT(mapVa), UINT(mapVa >> 32),          // DW 0..1: motionMap
-				UINT(maskVa), UINT(maskVa >> 32),        // DW 2..3: uiMask
-				width, height,                           // DW 4..5: size
-				mw, mh,                                  // DW 6..7: vectorSize
-				(*s)[26], (*s)[27],                      // DW 8..9: toOutput
-				(*s)[22], (*s)[23],                      // DW 10..11: cellOffset
-				(*s)[46],                                // DW 12: flowWidth
-				r.quarters ? 2u : 0u,                    // DW 13: sameSize (bit 1 = quarters)
-				(*s)[36], (*s)[37],                      // DW 14..15: flowSize
-				(*s)[10], (*s)[11],                      // DW 16..17: texel
-				(*s)[47],                                // DW 18: flowScale
-				(*s)[50],                                // DW 19: time
-				(*s)[20], (*s)[21],                      // DW 20..21: vectorScale
-				std::bit_cast<UINT>(jDx), std::bit_cast<UINT>(jDy), // DW 22..23: jitterDelta
-				constants[28],                           // DW 24: toPrevious
-				mapPlane,                                // DW 25: mapPlane
-				acoBlendIdx[0], acoBlendIdx[1],          // DW 26..27: shown0Idx, shown1Idx
-				acoBlendIdx[2], acoBlendIdx[3],          // DW 28..29: vectorsIdx, ditherIdx
-			};
-			setRootSignature(r.list, cleanPipe.root.Get());
-			setPipelineState(r.list, cleanPipe.pso.Get());
-			setTable(r.list, 0, Descriptor(r.stem, Srv, 0));
-			setTable(r.list, 1, Descriptor(blend, Srv, 5));
-			setTable(r.list, 2, outUav);
-			setTable(r.list, 3, Descriptor(blend, Srv, 0));
-			setTable(r.list, 4, { acoBlendMinPtr });
-			setTable(r.list, 5, Descriptor(blend, Srv, 6));
-			setTable(r.list, 6, bare[0]);
-			setTable(r.list, 7, bare[1]);
-			setConstants(r.list, 8, 30, cleanArgs, 0);
-			dispatch(r.list, (width + 15) / 16, (height + 15) / 16, 1);
-			static bool loggedAcoBlend = false;
-			if (!std::exchange(loggedAcoBlend, true))
-				Log::Info("Cleaner UI: Native ACO clean-blend active (scrgb={})", scrgbOutput ? 1 : 0);
-		}
-		else
-#endif
-		{
-			UsePass(r.list, K(kernel.data));
-			setConstants(r.list, 0, UINT(constants.size()), constants.data(), 0);
-			const D3D12_GPU_DESCRIPTOR_HANDLE inputs[] = { bare[0], bare[1], Descriptor(r.stem, Srv, 4), Descriptor(r.stem, Srv, 6),
-				Descriptor(blend, Srv, 0), Descriptor(r.stem, Srv, 0), Descriptor(blend, Srv, 5), Descriptor(blend, Srv, 6),
-				Descriptor(blend, Srv, 7), Descriptor(r.stem, Srv, 2), Descriptor(r.stem, Srv, 3), outUav };
-			for (UINT i = 0; i < std::size(inputs); i++)
+			UsePass(r.list, K(SharpBlendCentre));
+			setConstants(r.list, 0, UINT(middle.size()), middle.data(), 0);
+			for (UINT i = 0; i < inputs.size(); i++)
 				setTable(r.list, 1 + i, inputs[i]);
-			setUav(r.list, 13, port.motionMap->GetGPUVirtualAddress());
-			setUav(r.list, 14, port.uiMask->GetGPUVirtualAddress());
-			dispatch(r.list, (width + 15) / 16, (height + 15) / 16, 1);
+			setTable(r.list, 1 + UINT(inputs.size()), output);
+			setUav(r.list, 2 + UINT(inputs.size()), port.motionMap->GetGPUVirtualAddress());
+			setUav(r.list, 3 + UINT(inputs.size()), port.stillUi->GetGPUVirtualAddress());
+			dispatch(r.list, centre.side / 16, centre.side / 16, 1);
 		}
-		ran |= NetworkPort::RanClean;
-		return !Plugin::hudlessRejected;
+
+		return Result::Done;
 	}
 
 	// True for a dispatch of the flow nets that is left out. In the evaluation that runs them it only counts them
@@ -4354,7 +4921,6 @@ namespace
 				std::scoped_lock guard(lock);
 				r.mapped = RecordStem(r) == Result::Done;
 			}
-			Plugin::motionMapRan = r.mapped;
 			if (!r.mapped)
 				return false;
 			ran |= NetworkPort::RanMap;
@@ -5136,7 +5702,6 @@ namespace
 							dispatch(r.list, x, y, z);
 							setPipelineState(r.list, r.pso);
 							r.mapped = true;
-							Plugin::motionMapRan = true;
 							quartersUsable = r.canQuarter;
 							ran |= NetworkPort::RanMap | (r.quarters ? NetworkPort::RanQuarters : 0);
 							r.recordedFeature = true;
@@ -5184,45 +5749,7 @@ namespace
 			y == (output.Height + 7) / 8 && z == 1;
 		const bool scrgbTarget = target && output.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
 		const bool hudlessCompose = words && (*words)[14] == 4;
-		const bool wantClean = compose && r.mapped && !hudlessCompose && r.bare.older && r.bare.newer &&
-			words && words->size() >= 16 && (*words)[15] == 0;
-		bool cleanScrgbDirect = false;
-		if (scrgbTarget && wantClean && full && !NativeAco::ReducedSet() && port.increment == 32 && port.mapTailScrgb.pso)
-		{
-			static const bool acoCleanBlendOn = [] {
-				char buf[8]{};
-				return !GetEnvironmentVariableA("XEFG_ACO_CLEAN_BLEND", buf, sizeof(buf)) || atoi(buf) != 0;
-			}();
-			if (acoCleanBlendOn)
-			{
-				ComPtr<ID3D12Device> device;
-				if (!port.triedCleanAco && SUCCEEDED(r.list->GetDevice(IID_PPV_ARGS(&device))) && Prepare(device.Get()))
-					EnsureCleanAco(device.Get(), port);
-				const auto& scrgbCleanPipe = port.acoCleanBlendHudlessScrgb;
-				const auto* stemWords = Constants(r.stem, 6);
-				const auto scalesDesc = Descriptor(r, Srv, 6);
-				const auto biasesDesc = Descriptor(r, Srv, 7);
-				const auto dShown0 = Descriptor(r.stem, Srv, 2);
-				const auto dShown1 = Descriptor(r.stem, Srv, 3);
-				const auto dVectors = Descriptor(r.stem, Srv, 4);
-				const auto dDither = Descriptor(r.stem, Srv, 6);
-				if (scrgbCleanPipe.pso && scrgbCleanPipe.root && stemWords && stemWords->size() >= 51 && WholeFrames(*stemWords) &&
-					(*stemWords)[32] == 0 && (*stemWords)[33] == 0 &&
-					(*stemWords)[38] == (*words)[12] && (*stemWords)[39] == (*words)[13] &&
-					(*stemWords)[42] == (*stemWords)[10] && (*stemWords)[43] == (*stemWords)[11] &&
-					(*stemWords)[44] == (*stemWords)[10] && (*stemWords)[45] == (*stemWords)[11] &&
-					scalesDesc.ptr && biasesDesc.ptr == scalesDesc.ptr + 32 &&
-					dShown0.ptr && dShown1.ptr && dVectors.ptr && dDither.ptr)
-				{
-					const UINT64 minPtr = (std::min)({ dShown0.ptr, dShown1.ptr, dVectors.ptr, dDither.ptr });
-					const UINT64 oS0 = dShown0.ptr - minPtr, oS1 = dShown1.ptr - minPtr,
-						oVec = dVectors.ptr - minPtr, oDit = dDither.ptr - minPtr;
-					cleanScrgbDirect = !(oS0 & 31) && !(oS1 & 31) && !(oVec & 31) && !(oDit & 31) &&
-						oS0 / 32 < 65536 && oS1 / 32 < 65536 && oVec / 32 < 65536 && oDit / 32 < 65536;
-				}
-			}
-		}
-		const bool allowScrgbDirect = scrgbTarget && full && r.mapped && (!wantClean || cleanScrgbDirect) &&
+		const bool allowScrgbDirect = scrgbTarget && full && r.mapped &&
 			(hudlessCompose ? port.mapTailHudlessScrgb.pso != nullptr : port.mapTailScrgb.pso != nullptr);
 		const auto view = (finalPass && (!scrgbTarget || allowScrgbDirect)) ? OutputView(r, target) : D3D12_GPU_DESCRIPTOR_HANDLE{};
 		D3D12_RESOURCE_BARRIER order{D3D12_RESOURCE_BARRIER_TYPE_UAV};
@@ -5233,7 +5760,7 @@ namespace
 			r.args.size() > 2 ? D3D12_GPU_DESCRIPTOR_HANDLE{r.args[2].value} : D3D12_GPU_DESCRIPTOR_HANDLE{};
 		const D3D12_GPU_DESCRIPTOR_HANDLE targetOutput = view.ptr ? view : fallbackOutput;
 		const bool scrgbDirectDispatch = scrgbTarget && view.ptr != 0;
-		const bool dispatchedFused = full && DispatchTailCompose(r, targetOutput, hudlessCompose, wantClean, scrgbDirectDispatch);
+		const bool dispatchedFused = full && DispatchTailCompose(r, targetOutput, hudlessCompose, false, scrgbDirectDispatch);
 		if (dispatchedFused && r.mapped)
 			ran |= NetworkPort::RanSharp;
 		if (!dispatchedFused)
@@ -5242,20 +5769,6 @@ namespace
 			if (view.ptr && !scrgbTarget) setTable(r.list, 2, view);
 			setPipelineState(r.list, pipeline.Get());
 			dispatch(r.list, x, y, z);
-		}
-		if (wantClean)
-		{
-			const Capture blend{ r.shader, r.rootSignature, r.pso, r.args, { x, y, z } };
-			const bool cleanScrgb = scrgbDirectDispatch && dispatchedFused;
-			const bool cleaned = RecordClean(r, blend, cleanScrgb ? targetOutput : (scrgbTarget ? fallbackOutput : targetOutput), cleanScrgb);
-			Plugin::cleanUiRan = cleaned;
-			if (cleaned)
-			{
-				static bool loggedClean = false;
-				if (!std::exchange(loggedClean, true))
-					Log::Info("Full Native ACO MotionMap: Cleaner UI active");
-			}
-			Apply(r.list, r.rootSignature, r.pso, r.args);
 		}
 #ifdef XEFG_LAYER_PROBE
 		if (fullFrame && LayerProbe::active) ProjectionAudit::Begin();
@@ -5285,7 +5798,6 @@ namespace
 		{
 			r.pairProjection = false;
 			r.mapped = false;
-			Plugin::motionMapRan = false;
 			r.markedWidth = 0;
 			r.plainTailWidth = 0;
 			r.plainTailHeight = 0;
@@ -5557,6 +6069,21 @@ namespace
 	}
 #endif
 
+	Timing::Pass PassOf(const Recording& r)
+	{
+		if (r.splat)
+			return Timing::Splat;
+		if (!r.shader || r.shader->layer == Layer::FlowUp)
+			return Timing::Rest;
+		const Layer layer = r.shader->layer;
+		return layer <= Layer::RefineHead ? Timing::FlowNets : layer < Layer::FlowUp ? Timing::UNet
+			: layer == Layer::Blend || layer == Layer::Compose
+#ifdef XEFG_NATIVE_ACO
+			|| r.shader->sdkElf == ID_ACO_COMPOSE_8BIT
+#endif
+			? Timing::Blend : Timing::Stem;
+	}
+
 	__declspec(noinline) void DispatchSeen(ID3D12GraphicsCommandList* list, Recording* r, UINT x, UINT y, UINT z)
 	{
 		auto& port = CurrentPort();
@@ -5581,8 +6108,10 @@ namespace
 		if (Shared(*r, x, y, z))
 			return;
 		Retime(*r);
+		// Also for one that is only captured: its part's kernels are recorded at the last one
+		Timing::Enter(list, PassOf(*r));
 
-		if (r->sharp && !r->nativeImages && r->shader && r->captured.empty())
+		if (r->sharp && (!r->nativeImages || r->stillUi.on) && r->shader && r->captured.empty())
 		{
 			const Layer layer = r->shader->layer;
 			const bool isStem = IsStemShader(*r->shader);
@@ -5598,10 +6127,9 @@ namespace
 					std::scoped_lock guard(lock);
 					r->mapped = RecordStem(*r) == Result::Done;
 				}
-				Plugin::motionMapRan = r->mapped;
 				quartersUsable = r->mapped && r->canQuarter;
 				if (r->mapped)
-					ran |= NetworkPort::RanMap | (r->quarters ? NetworkPort::RanQuarters : 0);
+					ran |= NetworkPort::RanMap | (r->quarters ? NetworkPort::RanQuarters : 0) | (r->grouped ? NetworkPort::RanGrouped : 0);
 				if (!r->mapped)
 					return dispatch(list, x, y, z);
 				// XeFG's state as it left it
@@ -5617,8 +6145,6 @@ namespace
 					std::scoped_lock guard(lock);
 					lines = words && words->size() > 15 && (*words)[15] != 0;
 					result = RecordBlend(*r, blend);
-					if (result == Result::Done)
-						Plugin::cleanUiRan = RecordClean(*r, blend);
 					if (r->stem.shader)
 						r->stem.shader->blended = (result == Result::Done || result == Result::Refused) && !lines;
 				}
@@ -5793,6 +6319,8 @@ namespace
 				result = Result::Mismatch;
 			}
 			port.starved = result == Result::NoMemory ? port.starved | bit : port.starved & ~bit;
+			if (result == Result::Done && Early(*r))
+				ran |= NetworkPort::RanEarly;
 		}
 
 		partPorted[PartOf(layer)] = result == Result::Done;
@@ -6105,16 +6633,7 @@ void NetworkPort::Release(ID3D12Device* device)
 
 	// Its kernels still queued, from before the port moved to another device as well, and the one the worker may be creating
 	std::unique_lock guard(queue.mutex);
-	std::erase_if(queue.jobs, [device](const Job& job)
-		{
-			if (job.device.Get() != device)
-				return false;
-			queue.pending.erase({ job.generation, job.blob.data });
-			queue.total--;
-			return true;
-		});
-	if (queue.jobs.empty() && !queue.busy)
-		queue.total = queue.done = 0;
+	Unqueue([device](const Job& job) { return job.device.Get() == device; });
 	queue.idle.wait(guard, [device] { return queue.busy != device; });
 }
 
@@ -6125,12 +6644,75 @@ uint32_t NetworkPort::SubgroupSize(const void* blob)
 			for (const auto& conv : kind)
 				if (conv.blob == blob)
 					return conv.LANES;
+	for (const auto& kind : PortDotRdna2Convs)
+		for (const auto& conv : kind)
+			if (conv.blob == blob)
+				return conv.LANES;
+	for (const auto& sizeClass : PortUNetDotRdna2Layers)
+		for (const auto& layer : sizeClass)
+			if (layer.blob == blob)
+				return layer.LANES;
 	for (const auto& table : PortUNetDotLayers)
 		for (const auto& sizeClass : table)
 			for (const auto& layer : sizeClass)
 				if (layer.blob == blob)
 					return layer.LANES;
 	return 32;
+}
+
+bool NetworkPort::HasKernelSets(ID3D12Device* device, Path path)
+{
+	if (path != Path::DotProduct || !D3D12OnVk::IsDevice(device) || D3D12OnVk::DotSubgroupSize(device) != 32)
+		return false;
+	const uint32_t ids = RealVendor::PciIds(device);
+	// Two of the kernels calculate in 16-bit integers
+	return ids >> 16 == RealVendor::Amd && WaveMatrix::IsRdna2(ids & 0xFFFF) && D3D12OnVk::ShortIntegers(device);
+}
+
+NetworkPort::KernelSet NetworkPort::DefaultKernels(ID3D12Device* device)
+{
+	thread_local std::pair<ID3D12Device*, bool> known{};
+	if (known.first != device)
+		known = { device, HasKernelSets(device, Path::DotProduct) };
+	return known.second ? KernelSet::Fewer : KernelSet::Present;
+}
+
+bool NetworkPort::KernelSetsSettled()
+{
+	std::scoped_lock guard(lock);
+	const auto& s = CurrentPort().sets;
+	return !s.asked || s.off || s.ready;
+}
+
+std::string NetworkPort::KernelSetsCheck()
+{
+	std::scoped_lock guard(lock);
+	const auto& s = CurrentPort().sets;
+	if (!s.asked)
+		return {};
+	std::string text = s.off ? "none" : !s.ready ? "not through" : std::format("{} layers alike, {} frames", s.layers, Comparisons);
+	for (const auto& note : s.notes)
+		text += "; present kernel for " + note;
+	return text;
+}
+
+void NetworkPort::EndTrials() { trialsEnded = true; }
+
+void NetworkPort::Lost(ID3D12Device* device, const char* what)
+{
+	const auto failed = FailuresOf(device);
+	std::scoped_lock guard(lock);
+	failed->lost.insert(what);
+}
+
+std::string NetworkPort::NotCreated(ID3D12Device* device)
+{
+	const auto failed = KnownFailures(device);
+	std::scoped_lock guard(lock);
+	std::string text;
+	for (const auto& what : failed ? failed->lost : std::set<std::string>())
+		text += (text.empty() ? "" : ", ") + what;
+	return text;
 }
 
 bool NetworkPort::MatricesFailed(ID3D12Device* device)
@@ -6242,7 +6824,7 @@ bool NetworkPort::DisabledByEnvironment()
 }
 
 bool NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, bool dedicatedAco,
-	Pair pair, bool paddedSplat, bool sharp, bool motionMap, bool quarters, bool xefgUpsample, Bare bare,
+	Pair pair, bool paddedSplat, bool sharp, bool motionMap, bool quarters, bool xefgUpsample, StillUi stillUi, Choice choice,
 	ColorMark colorMark, bool nativeImages, ID3D12Resource* cutSource, ID3D12Resource* cutTarget)
 {
 	ran = 0;
@@ -6260,7 +6842,11 @@ bool NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 		std::scoped_lock guard(lock);
 		DropShaders();
 		if (pair.first || !pair.key)
+		{
 			pairFlows = {};
+			if (trialsEnded.exchange(false) && CurrentPort().device)
+				FreeTrials();
+		}
 	}
 
 	if (xefgUpsample)
@@ -6329,7 +6915,8 @@ bool NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 #endif
 	r.sharp = sharp;
 	r.motionMap = motionMap;
-	r.bare = bare;
+	r.stillUi = stillUi;
+	r.choice = choice;
 	Plugin::cleanUiRan = false;
 	recording = &r;
 #if defined(XEFG_LAYER_PROBE) && defined(XEFG_NATIVE_ACO)
@@ -6338,6 +6925,8 @@ bool NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 
 	std::scoped_lock guard(lock);
 	auto& port = CurrentPort();
+	if (path == Path::DotProduct && port.device == device.Get())
+		r.kernels = BeginSets(choice, pair.first || !pair.key);
 	r.without = failed->mismatched | failed->refused | (port.device == device.Get() && WaitsForMemory() ? port.starved : 0);
 	if (time > 0.0f && !failed->share)
 	{
@@ -6350,6 +6939,18 @@ bool NetworkPort::Begin(ID3D12GraphicsCommandList* list, Path path, float time, 
 }
 
 bool NetworkPort::QuartersUsable() { return quartersUsable; }
+
+bool NetworkPort::NewPasses(ID3D12Device* device)
+{
+	thread_local std::pair<ID3D12Device*, bool> known{};
+	if (known.first != device)
+	{
+		const uint32_t ids = RealVendor::PciIds(device), id = ids & 0xFFFF;
+		known = { device, (ids >> 16 == RealVendor::Amd && (WaveMatrix::IsRdna2(id) || IsRdna3(id) || IsRdna4(device))) ||
+			(ids >> 16 == RealVendor::Nvidia && IsRtx50(id)) };
+	}
+	return known.second;
+}
 
 bool NetworkPort::CmFlowsOnHlsl()
 {

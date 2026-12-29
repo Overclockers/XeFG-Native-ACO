@@ -35,6 +35,16 @@ namespace NetworkPort
 	// flows aren't scaled. why: for the log
 	void ReplacementFailed(ID3D12Device* device, const char* why);
 
+	// The sets of dot product kernels for RDNA2 on RADV beside the ones for every GPU, with the same outputs to the bit. On an
+	// RX 6700M Fewer takes about 6% less time than Present, Tuned 1 to 3%
+	enum class KernelSet : uint32_t
+	{
+		Present,
+		Tuned, // other tiles, upsamples two bytes at a time and more of them inside the conv (shaders/PortDotRdna2.h)
+		Fewer, // these, and U-Net layers with fewer products, made from XeFG's weights (Products.h)
+	};
+	constexpr uint32_t KernelSets = 3;
+
 	// XeFG records into list between Begin and End on this thread; path: the wave matrices or dot products the port's
 	// kernels use, None records XeFG's own dispatches. time: the generated frame's interpolation time when it isn't one of those
 	// XeFG's 2X to 4X use, 0 when it is. XeFG's flow nets are only accurate at those, so for any other time they run
@@ -59,26 +69,86 @@ namespace NetworkPort
 	// sharp: the generated frame's final blend is the dll's (shaders/SharpBlend.hlsl), which keeps the detail of moving
 	// textures
 	//
-	// motionMap: with sharp, motion is looked up in a map where that can run. Cleaner UI needs it, with bare it does whatever
-	// this says
+	// motionMap: with sharp, motion is looked up in a map where that can run. Cleaner UI needs it, with stillUi it does
+	// whatever this says
 	//
 	// quarters: the depth says which quarters of a cell its pixels cover (shaders/HalfInputs.hlsl), for the padded splat and the
 	// motion map. Only where QuartersUsable says so
 	//
 	// xefgUpsample: XeFG's flow upsample is its own shader, not the dll's (Replacement). For flows that aren't scaled
 	//
-	// bare: the two real frames without interface, for Cleaner UI
-	struct Bare
+	// stillUi: Cleaner UI. Interface that stays in its place between the two real frames is kept as it is and not taken along with the
+	// scene (shaders/XeFGStillUi.hlsl), with sharp and where the map can run
+	//
+	// centre: of the game's image without interface where it gives one, the middle square, for crosshairs and hit markers
+	// (shaders/XeFGCentre.hlsl). side 0: none
+	struct Centre
 	{
 		ID3D12Resource* older = nullptr;
 		ID3D12Resource* newer = nullptr;
+		uint32_t from[2]{}; // its first pixel in the output
+		uint32_t side = 0;
+		uint32_t format = 0; // XeFGCentre.hlsl's
+	};
+	// The square's side for an output: 256 at 1440p. Rows of whole 256 bytes, what a copy to a buffer takes. 0: too small for one
+	constexpr uint32_t CentreSide(uint32_t width, uint32_t height)
+	{
+		const uint32_t side = (height * 8 / 45 + 32) / 64 * 64;
+		return side < 128 ? (height >= 256 && width >= 256 ? 128u : 0u) : side > width ? 0u : side;
+	}
+	struct StillUi
+	{
+		bool on = false;
 		bool first = true; // of the pair's evaluations
+		uint32_t strength = 100; // the tab's, in %, up to 200
+		bool overlay = false; // colors what is marked
+		Centre centre;
+	};
+	//
+	// choice: what runs in the place of what always does, any real frame can have another. All give the same frames. A kernel that
+	// isn't there yet or can't be created leaves what always runs
+	struct Choice
+	{
+		KernelSet kernels = KernelSet::Present; // see DefaultKernels
+		// The AMD intrinsics' second set of kernels for RDNA4 (shaders/PortUNetAgsEarly.h), nothing on other paths and layouts.
+		// 2.5 and 2.8% faster in two tests on an RX 9070 XT with Windows at 4K 2X
+		bool earlyLoads = false;
+		// The motion map, the stem and the blend with their reads asked for together
+		bool newPasses = false;
+		bool trial = false;   // only a test asks for this: see EndTrials
+
+		bool operator==(const Choice&) const = default;
 	};
 	bool Begin(ID3D12GraphicsCommandList* list, WaveMatrix::Path path, float time, bool dedicatedAco,
 		Pair pair = {}, bool paddedSplat = false, bool sharp = false, bool motionMap = true,
-		bool quarters = false, bool xefgUpsample = false, Bare bare = {},
+		bool quarters = false, bool xefgUpsample = false, StillUi stillUi = {}, Choice choice = {},
 		ColorMark colorMark = ColorMark::None, bool nativeImages = false,
 		ID3D12Resource* cutSource = nullptr, ID3D12Resource* cutTarget = nullptr);
+
+	// Whether Choice::newPasses is known to be faster on the device's GPU: on AMD's RDNA2, RDNA3 and RDNA4 and NVIDIA's RTX 50. By
+	// 0.7 to 1.7% in six tests on an RX 6700M, an RX 6650 XT and an RX 7900 XT, 1 to 2% on an RX 9070 XT, and 2.2% in one test on an
+	// RTX 5070 Ti
+	bool NewPasses(ID3D12Device* device);
+
+	// There are sets beside Present on device for that path
+	bool HasKernelSets(ID3D12Device* device, WaveMatrix::Path path);
+	// The one that is known to be the fastest on the device's GPU
+	KernelSet DefaultKernels(ID3D12Device* device);
+	// The first Begin that asks for one has it made, on the worker. Then what each of its layers writes is compared with the
+	// present kernels' on the GPU, in three generated frames, and a kernel that couldn't be created or gives anything else is
+	// replaced by the present one. Until that is through Present runs, whatever Begin gets, and this is false. Only another size,
+	// device or set asked for is a reason to do it again. True while nobody asked
+	bool KernelSetsSettled();
+	// What that found: how many layers' outputs were alike, and which of them run on present kernels after all and why. Empty while
+	// nobody asked
+	std::string KernelSetsCheck();
+
+	// The test is over. With the next evaluation all goes that only trials asked for: kernels, the sets above, counters
+	void EndTrials();
+
+	// What kernels that couldn't be created on device were for, for the test's line. Lost: another one, not of the port's
+	std::string NotCreated(ID3D12Device* device);
+	void Lost(ID3D12Device* device, const char* what);
 	// Begin for XeFG's model 17, whose flow nets are Intel's CM kernels. flows: they run at 0.5 for every frame, the flows are
 	// scaled to time (the generated frame's, always given) and with a key shared like above. Returns the time XeFG has to
 	// be given for it, 0 where it has to run as it is. DLSSG_TO_XEFG_FLOW_TIME=0 turns this off too
@@ -111,14 +181,20 @@ namespace NetworkPort
 		RanPart = 1u << 0, // the port's kernels for the network's first part, the next bits for the others
 		RanSharp = 1u << 3,
 		RanMap = 1u << 4,
-		RanClean = 1u << 5, // Cleaner UI's passes, whether or not they found the game's image of use
+		RanClean = 1u << 5, // Cleaner UI, whether or not it found any
 		RanSplat = 1u << 6, // the padded one
 		RanScaled = 1u << 7, // flows of nets that ran at 0.5
 		RanShared = 1u << 8, // those of the pair's first evaluation, the nets were left out
 		RanQuarters = 1u << 9, // the splat and the map by quarters of a cell
-		RanDedicated = 1u << 10, // Dedicated Native ACO path
-		RanDirect = 1u << 11, // direct final UAV output
-		RanFused = 1u << 12, // fused U-Net tail and composition
+		RanTuned = 1u << 10, // kernels only KernelSet::Tuned has
+		RanFewer = 1u << 11, // and Fewer
+		RanEarly = 1u << 12, // kernels of Choice::earlyLoads
+		RanGrouped = 1u << 13, // the motion map and what goes by it with Choice::newPasses
+		RanGroupedInputs = 1u << 14, // and the inputs' lowering
+		// 1u << 16 is SpeedTest::RanLowered
+		RanDedicated = 1u << 17, // Dedicated Native ACO path
+		RanDirect = 1u << 18, // direct final UAV output
+		RanFused = 1u << 19, // fused U-Net tail and composition
 	};
 
 	enum class AcoSupport { Unsupported, Known, NeedsTest, Passed, MatrixFailed, ImportFailed, DispatchFailed, CacheFailed, ReplayOnly, MatrixReadbackFailed };

@@ -145,20 +145,19 @@ static bool Ensure(ID3D12Device* device, ComPtr<ID3D12Resource>& texture, const 
 	return texture != nullptr;
 }
 
-// The UNORM twin of an 8-bit sRGB format. XeFG reads its inputs through views of their own format: an sRGB copy would
-// give it linear values, which it writes to its UNORM outputs as they are, darkening the generated frames
+// The format of a color's or motion vectors' copy. XeFG and Cleaner UI read the copies through views of their own format:
+// - an sRGB one would give XeFG linear values, which it writes to its UNORM outputs as they are, darkening the generated
+//   frames;
+// - a view of a typeless one is invalid, for which Windows removes the device (887A0001).
 static DXGI_FORMAT StoredFormat(DXGI_FORMAT format)
 {
 	switch (format)
 	{
-	case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-		return DXGI_FORMAT_R8G8B8A8_UNORM;
-	case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-		return DXGI_FORMAT_B8G8R8A8_UNORM;
+	case DXGI_FORMAT_B8G8R8X8_TYPELESS:
 	case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
 		return DXGI_FORMAT_B8G8R8X8_UNORM;
 	default:
-		return format;
+		return TypedFormat(format);
 	}
 }
 
@@ -280,7 +279,8 @@ bool FrameGenerator::HalfUsable(ID3D12Resource* depth, ID3D12Resource* mvecs, co
 // A view can't make floats of a texture of integers, the shader does then
 FrameGenerator::Pass& FrameGenerator::InputsPass(ID3D12Resource* depth)
 {
-	return depth->GetDesc().Format == DXGI_FORMAT_R32_UINT ? halfUintPass : halfPass;
+	const auto passes = halfPasses + (depth->GetDesc().Format == DXGI_FORMAT_R32_UINT ? 2 : 0);
+	return passes[tweaks.choice.newPasses && !passes[1].failed];
 }
 
 // Creates pass from a shader with its root signature in it, for sets of so many views
@@ -403,6 +403,48 @@ bool FrameGenerator::CaptureColor(ID3D12GraphicsCommandList* cmdList, ID3D12Reso
 	return true;
 }
 
+// The middle of the game's HUDless color for Cleaner UI, which XeFG doesn't get while it interpolates the UI. In a buffer: the port
+// has no descriptors of its own. Only of whole frames in formats that have the back buffer's values
+static void CaptureCentre(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, ID3D12Resource* hudless,
+	const xefgd_resource_t& region, ID3D12Resource* backbuffer, const xefgd_resource_t& shown, ComPtr<ID3D12Resource>& copy, NetworkPort::Centre& centre)
+{
+	centre = {};
+	const auto desc = hudless->GetDesc(), shownDesc = backbuffer->GetDesc();
+	const DXGI_FORMAT format = TypedFormat(StoredFormat(desc.Format));
+	const bool ten = format == DXGI_FORMAT_R10G10B10A2_UNORM, blue = format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8X8_UNORM;
+
+	if ((!ten && !blue && format != DXGI_FORMAT_R8G8B8A8_UNORM) || desc.SampleDesc.Count != 1 ||
+		ten != (TypedFormat(StoredFormat(shownDesc.Format)) == DXGI_FORMAT_R10G10B10A2_UNORM) || shown.base.x || shown.base.y ||
+		region.size.x != shown.size.x || region.size.y != shown.size.y || region.base.x + region.size.x > desc.Width ||
+		region.base.y + region.size.y > desc.Height)
+		return;
+
+	const uint32_t side = NetworkPort::CentreSide(shown.size.x, shown.size.y);
+	const D3D12_RESOURCE_DESC bufferDesc{ D3D12_RESOURCE_DIMENSION_BUFFER, 0, uint64_t(side) * side * 4, 1, 1, 1, DXGI_FORMAT_UNKNOWN,
+		{ 1, 0 }, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE };
+	if (copy && copy->GetDesc().Width != bufferDesc.Width)
+		DeferredDestroy::Add(std::make_shared<ComPtr<ID3D12Resource>>(std::move(copy)));
+
+	const D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
+	if (!side || (!copy && FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bufferDesc, D3D12_RESOURCE_STATE_COMMON,
+		nullptr, IID_PPV_ARGS(&copy)))))
+		return;
+
+	// On whole tiles and quads
+	centre = { nullptr, nullptr, { (shown.size.x - side) / 2 & ~7u, (shown.size.y - side) / 2 & ~7u }, side, ten ? 2u : blue ? 1u : 0u };
+	const uint32_t left = region.base.x + centre.from[0], top = region.base.y + centre.from[1];
+	const D3D12_BOX box{ left, top, 0, left + side, top + side, 1 };
+	D3D12_TEXTURE_COPY_LOCATION to{ copy.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+	to.PlacedFootprint = { 0, { format, side, side, 1, side * 4 } };
+	const D3D12_TEXTURE_COPY_LOCATION from{ hudless, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+
+	// A buffer is in no state at the start of a command list, and becomes a copy's destination by being one
+	Barrier(cmdList, hudless, InputState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	cmdList->CopyTextureRegion(&to, 0, 0, 0, &from, &box);
+	Barrier(cmdList, hudless, D3D12_RESOURCE_STATE_COPY_SOURCE, InputState);
+	Barrier(cmdList, copy.Get(), D3D12_RESOURCE_STATE_COPY_DEST, XeFGInputState);
+}
+
 // A generated frame of XeFG's into the game's output, false when a texture it takes can't be created. real: the real frame,
 // for a letterboxed game: XeFG writes nothing outside of the back buffer's region, there its texture has whatever it had
 bool FrameGenerator::WriteOutput(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* output, ID3D12Resource* generated,
@@ -463,16 +505,24 @@ bool FrameGenerator::CaptureInputs(ID3D12GraphicsCommandList* cmdList, ID3D12Res
 	frame.luma.ready = false;
 	auto& data = frame.data;
 	auto& pass = InputsPass(depth);
-	const D3D12_SHADER_BYTECODE shader = &pass == &halfUintPass ? D3D12_SHADER_BYTECODE{ HalfInputsUint, sizeof(HalfInputsUint) }
-		: D3D12_SHADER_BYTECODE{ HalfInputs, sizeof(HalfInputs) };
+	static constexpr D3D12_SHADER_BYTECODE Shaders[] = { { HalfInputs, sizeof(HalfInputs) },
+		{ HalfInputsGrouped, sizeof(HalfInputsGrouped) }, { HalfInputsUint, sizeof(HalfInputsUint) },
+		{ HalfInputsUintGrouped, sizeof(HalfInputsUintGrouped) } };
 	const auto depthSize = data.depth.size, vectorSize = data.motionVectors.size;
 	const DXGI_FORMAT depthFormat = DepthViewFormat(depth->GetDesc().Format);
 	const DXGI_FORMAT vectorFormat = VectorViewFormat(mvecs->GetDesc().Format);
 
 	if (!pass.pipeline)
 	{
-		if (HRESULT hr = CreatePass(pass, shader, 4); FAILED(hr))
+		if (HRESULT hr = CreatePass(pass, Shaders[&pass - halfPasses], 4); FAILED(hr))
 		{
+			// The other variant, if that was the grouped one
+			if (&InputsPass(depth) != &pass)
+			{
+				NetworkPort::Lost(device.Get(), "new inputs pass");
+				return CaptureInputs(cmdList, depth, mvecs, depthInverted, size, frame);
+			}
+			NetworkPort::Lost(device.Get(), "inputs pass");
 			Log::Warn("Resized depth and motion vectors: the pass couldn't be created ({:X}), copying them", (uint32_t)hr);
 			return false;
 		}
@@ -514,6 +564,9 @@ bool FrameGenerator::CaptureInputs(ID3D12GraphicsCommandList* cmdList, ID3D12Res
 
 			cpu.ptr += increment;
 		};
+
+	if ((&pass - halfPasses) & 1)
+		ran |= NetworkPort::RanGroupedInputs;
 
 	view(depth, depthFormat, false);
 	view(mvecs, vectorFormat, false);
@@ -948,8 +1001,10 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	auto backbuffer = params.GetOr<ID3D12Resource*>("DLSSG.Backbuffer", nullptr);
 	auto hudless = params.GetOr<ID3D12Resource*>("DLSSG.HUDLess", nullptr);
 	Plugin::hudlessProvided = hudless != nullptr;
-	auto rawHudless = hudless;
+	const bool cleanUi = Plugin::options.uiInterpolation && tweaks.cleanUi && tweaks.sharpBlend && Plugin::options.cleanUiStrength > 0;
 
+	// XeFG doesn't get it while it interpolates the UI, only Cleaner UI some of it
+	const auto bare = cleanUi && hudless != backbuffer ? hudless : nullptr;
 	if (Plugin::options.uiInterpolation)
 		hudless = nullptr;
 
@@ -1040,7 +1095,7 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	const bool debug = Plugin::options.debugLines;
 	const bool share = Plugin::options.shareFlows;
 	const bool sharp = Plugin::options.sharpBlend;
-	const bool clean = Plugin::options.cleanUi;
+	const bool clean = Plugin::options.cleanUi && Plugin::options.cleanUiStrength > 0;
 	const bool motionMap = Plugin::options.motionMap;
 	const auto count = std::clamp(params.GetOr<uint32_t>("DLSSG.MultiFrameCount", 1), 1u, MaxFrames);
 	if (wanted != settings || timedCount != count || timedShare != share || debugLines != debug ||
@@ -1142,17 +1197,6 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 	if (data.motionVectorScale[0] == 0.0f || data.motionVectorScale[1] == 0.0f)
 		data.motionVectorScale[0] = data.motionVectorScale[1] = 1.0f;
 
-	// XeFG doesn't get it while it interpolates the UI, but Cleaner UI finds the UI by it.
-	// Skip bare capture on Dedicated ACO paths that never run RecordClean (e.g. Navi 31).
-	const bool cleanUiRequested = Plugin::options.uiInterpolation && tweaks.cleanUi && tweaks.sharpBlend;
-	const bool cleanUiUsable = !settings.dedicatedAco || (!navi31 && settings.outputHooks &&
-		settings.model == XeFGModels::Hlsl && settings.uiMode == XEFGD_UI_MODE_AUTO && !debugLines &&
-		SupportedAcoOutput(settings.width, settings.height, false) &&
-		(settings.initFlags == XEFGD_INIT_FLAG_INVERTED_DEPTH || settings.initFlags == 0 ||
-		 settings.initFlags == (XEFGD_INIT_FLAG_INVERTED_DEPTH | XEFGD_INIT_FLAG_JITTERED_MV)));
-	const bool cleanUi = cleanUiRequested && cleanUiUsable;
-	const auto bare = cleanUi && rawHudless != backbuffer ? rawHudless : nullptr;
-
 	bool captured = CaptureColor(cmdList, backbuffer, BackbufferState, data.backBuffer.base, frame.backbuffer,
 		frame.exactBackbuffer, cooperative);
 	frame.cameraR10 = captured && !hudless && frame.backbuffer &&
@@ -1184,11 +1228,11 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 		settings.model == XeFGModels::Hlsl && !debugLines && SupportedAcoOutput(settings.width, settings.height, false);
 	// From output-size depth, 2x2 pixels a block, and only for the padded splat with the motion map: without them the nearest
 	// pixel alone would widen everything in front
-	frame.quarters = (!settings.dedicatedAco || acoMotionMap) && tweaks.sharpBlend && (tweaks.motionMap || cleanUi) &&
+	frame.quarters = (!settings.dedicatedAco || acoMotionMap || cleanUi) && tweaks.sharpBlend && (tweaks.motionMap || cleanUi) &&
 		!XeFGModels::Get(settings.model).cm && NetworkPort::QuartersUsable() &&
 		data.depth.size.x + 1 >= outputSize.x && data.depth.size.y + 1 >= outputSize.y;
-	// Keep upscaled inputs unlowered on Navi 31 (incompatible with image kernels) and when RDNA4 MotionMap is off.
-	const bool acoScaledInputs = settings.dedicatedAco && !acoMotionMap && !forceHalfInputs && sameSize() &&
+	// Keep upscaled inputs unlowered on Navi 31 (incompatible with image kernels) and when RDNA4 MotionMap/Cleaner UI is off.
+	const bool acoScaledInputs = settings.dedicatedAco && !acoMotionMap && !cleanUi && !forceHalfInputs && sameSize() &&
 		data.depth.size.x < outputSize.x && data.depth.size.y < outputSize.y;
 	frame.resized = tweaks.halfInputs && !acoScaledInputs && HalfUsable(depth, mvecs, data) &&
 		CaptureInputs(cmdList, depth, mvecs, depthInverted, { (outputSize.x + 1) / 2, (outputSize.y + 1) / 2 }, frame);
@@ -1225,18 +1269,9 @@ void FrameGenerator::CaptureRealFrame(ID3D12GraphicsCommandList* cmdList, const 
 
 	CaptureColor(cmdList, hudless, InputState, data.hudlessColor.base, frame.hudless, frame.exactHudless, false);
 
-	// Only a whole one of the output's size, whose pixels are the shown ones', and for a model that Cleaner UI can run with
-	const bool wholeFrame = !data.backBuffer.base.x && !data.backBuffer.base.y && data.backBuffer.size.x == settings.width &&
-		data.backBuffer.size.y == settings.height;
-	frame.bareValid = false;
-	if (bare && wholeFrame && XeFGModels::Get(settings.model).cleanUi)
-	{
-		const auto region = Subrect(params, "HUDLess", bare);
-		const auto desc = bare->GetDesc();
-		if (desc.Width == settings.width && desc.Height == settings.height && !region.base.x && !region.base.y &&
-			region.size.x == settings.width && region.size.y == settings.height)
-			frame.bareValid = CaptureColor(cmdList, bare, InputState, {}, frame.bare, frame.exactHudless, false);
-	}
+	frame.centre = {};
+	if (bare && captured && !Hdr16() && XeFGModels::Get(settings.model).cleanUi)
+		CaptureCentre(device.Get(), cmdList, bare, Subrect(params, "HUDLess", bare), backbuffer, data.backBuffer, frame.centreBare, frame.centre);
 
 	if (!captured)
 		data.backBuffer = data.depth = data.motionVectors = data.hudlessColor = {};
@@ -1475,6 +1510,8 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	// At 2X the only frame is the middle one, as XeFG runs it
 	const bool cmScaled = cmFlows && (frameCount > 1 || frameTime != 0.5f);
 	const bool runCm = cmScaled || cmBlend.device != nullptr;
+	const bool stillUiOn = model.cleanUi && tweaks.cleanUi && Plugin::options.uiInterpolation && Plugin::options.cleanUiStrength > 0;
+	const bool acoUseUpstreamCleanUi = effectiveNativeImages && stillUiOn && !jittered;
 	if (runCm)
 	{
 		// At 0.5 whatever shareFlows says, which then only decides whether they're shared: XeFG writes the constant
@@ -1485,23 +1522,37 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 			netTime > 0.0f)
 			time = netTime;
 	}
-	else if (!NetworkPort::Begin(cmdList, effectivePortPath, scaleFlows ? flowTime : 0.0f, effectiveDedicatedAco,
-		{ scaleFlows && tweaks.share && frameCount > 1 ? context.get() : nullptr, frameIndex == 1 },
-		padSplat, !model.cm && tweaks.sharpBlend && !effectiveNativeImages, tweaks.motionMap, newer.quarters, tweaks.ownFlows,
-		older.bareValid && newer.bareValid
-			? NetworkPort::Bare{ older.bare.Get(), newer.bare.Get(), frameIndex == 1 } : NetworkPort::Bare{},
-		mark, effectiveNativeImages, params.next.backBuffer.pResource, context->outputs[frameIndex - 1].Get()))
+	else
 	{
-		aco = NetworkPort::AcoStatus::Failed;
-		acoReason = effectivePortPath != WaveMatrix::Path::AmdIntrinsics ?
-			"The selected backend requires Network port and AMD intrinsics." : "Could not start ACO recording.";
-		Repeats(acoReason, true);
-		context->pairValid = false;
-		return InterpolateResult::Failed;
+		// Both real frames' have to be alike
+		NetworkPort::Centre centre;
+		if (older.centre.side && older.centre.side == newer.centre.side && older.centre.format == newer.centre.format)
+		{
+			centre = newer.centre;
+			centre.older = older.centreBare.Get();
+			centre.newer = newer.centreBare.Get();
+		}
+
+		const NetworkPort::StillUi stillUi{ stillUiOn && (!effectiveNativeImages || acoUseUpstreamCleanUi), frameIndex == 1,
+			uint32_t(Plugin::options.cleanUiStrength), Plugin::options.cleanUiOverlay, centre };
+
+		if (!NetworkPort::Begin(cmdList, effectivePortPath, scaleFlows ? flowTime : 0.0f, effectiveDedicatedAco,
+			{ scaleFlows && tweaks.share && frameCount > 1 ? context.get() : nullptr, frameIndex == 1 },
+			padSplat, !model.cm && tweaks.sharpBlend && (!effectiveNativeImages || acoUseUpstreamCleanUi),
+			tweaks.motionMap, newer.quarters, tweaks.ownFlows, stillUi, tweaks.choice,
+			mark, effectiveNativeImages, params.next.backBuffer.pResource, context->outputs[frameIndex - 1].Get()))
+		{
+			aco = NetworkPort::AcoStatus::Failed;
+			acoReason = effectivePortPath != WaveMatrix::Path::AmdIntrinsics ?
+				"The selected backend requires Network port and AMD intrinsics." : "Could not start ACO recording.";
+			Repeats(acoReason, true);
+			context->pairValid = false;
+			return InterpolateResult::Failed;
+		}
 	}
 
 	const bool scrgbDirect = Hdr16() && !navi31 && supplied.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
-	const bool canRedirect = distinct &&
+	const bool canRedirect = distinct && !acoUseUpstreamCleanUi &&
 		supplied.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
 		(supplied.Format == xefgFormat || scrgbDirect) &&
 		supplied.Width == settings.width && supplied.Height == settings.height &&
@@ -1509,7 +1560,7 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 		(supplied.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
 	// Navi 31 can redirect a full final compose only. Keep the SDK's private
 	// output array available for scene cuts, missing views and incompatible phases.
-	const bool useOutputHooks = !runCm && settings.outputHooks && effectiveNativeImages;
+	const bool useOutputHooks = !runCm && !acoUseUpstreamCleanUi && settings.outputHooks && effectiveNativeImages;
 	// Fusion can write to the SDK's private target without reserving direct-output views.
 	// At 2x there is one phase. Keep the same timing and share-option gate as
 	// the other multipliers, even though there is no later phase to reuse flow.
@@ -1522,11 +1573,11 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	const bool cellTail = !navi31 && (frameCount == 3 || defaultTiming) && tweaks.shareFlows && tweaks.share && time == 0.0f &&
 		inverted && tenBit && prevSize.x == rw && prevSize.y == rh &&
 		((uwqhd && rw == 2293 && rh == 960));
-	const bool mapCandidate = !runCm && !navi31 && tweaks.motionMap && tweaks.sharpBlend && supportedOutput && supportedCount &&
+	const bool mapCandidate = !runCm && !acoUseUpstreamCleanUi && !navi31 && tweaks.motionMap && tweaks.sharpBlend && supportedOutput && supportedCount &&
 		(inverted || forward || (tenBit && jittered)) && (tenBit || eightBit) && rw > 0 && rh > 0 && rw < w && rh < h &&
 		prevSize.x == rw && prevSize.y == rh && useOutputHooks && (autoUi || hudless) &&
 		(eightBit || hudless || mark == NetworkPort::ColorMark::WithCamera) && !debugLines;
-	const bool fuseTail = !runCm && effectiveDedicatedAco &&
+	const bool fuseTail = !runCm && !acoUseUpstreamCleanUi && effectiveDedicatedAco &&
 		(navi31 ? settings.navi31TailFusion && effectiveNativeImages : (uhd || qhdTail || cellTail) && useOutputHooks) &&
 		settings.uiMode == XEFGD_UI_MODE_AUTO && mark == NetworkPort::ColorMark::WithCamera && !debugLines;
 	DirectOutput::Scope direct(useOutputHooks || fuseTail || mapCandidate, useOutputHooks && canRedirect ? output : nullptr);
@@ -1574,11 +1625,14 @@ FrameGenerator::InterpolateResult FrameGenerator::Interpolate(ID3D12GraphicsComm
 	uint32_t evalRan = 0;
 	aco = NetworkPort::End(result == XEFGD_RESULT_SUCCESS, frameIndex, frameCount, phaseInfo, &evalRan);
 	ran |= evalRan;
+	Timing::Enter(cmdList, Timing::Rest);
 	phaseInfo.direct = direct.written;
 	if (aco == NetworkPort::AcoStatus::Dedicated && useOutputHooks && !direct.written)
 		acoReason = !canRedirect ? "Output cannot be used as a direct UAV." : "No direct output view available. Using a copy.";
 	if (aco == NetworkPort::AcoStatus::NetworkOnly && !acoReason)
-		acoReason = "Could not verify every image pass for this phase.";
+		acoReason = acoUseUpstreamCleanUi
+			? "Cleaner UI uses upstream StillUi passes (set Cleaner UI strength to 0% for Full ACO)."
+			: "Could not verify every image pass for this phase.";
 	if (aco == NetworkPort::AcoStatus::Failed) {
 		Log::Info("YYSLS-DIAG failed-evaluate SDK result={} nativeStatus={} internalTarget={} directWritten={}", int(result), int(aco), !distinct, direct.written);
 		detail("failed-phase");
@@ -1687,7 +1741,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	if (first)
 	{
 		Timing::RealFrame();
-		tweaks = SpeedTest::BeginSet(this, Timing::CurrentFrame());
+		tweaks = SpeedTest::BeginSet(this, device.Get(), Timing::CurrentFrame());
 		ran = generated = timed = 0;
 	}
 
@@ -1712,6 +1766,12 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 	DeferredDestroy::currentDone = progress->Reached(true);
 	DeferredDestroy::currentTracked = progress->Tracks();
 
+	// After a test the variant that only it ran goes, unless that's what stands in for one that couldn't be created
+	if (first && !SpeedTest::Running())
+		for (size_t i = tweaks.choice.newPasses ? 0 : 1; i < std::size(halfPasses); i += 2)
+			if (halfPasses[i].pipeline && !halfPasses[i ^ 1].failed)
+				DeferredDestroy::Add(std::make_shared<Pass>(std::exchange(halfPasses[i], Pass{ halfPasses[i].sets })));
+
 	// Everything recorded from here on, whichever way out
 	struct Timed
 	{
@@ -1719,7 +1779,7 @@ NGXResult FrameGenerator::Evaluate(ID3D12GraphicsCommandList* cmdList, const NGX
 		ID3D12GraphicsCommandList* list;
 		uint32_t slot;
 		~Timed() { timer.End(list, slot); }
-	} evaluation{ timer, cmdList, timer.Begin(device.Get(), cmdList, true) };
+	} evaluation{ timer, cmdList, timer.Begin(device.Get(), cmdList, true, tweaks.split) };
 	timed += evaluation.slot != GpuTimer::None;
 
 	// Where the real frame is read from: the game's back buffer, or for a cooperative caller once the set's first

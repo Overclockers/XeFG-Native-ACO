@@ -150,16 +150,16 @@ namespace
 	using CreateDescriptorHeapFn = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device*, const D3D12_DESCRIPTOR_HEAP_DESC*, REFIID, void**);
 	CreateDescriptorHeapFn originalCreateDescriptorHeap = nullptr;
 
-	// XeFG's shader visible heaps, with room for the dll's views after XeFG's own descriptors
-	struct Grown
+	// XeFG's shader visible heaps, for Cpu
+	struct Heap
 	{
 		ComPtr<ID3D12DescriptorHeap> heap;
 		uint64_t gpu;
 		SIZE_T cpu;
-		uint32_t count, increment; // XeFG's
+		uint32_t count, increment;
 	};
-	std::mutex grownLock;
-	std::vector<Grown> grown;
+	std::mutex heapsLock;
+	std::vector<Heap> heaps;
 
 	template <class T> void Patch(void** vtable, size_t slot, void* hook, T& original)
 	{
@@ -194,14 +194,19 @@ namespace
 		if (direct)
 			extra = DirectOutput::Slots;
 #endif
-		const bool room = desc->NumDescriptors <= D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - extra - WaveMatrix::RoomSize;
-		larger.NumDescriptors += extra + (room ? WaveMatrix::RoomSize : 0);
+		larger.NumDescriptors += extra;
 		ComPtr<ID3D12DescriptorHeap> heap;
-		if (FAILED(originalCreateDescriptorHeap(self, &larger, IID_PPV_ARGS(&heap))))
-			return originalCreateDescriptorHeap(self, desc, riid, out);
+		HRESULT hr = originalCreateDescriptorHeap(self, &larger, IID_PPV_ARGS(&heap));
+		if (FAILED(hr) && extra)
+		{
+			extra = 0;
+			hr = originalCreateDescriptorHeap(self, desc, IID_PPV_ARGS(&heap));
+		}
+		if (FAILED(hr))
+			return hr;
 
 #ifdef XEFG_NATIVE_ACO
-		if (direct)
+		if (direct && extra)
 		{
 			auto v = *reinterpret_cast<void***>(heap.Get());
 			{
@@ -217,13 +222,10 @@ namespace
 		}
 #endif
 
-		if (room)
-		{
-			WaveMatrix::DropReleased();
-			std::scoped_lock guard(grownLock);
-			grown.push_back({ heap, heap->GetGPUDescriptorHandleForHeapStart().ptr, heap->GetCPUDescriptorHandleForHeapStart().ptr,
-				desc->NumDescriptors + extra, self->GetDescriptorHandleIncrementSize(desc->Type) });
-		}
+		WaveMatrix::DropReleased();
+		std::scoped_lock guard(heapsLock);
+		heaps.push_back({ heap, heap->GetGPUDescriptorHandleForHeapStart().ptr, heap->GetCPUDescriptorHandleForHeapStart().ptr,
+			desc->NumDescriptors + extra, self->GetDescriptorHandleIncrementSize(desc->Type) });
 		return heap->QueryInterface(riid, out);
 	}
 
@@ -669,6 +671,8 @@ namespace
 #endif
 } // namespace
 
+bool WaveMatrix::IsRdna2(uint32_t device) { return Rdna2(device); }
+
 // Whatever the variant: the network port learns XeFG's pipelines here and the flow upsample is replaced
 bool WaveMatrix::HookPipelines(ID3D12Device* device)
 {
@@ -780,31 +784,17 @@ bool WaveMatrix::HasAmdExtension(ID3D12Device* device)
 
 bool WaveMatrix::InScope() { return scopes != 0; }
 
-bool WaveMatrix::Room(D3D12_GPU_DESCRIPTOR_HANDLE table, uint32_t index, D3D12_CPU_DESCRIPTOR_HANDLE& cpu, D3D12_GPU_DESCRIPTOR_HANDLE& gpu)
-{
-	std::scoped_lock guard(grownLock);
-	for (const auto& g : grown)
-		if (table.ptr >= g.gpu && table.ptr < g.gpu + uint64_t(g.count) * g.increment && index < RoomSize)
-		{
-			const uint64_t offset = uint64_t(g.count + index) * g.increment;
-			cpu = { g.cpu + SIZE_T(offset) };
-			gpu = { g.gpu + offset };
-			return true;
-		}
-	return false;
-}
-
 void WaveMatrix::DropReleased()
 {
-	std::scoped_lock guard(grownLock);
+	std::scoped_lock guard(heapsLock);
 	// Only this list holds them
-	std::erase_if(grown, [](const Grown& g) { g.heap->AddRef(); return g.heap->Release() == 1; });
+	std::erase_if(heaps, [](const Heap& g) { g.heap->AddRef(); return g.heap->Release() == 1; });
 }
 
 bool WaveMatrix::Cpu(D3D12_GPU_DESCRIPTOR_HANDLE table, D3D12_CPU_DESCRIPTOR_HANDLE& cpu)
 {
-	std::scoped_lock guard(grownLock);
-	for (const auto& g : grown)
+	std::scoped_lock guard(heapsLock);
+	for (const auto& g : heaps)
 		if (table.ptr >= g.gpu && table.ptr < g.gpu + uint64_t(g.count) * g.increment)
 		{
 			cpu = { g.cpu + SIZE_T(table.ptr - g.gpu) };

@@ -71,12 +71,12 @@ private:
 		ComPtr<ID3D12Resource> depth;
 		ComPtr<ID3D12Resource> mvecs;
 		DirectOutput::LumaCache luma;
-		// The HUDless color for Cleaner UI, while the UI is interpolated and XeFG doesn't get it
-		ComPtr<ID3D12Resource> bare;
-		bool bareValid = false;
 		// The game's own 16-bit HDR colors where the two above are HDR10 ones, only where they're needed (CaptureColor)
 		ComPtr<ID3D12Resource> exactBackbuffer;
 		ComPtr<ID3D12Resource> exactHudless;
+		// For Cleaner UI the middle of the game's HUDless color, a buffer of rows without gaps. centre.side 0: there is none
+		ComPtr<ID3D12Resource> centreBare;
+		NetworkPort::Centre centre;
 		xefgd_frame_t data{};
 		bool valid = false;
 		bool cameraR10 = false;
@@ -179,8 +179,8 @@ private:
 	std::shared_ptr<Context> context;
 	NetworkPort::AcoStatus aco = NetworkPort::AcoStatus::Waiting;
 	// Depth and motion vectors to half the output's size (shaders/HalfInputs.hlsl), once per real frame
-	Pass halfPass{ 16 };
-	Pass halfUintPass{ 16 }; // for a depth of integers that are the floats' bits
+	// The shader's variants: 1 GROUPED, 2 UINT, for a depth of integers that are the floats' bits
+	Pass halfPasses[4]{ { 16 }, { 16 }, { 16 }, { 16 } };
 	// 16-bit HDR to HDR10 and back (shaders/HdrConvert.hlsl), up to 7 times per real frame
 	Pass hdrPass{ 128 };
 	GpuTimer timer;

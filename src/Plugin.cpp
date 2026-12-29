@@ -11,11 +11,8 @@
 #include "optiscaler_plugin.h"
 
 #include <algorithm>
-#include <cctype>
-#include <filesystem>
 #include <format>
 #include <iterator>
-#include <map>
 #include <mutex>
 #include <string>
 
@@ -119,22 +116,6 @@ namespace
 		tweak = !Plugin::options.stock && Settings::Switch(variable).value_or(on);
 	}
 
-	// The tab's Quality tweaks
-	void SetQualityTweaks(bool on)
-	{
-		Plugin::options.qualityTweaks = on;
-		SetTweak(Plugin::options.sharpBlend, on, "SHARP");
-		SetTweak(Plugin::options.cleanUi, on, "CLEAN_UI");
-	}
-
-	// and its Performance tweaks
-	void SetPerformanceTweaks(bool on)
-	{
-		Plugin::options.performanceTweaks = on;
-		SetTweak(Plugin::options.halfInputs, on, "HALF_INPUTS");
-		SetTweak(Plugin::options.motionMap, on, "MOTION_MAP");
-	}
-
 	// What OptiScaler.ini has for a key, the default without OptiScaler
 	bool Saved(const char* key, bool byDefault) { return api ? api->GetBool(self, key, byDefault) : byDefault; }
 	int32_t Saved(const char* key, int32_t byDefault) { return api ? api->GetInt(self, key, byDefault) : byDefault; }
@@ -144,6 +125,8 @@ namespace
 	{
 		return Settings::Switch(variable).value_or(Saved(key, byDefault));
 	}
+
+	void SetCleanUiStrength(int32_t percent) { Plugin::options.cleanUiStrength = std::clamp(percent, 0, 200); }
 
 	// All of Plugin::options but the debug lines. The one place where they come from, besides the tab
 	void Load()
@@ -158,11 +141,16 @@ namespace
 		if (!model && options.model == 0 && !Saved("XmxNetwork", true))
 			options.model = XeFGModels::Hlsl;
 
-		// Tweaks is the older switch for both. The ones before it, ShareFlows, HalfInputs and SharpBlend, and CleanUi, MotionMap,
-		// UiByAlpha and UiGlide aren't read anymore
-		const bool tweaks = Saved("Tweaks", true);
-		SetQualityTweaks(!options.stock && Start("TWEAKS", "QualityTweaks", tweaks));
-		SetPerformanceTweaks(!options.stock && Start("TWEAKS", "PerformanceTweaks", tweaks));
+		// Always on, only variables turn them off. Not from the ini: the tab has no switch for them, so what older builds saved
+		// there (QualityTweaks, PerformanceTweaks, Tweaks and the ones before) must not hold
+		const bool tweaks = Settings::Switch("TWEAKS").value_or(true);
+		SetTweak(options.sharpBlend, tweaks, "SHARP");
+		SetTweak(options.cleanUi, tweaks, "CLEAN_UI");
+		SetTweak(options.halfInputs, tweaks, "HALF_INPUTS");
+		SetTweak(options.motionMap, tweaks, "MOTION_MAP");
+		SetCleanUiStrength(Settings::Number("CLEAN_UI_STRENGTH").value_or(Saved("CleanUiStrength", 100)));
+		if (const auto overlay = Settings::Switch("CLEAN_UI_OVERLAY"))
+			options.cleanUiOverlay = *overlay;
 		SetTweak(options.shareFlows, true, "SHARE_FLOWS");
 		SetTweak(options.cmFlows, Saved("CmFlows", true), "CM_FLOWS");
 		SetTweak(options.cmSharpBlend, Saved("CmSharpBlend", true), "CM_SHARP");
@@ -197,73 +185,9 @@ namespace
 
 	std::string HeldByStock() { return Plugin::options.stock ? Held("STOCK") : ""; }
 
-	// The same for the tab's two tweaks, each of them two settings with a variable of their own
-	std::string HeldTweaks(const char* first, const char* second)
-	{
-		std::string held = HeldByStock();
-		if (held.empty())
-			held = Held("TWEAKS");
-		if (held.empty() && !Held(first).empty() && !Held(second).empty())
-			held = Held(first) + " and " + Held(second);
-		return held;
-	}
-
 	std::string Fixed(const std::string& held)
 	{
 		return held.empty() ? "" : std::format("Fixed by the environment variable {}.\n", held);
-	}
-
-	// The settings changed in the tab, by key: what they were before the first change and what they are. OptiScaler keeps them in
-	// memory until the user saves its settings. The dll doesn't do that by itself, it would write all of OptiScaler's
-	struct Change
-	{
-		std::string before, now;
-	};
-	std::map<std::string, Change> changes;
-	ULONGLONG savedCheckedAt = 0;
-
-	void Changed(const char* key, std::string before, std::string now)
-	{
-		changes.try_emplace(key, std::move(before)).first->second.now = std::move(now);
-		savedCheckedAt = 0;
-	}
-
-	void Save(const char* key, bool value)
-	{
-		api->SetBool(self, key, value);
-		Changed(key, value ? "false" : "true", value ? "true" : "false");
-	}
-
-	void Save(const char* key, int32_t before, int32_t value)
-	{
-		api->SetInt(self, key, value);
-		Changed(key, std::to_string(before), std::to_string(value));
-	}
-
-	// Whether some of them aren't in OptiScaler.ini, which is above this dll's custom\<name>\dlssg. Looked at once a second.
-	// Where it isn't there, or has no such key, what was before the first change counts as saved
-	bool Unsaved()
-	{
-		static bool unsaved = false;
-		if (changes.empty() || (savedCheckedAt && GetTickCount64() - savedCheckedAt < 1000))
-			return !changes.empty() && unsaved;
-		savedCheckedAt = GetTickCount64();
-
-		static const auto folder = ThisModulePath().parent_path().parent_path();
-		static const auto ini = folder.parent_path().parent_path() / L"OptiScaler.ini";
-		static const auto section = L"Plugin." + folder.filename().wstring();
-
-		unsaved = std::ranges::any_of(changes, [](const auto& change)
-			{
-				wchar_t text[64]{};
-				GetPrivateProfileStringW(section.c_str(), std::filesystem::path(change.first).c_str(), L"", text,
-					DWORD(std::size(text)), ini.c_str());
-				std::string saved;
-				for (const wchar_t* c = text; *c; c++)
-					saved += *c < 128 ? char(std::tolower(int(*c))) : '?';
-				return (saved.empty() || saved == "auto" ? change.second.before : saved) != change.second.now;
-			});
-		return unsaved;
 	}
 
 	void Green(const char* text) { api->TextColored(0.45f, 0.85f, 0.45f, 1.0f, text); }
@@ -353,6 +277,8 @@ namespace
 			Yellow("Plain XeFG, without anything of dlssg-to-xefg");
 			api->ItemTooltip(Fixed(HeldByStock()).c_str());
 		}
+		else
+			api->TextDisabled("Quality and performance don't represent original XeFG");
 
 		if (state != XeFG::LoadState::Loaded)
 			return;
@@ -469,16 +395,17 @@ namespace
 
 			if (api->Combo("Model", &item, items, int32_t(std::size(Models)), disabled))
 			{
-				Save("Model", Plugin::options.model.exchange(Models[item]), Models[item]);
+				Plugin::options.model = Models[item];
+				api->SetInt(self, "Model", Models[item]);
 				// The older checkbox, off means 18 where Model is Auto
 				if (!api->GetBool(self, "XmxNetwork", true))
-					Save("XmxNetwork", true);
+					api->SetBool(self, "XmxNetwork", true);
 			}
 
 			api->ItemTooltip((Fixed(held) + std::format("Which of XeFG's networks runs. The image is the same but for Cleaner UI and the\n"
-				"repair of edges with lower res MVs, see the tweaks below. Those are only for 18.\n"
+				"repair of edges with lower res MVs, which are only for 18.\n"
 				"17: on {}, DX12 only.\n"
-				"18: the one every GPU can run, with all the speedups below.\n"
+				"18: the one every GPU can run, with all of the mod's speedups.\n"
 				"Auto: 17, or 18 where 17 can't run.\n"
 				"Changing it recreates XeFG's context at once. A grayed 17 can't run here or couldn't start, see the log.",
 				Plugin::hasXmx ? "the GPU's XMX units" : "Intel's own kernels")).c_str());
@@ -512,7 +439,8 @@ namespace
 		if (api->Combo("Variant", &item, items, int32_t(std::size(items)), disabled))
 		{
 			// Still under the item's older name, for the settings people have
-			Save("WaveMatrices", int32_t(Plugin::options.waveMatrices.exchange(values[item])), int32_t(values[item]));
+			Plugin::options.waveMatrices = values[item];
+			api->SetInt(self, "WaveMatrices", int32_t(values[item]));
 		}
 
 		api->ItemTooltip((Fixed(held) + (!model.ownKernels ? notForModel : none
@@ -520,7 +448,7 @@ namespace
 			: vulkan
 			? "Which kernels run the network, same output with all of them. The grayed ones can't run here.\n"
 			  "Stock: XeFG's own shaders.\n"
-			  "Auto: Cuda on Nvidia RTX, DP4a on RDNA2, Coop matrix on RDNA3 and RDNA4.\n"
+			  "Auto: Cuda on Nvidia RTX, DP4a on RDNA2, Coop matrix on RDNA3 and RDNA4, DP4a where the driver has none.\n"
 			  "DP4a: INT8 dot products.\n"
 			  "Coop matrix: INT8 matrices, needs VK_EXT_cooperative_matrix_maintenance1.\n"
 			  "Cuda: the tensor cores of Nvidia RTX GPUs, any driver.\n"
@@ -602,7 +530,7 @@ namespace
 			if (api->Checkbox("Run on vkd3d-proton's Vulkan device", &vkd3dVulkan))
 			{
 				Plugin::options.vkd3dVulkan = vkd3dVulkan;
-				Save("Vkd3dVulkan", vkd3dVulkan);
+				api->SetBool(self, "Vkd3dVulkan", vkd3dVulkan);
 			}
 
 			api->ItemTooltip((Fixed(held) + "XeFG runs on the Vulkan device behind vkd3d-proton's D3D12. Off runs it on vkd3d-proton's\n"
@@ -611,63 +539,40 @@ namespace
 			api->Disabled(false);
 		}
 
-		bool qualityTweaks = Plugin::options.qualityTweaks;
-		held = HeldTweaks("SHARP", "CLEAN_UI");
-		const bool sharpBlend = !model.cm || Plugin::options.cmSharpBlend;
-		api->Disabled(!sharpBlend || !held.empty());
+		const std::string cleanUi = !model.cleanUi ? notForModel + "."
+			: !Plugin::options.uiInterpolation ? "Only for interpolated UI, turn on UI interpolation."
+			: !Plugin::options.cleanUi ? "Off by an environment variable."
+			: Plugin::options.cleanUiStrength == 0 ? "Off, its strength is 0."
+			: Plugin::cleanUiRan ? "It ran in the last fake frame."
+			: "It didn't run in the last fake frame. It needs MVs smaller than the output.";
 
-		if (api->Checkbox("Quality tweaks", &qualityTweaks))
+		int32_t strength = Plugin::options.cleanUiStrength;
+		held = HeldByStock().empty() ? Held("CLEAN_UI_STRENGTH") : HeldByStock();
+		const bool cleans = model.cleanUi && Plugin::options.cleanUi && Plugin::options.uiInterpolation;
+		api->Disabled(!cleans || !held.empty());
+
+		if (api->SliderInt("Cleaner UI strength", &strength, 0, 200, "%d%%"))
 		{
-			SetQualityTweaks(qualityTweaks);
-			Save("QualityTweaks", qualityTweaks);
+			SetCleanUiStrength(strength);
+			api->SetInt(self, "CleanUiStrength", Plugin::options.cleanUiStrength);
 		}
 
-		// Whether Cleaner UI can run is up to the game
-		const std::string cleanUi = !model.cleanUi ? notForModel + "."
-			: !Plugin::hudlessProvided ? "Not in this game, it gives no HUDless image to find the UI by."
-			: !Plugin::options.uiInterpolation ? "Only for interpolated UI, turn on UI interpolation."
-			: Plugin::cleanUiRan && Plugin::hudlessShare == 0 ? "It found no UI yet: there's none now, or the game's HUDless image has it too."
-			: Plugin::cleanUiRan ? "It ran in the last fake frame."
-			: Plugin::hudlessRejected ? std::format("Off for now, {}% of what moves differs from the game's HUDless image: a menu, or a wrong image.",
-				Plugin::hudlessShare.load())
-			: !Plugin::options.halfInputs ? "It needs MVs smaller than the output, here that takes Performance tweaks."
-			: "It didn't run in the last fake frame.";
-		// One of the two can be held alone
-		const auto one = [&](const char* variable) -> std::string
-			{
-				const std::string own = Held(variable);
-				return own.empty() || Plugin::options.stock || held.find(own) != held.npos ? "" : "  " + Fixed(own);
-			};
-		const std::string offFor17 = Held("CM_SHARP").empty() ? "Off for model 17: CmSharpBlend in OptiScaler.ini." : "Off for model 17: " + Held("CM_SHARP") + ".";
-		api->ItemTooltip((Fixed(held) + (!sharpBlend ? offFor17 : std::format(
-			"Sharper motion: keeps the detail of moving textures. Slightly slower.\n{}"
-			"Cleaner UI: removes the faint copies of the UI that move along with the scene in fake frames. Slower.\n{}"
-			"  {}", one("SHARP"), one("CLEAN_UI"), cleanUi))).c_str());
+		api->ItemTooltip((Fixed(held) + "UI that stands still over a moving scene no longer fades or flickers in fake frames.\n"
+			"100% is the default, 0% is off. Higher finds more UI, like see-through panels, but may take parts of the scene for UI.\n"
+			"Show colors what it finds.\n  " + cleanUi).c_str());
 		api->Disabled(false);
 
-		bool performanceTweaks = Plugin::options.performanceTweaks;
-		held = HeldTweaks("HALF_INPUTS", "MOTION_MAP");
-		api->Disabled(!held.empty());
+		// The label is short, the slider's is on the line too
+		api->SameLine();
+		bool overlay = Plugin::options.cleanUiOverlay;
+		api->Disabled(!cleans);
 
-		if (api->Checkbox("Performance tweaks", &performanceTweaks))
-		{
-			SetPerformanceTweaks(performanceTweaks);
-			Save("PerformanceTweaks", performanceTweaks);
-		}
+		if (api->Checkbox("Show", &overlay))
+			Plugin::options.cleanUiOverlay = overlay;
 
-		std::string performance = Fixed(held) + "Lower res MVs and depth: half the output's, if upscaling less than 2x. ";
-		// 17 has no splat for the depth that the repair takes
-		performance += model.cm ? "Slightly faster, edges of\nmoving things are a little less accurate.\n"
-			: "Where the game gives them at\nthe output's size the motion map repairs the edges. Off: the game's size, 10-30% more GPU time\n"
-			  "there, 5-10% when upscaling.\n";
-		performance += one("HALF_INPUTS");
-		if (sharpBlend)
-			performance += std::format("Motion map: looks motion up once per motion vector instead of once per pixel, for the same image.\n"
-				"Faster, needs Quality tweaks and MVs smaller than the output.\n{}  {}\n", one("MOTION_MAP"),
-				!Plugin::options.sharpBlend ? "Off, Quality tweaks are off."
-				: Plugin::motionMapRan ? "It ran in the last fake frame." : "It didn't run in the last fake frame.");
-		performance += Plugin::options.stock ? "" : "Fake frames also share their flow nets at 3x and up, which is always on whatever this is set to.";
-		api->ItemTooltip(performance.c_str());
+		api->ItemTooltip(("Colors what Cleaner UI marked, only in fake frames, so it flickers. Not saved.\n"
+			"Green: UI that is held. Yellow: marked too, but it changes or is next to UI, XeFG interpolates it.\n"
+			"Purple: a see-through panel, taken off the scene and put back. Blue: scene that a copy of the UI is kept out of.\n  " + cleanUi).c_str());
 		api->Disabled(false);
 
 		// Without a HUDless image the UI is interpolated whatever the setting says
@@ -679,7 +584,7 @@ namespace
 		if (api->Checkbox("UI interpolation", &uiInterpolation))
 		{
 			Plugin::options.uiInterpolation = uiInterpolation;
-			Save("UiInterpolation", uiInterpolation);
+			api->SetBool(self, "UiInterpolation", uiInterpolation);
 		}
 
 		api->ItemTooltip((Fixed(held) + (hudlessProvided
@@ -695,10 +600,6 @@ namespace
 			Plugin::options.debugLines = debugLines;
 
 		api->ItemTooltip("XeFG draws debug lines into the frames it generated. Not saved.");
-
-		// Last, what's above must not move under the mouse
-		if (Unsaved())
-			Yellow("Changed for this session only. To keep it press Save Settings (Save INI) in OptiScaler's menu.");
 	}
 
 	void CopyText(const std::string& text)
@@ -746,7 +647,7 @@ namespace
 
 		if (view.state == SpeedTest::State::Idle)
 		{
-			api->Text("What each speedup is worth on your GPU, measured in half a minute while you play.");
+			api->Text("What each speedup is worth on your GPU, measured in about a minute while you play.");
 			api->Text("The numbers people post decide what gets turned on for GPUs like theirs.");
 			if (api->Button(view.line.empty() ? "Run test" : "Run it again##Run test"))
 				SpeedTest::Start();
@@ -759,7 +660,7 @@ namespace
 		{
 			api->Text(view.state == SpeedTest::State::Waiting ? "Waiting for fake frames, close the menu and play"
 				: view.state == SpeedTest::State::Preparing ? "Preparing, keep playing"
-				: std::format("Testing, {:.0f}%, keep playing", view.progress * 100.0f).c_str());
+				: std::format("Testing, {:.0f}%, about {} s left, keep playing", view.progress * 100.0f, view.seconds).c_str());
 			if (api->Button("Stop"))
 				SpeedTest::Stop();
 		}
@@ -778,11 +679,12 @@ namespace
 			}
 			api->Text(std::format("Noise: {}{}", view.noise, view.noisy ? ", run it again in a steadier scene if you can" : "").c_str());
 			api->ItemTooltip("How far the same settings are apart when they're measured twice. Smaller differences say nothing.");
+			const std::string lines = view.passes.empty() ? view.line : view.line + "\n" + view.passes;
 			if (api->Button("Copy"))
-				CopyText(view.line);
-			api->ItemTooltip(view.line.c_str());
+				CopyText(lines);
+			api->ItemTooltip(lines.c_str());
 			api->SameLine();
-			api->Text("Please post it with the game's name, on Discord or at");
+			api->Text("Please post both lines with the game's name, on Discord or at");
 			api->Text("github.com/FakeMichau/dlssg-to-xefg/issues");
 			if (Plugin::cmModel)
 				api->Text("Run it once with Model on 17 and once on 18, and post both lines.");

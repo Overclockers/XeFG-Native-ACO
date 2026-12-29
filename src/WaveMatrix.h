@@ -15,6 +15,8 @@
 namespace WaveMatrix
 {
 	bool DisabledByEnvironment();
+	// AMD's RDNA2 GPUs by PCI device id
+	bool IsRdna2(uint32_t device);
 	enum class Path : int32_t
 	{
 		None, // XeFG's own shaders
@@ -45,7 +47,7 @@ namespace WaveMatrix
 		// The network port's DXIL dot product kernels (dot4add_i8packed, [WaveSize]): Shader Model 6.6 and waves of
 		// their size. D3D12 doesn't say whether the GPU accelerates the dot products, so they're Preferred (what Auto
 		// runs) only on RDNA2, where they were made for: on vkd3d-proton found as on Vulkan from the Vulkan device
-		// behind it (D3D12OnVk::GpuDotProducts, RADV only, which also has them as RDNA3's and RDNA4's Fallback), else by the PCI device id the kernel-mode driver reports,
+		// behind it (D3D12OnVk::GpuDotProducts, which also has them as RDNA3's and RDNA4's Fallback), else by the PCI device id the kernel-mode driver reports,
 		// which adapter spoofers don't change. Waves of 32 there (64 on GFX11 on vkd3d-proton). DLSSG_TO_XEFG_DOT and
 		// DLSSG_TO_XEFG_DOT_WAVE as on Vulkan (D3D12OnVk::DotSettings)
 		D3D12OnVk::DotSupport dots;
@@ -88,12 +90,8 @@ namespace WaveMatrix
 	// A Scope is alive on any thread
 	bool InScope();
 
-	// Descriptor index of the ones that XeFG's heaps have for the dll, in the heap that table, one of XeFG's, is in: a list only
-	// reads from one heap. False: not a heap of XeFG's that was made larger
-	constexpr uint32_t RoomSize = 128;
-	bool Room(D3D12_GPU_DESCRIPTOR_HANDLE table, uint32_t index, D3D12_CPU_DESCRIPTOR_HANDLE& cpu, D3D12_GPU_DESCRIPTOR_HANDLE& gpu);
 	// Lets go of the heaps XeFG released
 	void DropReleased();
-	// Where the CPU writes the descriptor that table, one of XeFG's, points to. False as above
+	// Where the CPU writes the descriptor that table, one of XeFG's, points to. False: not in a heap of XeFG's
 	bool Cpu(D3D12_GPU_DESCRIPTOR_HANDLE table, D3D12_CPU_DESCRIPTOR_HANDLE& cpu);
 } // namespace WaveMatrix
