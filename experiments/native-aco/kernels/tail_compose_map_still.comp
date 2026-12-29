@@ -4,8 +4,10 @@
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_vote : require
 #extension GL_EXT_samplerless_texture_functions : require
 #extension GL_EXT_control_flow_attributes : require
 
@@ -13,6 +15,12 @@
 // Uses tail-compose-root (ID 757) with 37 push-constant DWORDs (limit 48), zero extra descriptor tables.
 // Supports SDR/HDR10 direct output, 16-bit HDR scRGB direct output (TO_SCRGB=1), quarters, jittered MV,
 // Cleaner UI strength (0..200%), Show overlay, and optional tailOutput write (for centre crosshair pass).
+//
+// Fast path: threads 64..127 (idle during lowTile/fillCells) scan the 8x8 16x16-cell StillUi/Panels
+// neighborhood (+/-48 px around the 32x16 workgroup tile) using 128-bit uvec4 loads, reusing the
+// existing WMMA barriers with 0 extra barriers and 0 extra LDS granules. When all 64 cells are empty
+// and motion/flow stays within the box (95%+ of pixels), composeQuadFast runs the lean tail-map loop
+// with zero StillUi/Panel VMEM reads.
 
 layout(local_size_x = 128) in;
 
@@ -20,6 +28,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer So
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Filters { uint taps[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Quant { float constants[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer MotionMap { uint words[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer StillCells { uvec4 cells[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer StillBuf { uint words[]; };
 
 layout(push_constant, std430) uniform Args {
@@ -43,7 +52,7 @@ layout(push_constant, std430) uniform Args {
     vec2 previousTexel;  // DW 28..29
     vec2 nextTexel;      // DW 30..31
     vec2 jitterDelta;    // DW 32..33: (jitterPrev - jitterNext) * (1 - time), or (0, 0)
-    StillBuf still;      // DW 34..35: XeFGStillUi + XeFGPanels buffer
+    StillCells still;    // DW 34..35: XeFGStillUi + XeFGPanels buffer (16-byte aligned headers)
     float time;          // DW 36: interpolation time
 };
 
@@ -102,16 +111,15 @@ uvec2 PlaceAt(vec2 position, uvec2 outSize, uint stillCols, uint panelCols, uint
     if (position.x < 0.0 || position.y < 0.0 || position.x >= float(outSize.x) || position.y >= float(outSize.y))
         return uvec2(Outside, 0u);
     uvec2 pixel = uvec2(position);
+    uvec4 hdr = still.cells[stillCols * (pixel.y >> 4u) + (pixel.x >> 4u)];
+    if ((hdr.x | hdr.y | hdr.z) == 0u)
+        return uvec2(0u, 0u);
     uvec2 quad = pixel >> 1u;
-    uvec2 small = pixel >> 2u;
-    uint cellBase = (stillCols * (pixel.y >> 4u) + (pixel.x >> 4u)) * 4u;
-    uint w0 = still.words[cellBase];
-    uint w1 = still.words[cellBase + 1u];
-    uint w2 = still.words[cellBase + 2u];
-    uint bit = (((quad.y & 4u) != 0u ? w1 : w0) >> ((quad.y & 3u) * 8u + (quad.x & 7u))) & 1u;
+    uint bit = (((quad.y & 4u) != 0u ? hdr.y : hdr.x) >> ((quad.y & 3u) * 8u + (quad.x & 7u))) & 1u;
     uint panel = 0u;
-    if (((w2 >> ((small.y & 3u) * 4u + (small.x & 3u))) & 1u) != 0u)
-        panel = still.words[panelsAt + panelCols * small.y + small.x];
+    uvec2 small = pixel >> 2u;
+    if (((hdr.z >> ((small.y & 3u) * 4u + (small.x & 3u))) & 1u) != 0u)
+        panel = StillBuf(uint64_t(still)).words[panelsAt + panelCols * small.y + small.x];
     return uvec2(bit, panel);
 }
 
@@ -214,6 +222,88 @@ vec3 ToOutputColor(vec3 result) {
 #endif
 }
 
+bool EscapesEmptyBox(vec2 q, vec2 boxMin, vec2 boxMax, vec2 fOut) {
+    bool inScr = q.x >= 0.0 && q.y >= 0.0 && q.x < fOut.x && q.y < fOut.y;
+    bool inBox = q.x >= boxMin.x && q.y >= boxMin.y && q.x < boxMax.x && q.y < boxMax.y;
+    return inScr && !inBox;
+}
+
+// Fast path when all 8x8 surrounding 16x16 StillUi/Panels cells are empty:
+// executes the exact lean tail-map composition with zero StillUi/Panels reads.
+// Returns false only if a warp lands in-screen outside the checked 8x8 box (>46 px).
+bool composeQuadFast(ivec2 corner, uvec4 myVal, vec2 boxMin, vec2 boxMax) {
+    uvec2 outSize = 2u * halfSize;
+    vec2 fOut = vec2(outSize);
+    vec2 flowRatio = vec2(flowSize - 1u) / vec2(flowOutput - 1u);
+    const float EPS = 1.0 / 2048.0;
+
+    [[dont_unroll]] for (uint phase = 0u; phase < 4u; phase++) {
+        ivec2 p = corner + ivec2(int(phase & 1u), int(phase >> 1u));
+        if (uint(p.x) >= outSize.x || uint(p.y) >= outSize.y)
+            continue;
+
+        float w0 = Weight(myVal, phase, 0u);
+        float w1 = Weight(myVal, phase, 1u);
+        float w2 = Weight(myVal, phase, 2u);
+        float w3 = Weight(myVal, phase, 3u);
+        float w4 = Weight(myVal, phase, 4u);
+
+        float wStill = 1.0 - w4;
+        float wMV = w4 * w1;
+        float wFlow = w4 * (1.0 - w1);
+        vec2 center = vec2(p) + 0.5;
+
+        vec3 c = vec3(0.0), d = vec3(0.0);
+        if (wMV > EPS) {
+            vec2 mot = PickMotion(p);
+            precise vec2 pos0 = center + (jitterDelta + back * mot) * toOutput;
+            precise vec2 pos1 = center + (jitterDelta - mot) * toOutput;
+            if (EscapesEmptyBox(pos0, boxMin, boxMax, fOut) || EscapesEmptyBox(pos1, boxMin, boxMax, fOut))
+                return false;
+            if (wMV * w0 > EPS)
+                c = textureLod(sampler2D(camera0, linearClamp), pos0 * previousTexel, 0.0).rgb;
+            if (wMV * (1.0 - w0) > EPS)
+                d = textureLod(sampler2D(camera1, linearClamp), pos1 * nextTexel, 0.0).rgb;
+        }
+
+        vec3 a = vec3(0.0), b = vec3(0.0);
+        if (wFlow > EPS) {
+            vec2 atf = flowRatio * vec2(p);
+            uvec2 c0 = uvec2(floor(atf));
+            uvec2 c1 = min(c0 + 1u, flowSize - 1u);
+            vec2 fw = fract(atf), fn = 1.0 - fw;
+            vec4 f00 = readFlow(c0.x, c0.y);
+            vec4 f10 = readFlow(c1.x, c0.y);
+            vec4 f01 = readFlow(c0.x, c1.y);
+            vec4 f11 = readFlow(c1.x, c1.y);
+            precise vec4 along = fma(f11, vec4(fw.y * fw.x), fma(f01, vec4(fn.x * fw.y), fma(f10, vec4(fn.y * fw.x), f00 * (fn.y * fn.x))));
+            vec2 fpos0 = center + flowScale * along.xy;
+            vec2 fpos1 = center + flowScale * along.zw;
+            if (EscapesEmptyBox(fpos0, boxMin, boxMax, fOut) || EscapesEmptyBox(fpos1, boxMin, boxMax, fOut))
+                return false;
+            if (wFlow * w2 > EPS)
+                a = textureLod(sampler2D(camera0, linearClamp), fpos0 * previousTexel, 0.0).rgb;
+            if (wFlow * (1.0 - w2) > EPS)
+                b = textureLod(sampler2D(camera1, linearClamp), fpos1 * nextTexel, 0.0).rgb;
+        }
+
+        vec3 cam0 = vec3(0.0), cam1 = vec3(0.0);
+        if (wStill > EPS) {
+            if (wStill * w3 > EPS) cam0 = texelFetch(camera0, p, 0).rgb;
+            if (wStill * (1.0 - w3) > EPS) cam1 = texelFetch(camera1, p, 0).rgb;
+        }
+
+        precise vec3 mvCol = fma(c - d, vec3(w0), d);
+        precise vec3 flCol = fma(a - b, vec3(w2), b);
+        precise vec3 sceneCol = fma(mvCol - flCol, vec3(w1), flCol);
+        precise vec3 stCol = fma(cam0 - cam1, vec3(w3), cam1);
+        vec3 col = fma(sceneCol - stCol, vec3(w4), stCol);
+
+        imageStore(destination, p, vec4(ToOutputColor(col), 1.0));
+    }
+    return true;
+}
+
 void composeQuadStill(ivec2 corner, uvec4 myVal) {
     uvec2 outSize = 2u * halfSize;
     uint stillCols = (outSize.x + 15u) >> 4u;
@@ -288,13 +378,13 @@ void composeQuadStill(ivec2 corner, uvec4 myVal) {
         vec3 c = vec3(0.0), d = vec3(0.0);
         if (wMV > EPS || onHere) {
             vec2 mot = (phase == 0u) ? m0 : PickMotion(p);
-            if (w0 > EPS) {
+            if ((onHere ? w1 : wMV) * w0 > EPS) {
                 precise vec2 way0 = back * mot;
                 precise vec2 uv0 = (center + (jitterDelta + way0) * toOutput) * previousTexel;
                 c = textureLod(sampler2D(camera0, linearClamp), uv0, 0.0).rgb;
                 if (lifted) c = Behind(panel0, c);
             }
-            if ((1.0 - w0) > EPS) {
+            if ((onHere ? w1 : wMV) * (1.0 - w0) > EPS) {
                 precise vec2 uv1 = (center + (jitterDelta - mot) * toOutput) * nextTexel;
                 d = textureLod(sampler2D(camera1, linearClamp), uv1, 0.0).rgb;
                 if (lifted) d = Behind(panel1, d);
@@ -314,11 +404,11 @@ void composeQuadStill(ivec2 corner, uvec4 myVal) {
             vec4 f01 = readFlow(c0.x, c1.y);
             vec4 f11 = readFlow(c1.x, c1.y);
             precise vec4 along = fma(f11, vec4(fw.y * fw.x), fma(f01, vec4(fn.x * fw.y), fma(f10, vec4(fn.y * fw.x), f00 * (fn.y * fn.x))));
-            if (w2 > EPS) {
+            if ((onHere ? (1.0 - w1) : wFlow) * w2 > EPS) {
                 a = textureLod(sampler2D(camera0, linearClamp), (center + flowScale * along.xy) * previousTexel, 0.0).rgb;
                 if (flowLifted) a = Behind(panelFlow0, a);
             }
-            if ((1.0 - w2) > EPS) {
+            if ((onHere ? (1.0 - w1) : wFlow) * (1.0 - w2) > EPS) {
                 b = textureLod(sampler2D(camera1, linearClamp), (center + flowScale * along.zw) * nextTexel, 0.0).rgb;
                 if (flowLifted) b = Behind(panelFlow1, b);
             }
@@ -376,6 +466,7 @@ const int side = TILE_HEIGHT, extent = side + 2, cells = extent / 2;
 const int columns = CACHE_COLUMNS, span = columns + 2, cellCols = span / 2, outputRows = (side / 4) * (columns / 16);
 shared uvec4 lowTile[(cellCols + 1) * (cells + 1)];
 shared uvec4 neighborhood[span * extent];
+shared uint stillRegionNonZero;
 
 i16vec4 signedBytes(uint v) { return i16vec4(unpack8(int(v))); }
 
@@ -424,14 +515,37 @@ void main() {
     ivec2 base = ivec2(gl_WorkGroupID.xy) * ivec2(columns, side);
     int ix = int(gl_LocalInvocationIndex);
     const int stride = cellCols + 1;
+    if (ix == 0)
+        stillRegionNonZero = 0u;
     for (int i = ix; i < stride * (cells + 1); i += 128)
         lowTile[i] = lowPixel(base / 2 + ivec2(i % stride, i / stride) - 1);
+
+    // Threads 64..127 are idle during lowTile and fillCells: overlap the 8x8 16x16-cell
+    // StillUi/Panels header scan (+/-48 px around this 32x16 workgroup tile) here.
+    bool cellNonZero = false;
+    ivec2 wgCell = ivec2(int(gl_WorkGroupID.x) * 2, int(gl_WorkGroupID.y));
+    if (ix >= 64) {
+        uvec2 outSize = 2u * halfSize;
+        int stillCols = int((outSize.x + 15u) >> 4u);
+        int stillRows = int((outSize.y + 15u) >> 4u);
+        int k = ix - 64;
+        ivec2 sc = wgCell + ivec2((k & 7) - 3, (k >> 3) - 3);
+        if (sc.x >= 0 && sc.y >= 0 && sc.x < stillCols && sc.y < stillRows) {
+            uvec4 hdr = still.cells[uint(sc.y * stillCols + sc.x)];
+            cellNonZero = (hdr.x | hdr.y | hdr.z) != 0u;
+        }
+    }
     barrier();
+    if (ix >= 64 && subgroupAny(cellNonZero) && gl_SubgroupInvocationID == 0u)
+        stillRegionNonZero = 1u;
+
     bool interior = auditPitch == 0u && all(greaterThan(base, ivec2(0))) &&
         all(lessThan(base + ivec2(columns, side), ivec2(width, height)));
     if (interior) fillCells(base, ix, true);
     else fillCells(base, ix, false);
     barrier();
+
+    bool regionClean = stillRegionNonZero == 0u;
 
     uint lane = gl_SubgroupInvocationID, halfWave = lane / 16u;
     int col = int(lane % 16u) + 16 * (int(gl_SubgroupID) % (columns / 16));
@@ -467,6 +581,13 @@ void main() {
         imageStore(tailOutput, myHalf, myVal);
 
     ivec2 fullBase = 2 * myHalf;
-    if (fullBase.x < int(2u * width) && fullBase.y < int(2u * height))
+    if (fullBase.x < int(2u * width) && fullBase.y < int(2u * height)) {
+        if (regionClean) {
+            vec2 boxMin = vec2((wgCell - ivec2(3)) * 16) + 2.0;
+            vec2 boxMax = vec2((wgCell + ivec2(5)) * 16) - 2.0;
+            if (composeQuadFast(fullBase, myVal, boxMin, boxMax))
+                return;
+        }
         composeQuadStill(fullBase, myVal);
+    }
 }
