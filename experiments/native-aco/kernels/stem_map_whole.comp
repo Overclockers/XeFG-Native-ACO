@@ -28,6 +28,7 @@ layout(set = 5, binding = 8) uniform texture2D dither;
 layout(set = 6, binding = 0) uniform sampler linearClamp;
 
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer MapBuf { uint data[]; };
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer MapBuf2 { uvec2 data[]; };
 
 layout(push_constant) uniform Constants {
     uvec2 previousBase;
@@ -92,27 +93,17 @@ FlowQuad FlowOf(uvec2 corner) {
     bvec2 crosses = notEqual(uvec2(floor(at1)), cell0);
     uvec3 xs = min(uvec3(cell0.x) + uvec3(0u, 1u, 2u), uvec3(flowSize.x - 1u));
     uvec3 ys = min(uvec3(cell0.y) + uvec3(0u, 1u, 2u), uvec3(flowSize.y - 1u));
+    uvec3 rows = flowWidth * ys;
     FlowQuad q;
-    q.flow[0][0] = flows[flowWidth * ys.x + xs.x];
-    q.flow[0][1] = flows[flowWidth * ys.x + xs.y];
-    q.flow[1][0] = flows[flowWidth * ys.y + xs.x];
-    q.flow[1][1] = flows[flowWidth * ys.y + xs.y];
-    q.flow[0][2] = uvec2(0u);
-    q.flow[1][2] = uvec2(0u);
-    q.flow[2][0] = uvec2(0u);
-    q.flow[2][1] = uvec2(0u);
-    q.flow[2][2] = uvec2(0u);
-    if (crosses.x) {
-        q.flow[0][2] = flows[flowWidth * ys.x + xs.z];
-        q.flow[1][2] = flows[flowWidth * ys.y + xs.z];
-    }
-    if (crosses.y) {
-        q.flow[2][0] = flows[flowWidth * ys.z + xs.x];
-        q.flow[2][1] = flows[flowWidth * ys.z + xs.y];
-    }
-    if (all(crosses)) {
-        q.flow[2][2] = flows[flowWidth * ys.z + xs.z];
-    }
+    q.flow[0][0] = flows[rows.x + xs.x];
+    q.flow[0][1] = flows[rows.x + xs.y];
+    q.flow[0][2] = flows[rows.x + xs.z];
+    q.flow[1][0] = flows[rows.y + xs.x];
+    q.flow[1][1] = flows[rows.y + xs.y];
+    q.flow[1][2] = flows[rows.y + xs.z];
+    q.flow[2][0] = flows[rows.z + xs.x];
+    q.flow[2][1] = flows[rows.z + xs.y];
+    q.flow[2][2] = flows[rows.z + xs.z];
     q.at0 = at0;
     q.at1 = at1;
     q.crosses = crosses;
@@ -295,10 +286,10 @@ void main() {
             motions[i] = unpackHalf2x16(codes[i]);
 
         if (any(greaterThanEqual(ivec4(int(codes[0]), int(codes[1]), int(codes[2]), int(codes[3])), ivec4(int(Hole))))) {
+            MapBuf2 map2 = MapBuf2(packUint2x32(mapAddrWords));
             [[unroll]] for (uint i = 0u; i < 4u; i++) {
                 if (int(codes[i]) >= int(Hole)) {
-                    uint mIdx = 2u * (planeSize + at[i]);
-                    uvec2 more = uvec2(map.data[mIdx], map.data[mIdx + 1u]);
+                    uvec2 more = map2.data[planeSize + at[i]];
                     bool own = (codes[i] == Hole);
                     if (own) {
                         motions[i] = uintBitsToFloat(more);
@@ -315,15 +306,19 @@ void main() {
         }
 
         if ((sameSize & 2u) != 0u) {
-            [[unroll]] for (uint i = 0u; i < 4u; i++) {
-                uint sIdx = 4u * planeSize + 2u * at[i];
-                uvec2 split = uvec2(map.data[sIdx], map.data[sIdx + 1u]);
-                if ((split.x & 15u) != 0u) {
-                    vec2 inCell = fract((texel * Center(corner, i)) * vec2(vectorSize) + cellOffset);
-                    uint quarter = (inCell.x >= 0.5 ? 1u : 0u) + (inCell.y >= 0.5 ? 2u : 0u);
-                    if (((split.x >> quarter) & 1u) != 0u) {
-                        motions[i] = unpackHalf2x16(split.y);
-                        found = ((split.x & 16u) != 0u) ? (found & ~(255u << (8u * i))) : (found | (255u << (8u * i)));
+            MapBuf2 map2 = MapBuf2(packUint2x32(mapAddrWords));
+            uvec2 splits[4];
+            [[unroll]] for (uint i = 0u; i < 4u; i++)
+                splits[i] = map2.data[2u * planeSize + at[i]];
+            if (((splits[0].x | splits[1].x | splits[2].x | splits[3].x) & 15u) != 0u) {
+                [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                    if ((splits[i].x & 15u) != 0u) {
+                        vec2 inCell = fract((texel * Center(corner, i)) * vec2(vectorSize) + cellOffset);
+                        uint quarter = (inCell.x >= 0.5 ? 1u : 0u) + (inCell.y >= 0.5 ? 2u : 0u);
+                        if (((splits[i].x >> quarter) & 1u) != 0u) {
+                            motions[i] = unpackHalf2x16(splits[i].y);
+                            found = ((splits[i].x & 16u) != 0u) ? (found & ~(255u << (8u * i))) : (found | (255u << (8u * i)));
+                        }
                     }
                 }
             }

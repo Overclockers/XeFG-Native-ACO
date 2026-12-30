@@ -65,9 +65,9 @@ f6b9e72544d8f63a46ffe8771f153593d3672ded16c8a5671acb676aa5ee7fd4  experiments/na
 4be71ba43aca22ea27a078eab1d60e9e0ba83e4992b94899964f0024c144ea50  experiments/native-aco/elf/luma-reuse.elf
 4d0d7580cd2492e7fae67fe5220080f0f0c77cf2b76775357019368980e99d00  experiments/native-aco/elf/luma-seed.elf
 c432d08c08dded86254487a8567f12545f1ee484d33b347166326c64b05ca40d  experiments/native-aco/elf/matrix-selftest.elf
-db346009988e41ca780acd8d68c24ef40a4d26fa461dd3a0747c6dfb1b30c834  experiments/native-aco/elf/motion-map-noedge-forward.elf
-dd4a3c7165f6ef0a5db4fd8c5a0b336dc9e3c5fbd456b7933f3312bcc7e659e8  experiments/native-aco/elf/motion-map-noedge-jitter.elf
-7f531d3839eb30313790cc2559ccf94087127334259f0e2b606a91c528c40b02  experiments/native-aco/elf/motion-map-noedge.elf
+ffaa57d518c4a3c97208fcc41205079fa68f9ac0603f40f9d6e7bd2307f00c94  experiments/native-aco/elf/motion-map-noedge-forward.elf
+60363effa2036e6ca8e7c9a2843a62b324691140b904d6739cd82b2130e3024c  experiments/native-aco/elf/motion-map-noedge-jitter.elf
+db4a3f096090e4235a03492b65a5333bc439be390cdd64e9b3e750253e2e7306  experiments/native-aco/elf/motion-map-noedge.elf
 8b6cbfd30327fa3b9b5004353f553f8065caf0cef1a5ce19565ef691554f4940  experiments/native-aco/elf/pool-buffer.elf
 8a2a66fe1c133cb42e45177d6d95f3763edc6fe0bd13418f6a2aec0e55151571  experiments/native-aco/elf/pool-direct-1.elf
 a3f5c0b1955bd598e11cd0ed7b7af51cb77a2dba3ad4261dfb099c02a645af34  experiments/native-aco/elf/pool-direct-2.elf
@@ -109,10 +109,10 @@ ad8f7b2a1d90be79f37d5c763d51b3bbe1265c7515726d64945896fc2686e0d9  experiments/na
 5eb0d4e91781febb9568749b5b6542e323456ee5ce1a7da420e4ca3f5b9980c0  experiments/native-aco/elf/sdk-compose-camera.elf
 bfc35c8dabbb31fbf7e5f23f144357e5bf944d1a8b76286ed83940d2185c1145  experiments/native-aco/elf/sdk-feature-camera-sdr.elf
 93ef8bf5965213780faa9e2d512c1f429e8856986c28332c81226dbc97ceeff0  experiments/native-aco/elf/sdk-feature-jitter.elf
-c985e05029ae64a69c0c96e392508c29db26ade1a6049343ea897cdffcdafed7  experiments/native-aco/elf/stem-map-whole-jitter.elf
-d56df8fbb9cf72b63beb3590f23e2c9f1e0a107e71874884f511ebaf48e891df  experiments/native-aco/elf/stem-map-whole-pq-jitter.elf
-939a6bd7993be4e2804307ee55af719e2b0e5ea9883d6357a989076362ab6e92  experiments/native-aco/elf/stem-map-whole-pq.elf
-9b8eb7b8cb48ddf133967649a5aedefae16bdd5be8ac5a65466ac7a910a36aa4  experiments/native-aco/elf/stem-map-whole.elf
+9a084f714b0f8a21914dfd9e2bcc6b9b0a4680a80a2950a79efacdf473bf4c6b  experiments/native-aco/elf/stem-map-whole-jitter.elf
+42a2ff334c8cd68ff08e71a1aaa0f22b99e2f75f3ad17a278e856089618f3369  experiments/native-aco/elf/stem-map-whole-pq-jitter.elf
+75188b1c5735352c68937b734171b3f1265aec6e26e5fced778b1f172e1010cd  experiments/native-aco/elf/stem-map-whole-pq.elf
+fc506c52a0a8cc8196e8d4dc4df56db854b578dc513ed8b3a650a641e7a2c219  experiments/native-aco/elf/stem-map-whole.elf
 5c3e3e636785851d0ce6518cb30ebd80b6ef2a765b23d68fa39b4a12a065d9cb  experiments/native-aco/elf/still-ui-grown.elf
 9b76f76c0f6afad8f606e1858b64cb609ccbe9e688d55f1af24bdd758792654f  experiments/native-aco/elf/stripe-coarse.elf
 7be4149ff96980b18e9a0912194d7accbeb056cc9410341269618c9858215fe8  experiments/native-aco/elf/stripe-refine.elf
