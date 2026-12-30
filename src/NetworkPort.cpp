@@ -710,6 +710,7 @@ namespace
 		bool mapped = false; // it went by the motion map (RecordStem) and stored no warps
 		bool canQuarter = false; // the splat is a padded one that has a twin for quarters
 		bool quarters = false;   // which ran
+		bool sharperEdge = false; // the map and the stem ran with Plugin::Options::sharperEdge, the blend has to as well
 
 		// BeginCm's, see CmPairFlows
 		bool cm = false;
@@ -968,6 +969,7 @@ namespace
 		ComPtr<ID3D12Resource> motionMap; // XeFGMotionMap.hlsl's
 		ComPtr<ID3D12Resource> lastLayer; // XeFGLastLayer.hlsl's
 		ComPtr<ID3D12Resource> stillUi; // XeFGStillUi.hlsl's, of the pair being recorded once stillMade
+		uint32_t stillSize[2]{}; // the output it's laid out for
 		bool stillMade = false;
 		bool centreMade = false; // and has XeFGCentre.hlsl's square
 		uint32_t stillTurn = 0; // which of its two states is the last pair's
@@ -4398,13 +4400,15 @@ namespace
 			still = Ready(device.Get(), { B(XeFGStillUi), B(XeFGStillUiKnown), B(XeFGStillUiGrown), B(XeFGPanels), B(XeFGPanelsFound), StillBlendFor(device.Get(), grouped) },
 				"Cleaner UI") == Result::Done;
 			// Twenty words for each 16x16 pixels, and for the panels eight for each 4x4
-			// And the middle square's tiles and two images
+			// And the middle square's tiles, six words each, and two images
 			const uint64_t size = uint64_t(((*s)[8] + 15) / 16) * (((*s)[9] + 15) / 16) * 20 * 4 +
-				uint64_t(((*s)[8] + 3) / 4) * (((*s)[9] + 3) / 4) * 8 * 4 + (uint64_t(side / 8) * (side / 8) + uint64_t(side) * side * 2) * 4;
-			if (still && (!port.stillUi || port.stillUi->GetDesc().Width < size))
+				uint64_t(((*s)[8] + 3) / 4) * (((*s)[9] + 3) / 4) * 8 * 4 + (uint64_t(side / 8) * (side / 8) * 6 + uint64_t(side) * side * 2) * 4;
+			// A new one for another output, smaller too: what was learned stands elsewhere there. New ones are all 0
+			if (still && (!port.stillUi || port.stillSize[0] != (*s)[8] || port.stillSize[1] != (*s)[9]))
 			{
 				Retire(port.stillUi);
 				port.stillUi = CreateBuffer(size);
+				port.stillSize[0] = (*s)[8], port.stillSize[1] = (*s)[9];
 				port.stillMade = port.centreMade = false;
 				still = port.stillUi != nullptr;
 			}
@@ -4426,7 +4430,8 @@ namespace
 		// Four words a cell, two more for its quarters, and one of border on each side
 		const uint64_t size = uint64_t(width + 2) * (height + 2) * (r.quarters ? 24 : 16);
 		auto constants = *s;
-		constants[49] |= r.quarters ? 2u : 0u;
+		r.sharperEdge = Plugin::options.sharperEdge;
+		constants[49] |= (r.quarters ? 2u : 0u) | (r.sharperEdge ? 4u : 0u);
 		if (still)
 			constants[49] |= r.stillUi.strength << 8 | (port.stillTurn ^ 1) << 17;
 		if (!port.motionMap || port.motionMap->GetDesc().Width < size)
@@ -4469,10 +4474,10 @@ namespace
 			setUav(r.list, 1 + UINT(std::size(stillInputs)), port.stillUi->GetGPUVirtualAddress());
 			dispatch(r.list, (((*s)[8] + 3) / 4 + 15) / 16, (((*s)[9] + 3) / 4 + 7) / 8, 1);
 			const auto& centre = r.stillUi.centre;
+			const uint32_t square[] = { (*s)[8], (*s)[9], centre.from[0], centre.from[1], side, centre.format };
 			if (centre.older && centre.newer && centre.side == side &&
-				Ready(device.Get(), { B(XeFGCentre), B(SharpBlendCentre) }, "Cleaner UI's middle") == Result::Done)
+				Ready(device.Get(), { B(XeFGCentre), B(XeFGCentreSums), B(XeFGCentreMoves), B(SharpBlendCentre) }, "Cleaner UI's middle") == Result::Done)
 			{
-				const uint32_t square[] = { (*s)[8], (*s)[9], centre.from[0], centre.from[1], side, centre.format };
 				UsePass(r.list, K(XeFGCentre));
 				setConstants(r.list, 0, UINT(std::size(square)), square, 0);
 				setTable(r.list, 1, stillInputs[0]);
@@ -4500,6 +4505,14 @@ namespace
 				setConstants(r.list, 0, 3, known, 0);
 				setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
 				dispatch(r.list, (columns + 7) / 8, (rows + 7) / 8, 1);
+				// The middle's own two passes, which go by its tiles alone
+				if (port.centreMade)
+				{
+					UsePass(r.list, K(kernel == XeFGStillUiKnown ? XeFGCentreSums : XeFGCentreMoves));
+					setConstants(r.list, 0, UINT(std::size(square)), square, 0);
+					setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
+					dispatch(r.list, (side / 8 + 7) / 8, (side / 8 + 7) / 8, 1);
+				}
 			}
 		}
 		UavBarrier(r.list);
@@ -4539,6 +4552,7 @@ namespace
 			std::bit_cast<uint32_t>(t / (1.0f - t)),
 			((r.stem.shader->layer == Layer::Stem || ((*s)[12] == (*b)[12] && (*s)[13] == (*b)[13])) ? 1u : 0u) |
 				(r.mapped && r.quarters ? 2u : 0u) |
+				(r.mapped && r.sharperEdge ? 4u : 0u) |
 				(r.still ? r.stillUi.strength << 8 | (r.stillUi.overlay ? 1u << 16 : 0u) : 0u),
 			(*b)[0], (*b)[1], (*b)[2], (*b)[3],     // the back buffer's and the UI's base
 			(*b)[4], (*b)[5], (*b)[14] };           // the HUD-less color's, the UI mode
@@ -4606,8 +4620,16 @@ namespace
 			Log::Info("Sharp blend: {}x{}, motion vectors {}x{}, {} bit floats", constants[0], constants[1], constants[16],
 				constants[17], HalfFloats(device.Get()) ? 16 : 32);
 
+		// Cleaner UI's go without the splat's size, see SharpBlend.hlsl
+		const auto set = [&r](std::vector<uint32_t> words)
+			{
+				if (r.still)
+					words.erase(words.begin() + 20, words.begin() + 22);
+				setConstants(r.list, 0, UINT(words.size()), words.data(), 0);
+			};
+
 		UsePass(r.list, K(kernel.data));
-		setConstants(r.list, 0, UINT(constants.size()), constants.data(), 0);
+		set(constants);
 		for (UINT i = 0; i < inputs.size(); i++)
 			setTable(r.list, 1 + i, inputs[i]);
 		setTable(r.list, 1 + UINT(inputs.size()), output);
@@ -4628,7 +4650,7 @@ namespace
 			middle[32] = centre.side;
 			UavBarrier(r.list);
 			UsePass(r.list, K(SharpBlendCentre));
-			setConstants(r.list, 0, UINT(middle.size()), middle.data(), 0);
+			set(middle);
 			for (UINT i = 0; i < inputs.size(); i++)
 				setTable(r.list, 1 + i, inputs[i]);
 			setTable(r.list, 1 + UINT(inputs.size()), output);

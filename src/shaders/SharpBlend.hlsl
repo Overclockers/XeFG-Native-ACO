@@ -73,12 +73,14 @@ cbuffer Constants : register(b0)
 	int2 previousSize, nextSize;
 	float2 previousTexel, nextTexel; // 1 / their textures' sizes
 	int2 vectorSize, vectorBase;
+#if !STILL && !CENTRE
 	uint splatWidth, splatHeight;
+#endif
 	float2 vectorScale; // the game's vectors to splat cells, for the way from the generated frame to the next
 	float2 cellSize;    // of the splat, in output pixels
 	float2 cellOffset;
 	float toPrevious;   // the way to the previous frame / the way to the next
-	uint sameSize;      // bit 0: the motion vectors have the output's size, bit 1: see XeFGWarps.hlsli. STILL: the tab's strength in %
+	uint sameSize;      // bit 0: the motion vectors have the output's size, bits 1 and 2: see XeFGWarps.hlsli. STILL: the tab's strength in %
 	                    // from bit 8 on, bit 16 its overlay
 #if BUFFER
 	uint2 tile;         // XeFGCmWeights.hlsli's
@@ -108,6 +110,12 @@ cbuffer Constants : register(b0)
 	uint separate;      // next along the vectors is in warped3 (10-bit outputs), not in the others' alphas
 #endif
 };
+
+#if STILL || CENTRE
+// MAP only runs where they are the same. With them the root signature had 63 of 64 words, too many for addons that add some of
+// their own, like RenoDX: it couldn't be created
+static const uint splatWidth = vectorSize.x, splatHeight = vectorSize.y;
+#endif
 
 SamplerState linearClamp : register(s0);
 Texture2D<float4> previous : register(t0);
@@ -149,8 +157,10 @@ RWTexture2D<float4> output : register(u0);
 #define TABLE(r) "DescriptorTable(SRV(" #r ")), "
 #if STILL || CENTRE
 #define STILL_UAV "UAV(u2), "
+#define MAP_CONSTANTS "44"
 #else
 #define STILL_UAV
+#define MAP_CONSTANTS "46"
 #endif
 #define SAMPLER "StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, " \
 	"addressV=TEXTURE_ADDRESS_CLAMP, addressW=TEXTURE_ADDRESS_CLAMP)"
@@ -162,7 +172,7 @@ RWTexture2D<float4> output : register(u0);
 #define RS "RootConstants(num32BitConstants=38, b0), " HEAD TABLE(t4) TABLE(t6) TABLE(t7) TABLE(t8) TABLE(t15) SAMPLER
 #endif
 #elif MAP
-#define RS "RootConstants(num32BitConstants=46, b0), " TABLE(t0) TABLE(t1) TABLE(t2) TABLE(t3) TABLE(t5) TABLE(t6) \
+#define RS "RootConstants(num32BitConstants=" MAP_CONSTANTS ", b0), " TABLE(t0) TABLE(t1) TABLE(t2) TABLE(t3) TABLE(t5) TABLE(t6) \
 	TABLE(t9) TABLE(t10) TABLE(t11) TABLE(t12) TABLE(t13) TABLE(t14) "DescriptorTable(UAV(u0)), UAV(u1), " STILL_UAV SAMPLER
 #else
 #define RS "RootConstants(num32BitConstants=38, b0), " TABLE(t0) TABLE(t1) TABLE(t2) TABLE(t3) TABLE(t4) TABLE(t5) \
@@ -216,11 +226,11 @@ uint Tile(int2 tile)
 	return all(tile >= 0) && all(tile < side) ? still.Load((TilesAt() + tile.y * side + tile.x) << 2) : 0;
 }
 
-// Whether there is interface within a few pixels of position
-bool Touched(float2 position)
+// The words of the tiles within a few pixels of position, with Count: there is interface
+uint Near(float2 position)
 {
 	const int2 low = int2(floor((position - 5.0 - float2(centreFrom)) / 8.0)), high = int2(floor((position + 5.0 - float2(centreFrom)) / 8.0));
-	return (Tile(low) | Tile(int2(high.x, low.y)) | Tile(int2(low.x, high.y)) | Tile(high)) != 0;
+	return Tile(low) | Tile(int2(high.x, low.y)) | Tile(int2(low.x, high.y)) | Tile(high);
 }
 
 // Not more than this of the square's border has interface, or the game's image is another one than the frame without interface
@@ -234,7 +244,7 @@ bool Usable(uint thread)
 	for (uint i = thread; i < 4 * last; i += 64)
 	{
 		const uint at = i % last, edge = i / last;
-		InterlockedAdd(outer, Tile(edge == 0 ? int2(at, 0) : edge == 1 ? int2(last, at) : edge == 2 ? int2(last - at, last) : int2(0, last - at)));
+		InterlockedAdd(outer, Tile(edge == 0 ? int2(at, 0) : edge == 1 ? int2(last, at) : edge == 2 ? int2(last - at, last) : int2(0, last - at)) & Count);
 	}
 	GroupMemoryBarrierWithGroupSync();
 	return outer < 4 * last * 64 / 5;
@@ -359,6 +369,12 @@ float2 Motion(int2 corner, out bool edge)
 		const float2 landing = abs((middle - cellSize * motion) * 2.0 * texel - 1.0);
 		const float border = max(landing.x, landing.y);
 
+#if MAP
+		// XeFGWarps.hlsli's Dropped
+		if (sameSize & 4)
+			hole = border > 1.0;
+		else
+#endif
 		[branch] if (border > 0.9)
 		{
 			const float2 here = abs(middle * 2.0 * texel - 1.0);
@@ -586,8 +602,9 @@ void main(uint3 id : SV_DispatchThreadID)
 	const float2 way = moves ? motion : motions[0] * toOutput;
 	const uint2 texelOf = min(uint2(float2(flowSize - 1) / float2(flowOutput - 1) * float2(corner)), flowSize - 1);
 	const float4 along = middle.xyxy + flowScale * Flow(texelOf.x, texelOf.y);
-	// Without interface near what goes into it the other blend's is right
-	if (!(Touched(middle) || Touched(middle + toPrevious * way) || Touched(middle - way) || Touched(along.xy) || Touched(along.zw)))
+	// Without interface near what goes into it the other blend's is right, and with some that the game's image has too or that moves
+	const uint near = Near(middle) | Near(middle + toPrevious * way) | Near(middle - way) | Near(along.xy) | Near(along.zw);
+	if (!(near & Count) || (near & (Kept | Moves)))
 		return;
 
 	float3 shown0[4], shown1[4], bare0[4], bare1[4];
