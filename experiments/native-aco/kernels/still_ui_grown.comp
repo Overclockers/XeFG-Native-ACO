@@ -1,0 +1,117 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_EXT_control_flow_attributes : require
+
+// Native ACO RDNA4 port of XeFGStillUi.hlsl PASS == 2 (StillUiGrown):
+// - Caches 10x10 cell state in LDS (5.76x fewer VMEM reads vs HLSL 9-tap per thread)
+// - Writes grown 8x8 quad masks to still.cells[cell].xy (bit-exact with XeFGStillUiGrown)
+// - Emits a compact 1-bit-per-16x16-cell summary bitmap (<=4 KB at 4K) at still[bitmapAt..]
+//   combining (result.x | result.y | panelMask) != 0 via Wave32 subgroupBallot
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer StillBuf { uint words[]; };
+
+layout(push_constant, std430) uniform Args {
+    StillBuf still;    // DW 0..1: port.stillUi GPU VA
+    uint sizePacked;   // DW 2: outW | (outH << 16)
+    uint turn;         // DW 3: port.stillTurn (0 or 1)
+    uint bitmapAt;     // DW 4: DWORD offset of 4 KB summary bitmap in still
+    uint pad0;         // DW 5
+    uint pad1;         // DW 6
+    uint pad2;         // DW 7
+};
+
+shared uvec2 tile[100];
+
+void main() {
+    uint ix = gl_LocalInvocationIndex;
+    uvec2 size = uvec2(sizePacked & 0xFFFFu, sizePacked >> 16u);
+    uvec2 cells = (size + 15u) >> 4u;
+    uint stateBase = cells.x * cells.y * (4u + 4u * turn);
+
+    ivec2 wgOrigin = ivec2(gl_WorkGroupID.xy) * 8 - 1;
+    for (uint i = ix; i < 100u; i += 64u) {
+        int tx = int(i % 10u);
+        int ty = int(i / 10u);
+        int cx = wgOrigin.x + tx;
+        int cy = wgOrigin.y + ty;
+        if (cx >= 0 && cy >= 0 && cx < int(cells.x) && cy < int(cells.y)) {
+            uint at = stateBase + (uint(cy) * cells.x + uint(cx)) * 4u;
+            tile[i] = uvec2(still.words[at], still.words[at + 1u]);
+        } else {
+            tile[i] = uvec2(0u);
+        }
+    }
+    barrier();
+
+    uint lx = ix & 7u;
+    uint ly = ix >> 3u;
+    uint cellX = gl_WorkGroupID.x * 8u + lx;
+    uint cellY = gl_WorkGroupID.y * 8u + ly;
+    bool inBounds = cellX < cells.x && cellY < cells.y;
+
+    bool nonZero = false;
+    if (inBounds) {
+        uvec2 known[9];
+        uint baseIdx = ly * 10u + lx;
+        known[0] = tile[baseIdx + 0u];
+        known[1] = tile[baseIdx + 1u];
+        known[2] = tile[baseIdx + 2u];
+        known[3] = tile[baseIdx + 10u];
+        known[4] = tile[baseIdx + 11u];
+        known[5] = tile[baseIdx + 12u];
+        known[6] = tile[baseIdx + 20u];
+        known[7] = tile[baseIdx + 21u];
+        known[8] = tile[baseIdx + 22u];
+
+        uint rows[12], some[12], two[12], three[12], kept[12];
+        [[unroll]] for (uint i = 0u; i < 12u; i++) {
+            uint c = i < 2u ? 0u : (i > 9u ? 6u : 3u);
+            uint y = (i + 6u) & 7u;
+            uint shift = (y & 3u) * 8u;
+            uint wIdx = y >> 2u;
+            uint left  = (known[c + 0u][wIdx] >> shift) & 255u;
+            uint own   = (known[c + 1u][wIdx] >> shift) & 255u;
+            uint right = (known[c + 2u][wIdx] >> shift) & 255u;
+            uint row = (left >> 6u) | (own << 2u) | ((right & 3u) << 10u);
+            uint before = row << 1u;
+            uint after = row >> 1u;
+            rows[i] = row;
+            some[i] = row | before | after;
+            two[i] = (row & before) | (row & after) | (before & after);
+            three[i] = row & before & after;
+        }
+
+        kept[0] = 0u;
+        kept[11] = 0u;
+        [[unroll]] for (uint i = 1u; i < 11u; i++) {
+            uint a = some[i - 1u], b = some[i], c = some[i + 1u];
+            uint kept3 = rows[i] & (three[i - 1u] | three[i] | three[i + 1u] | (a & b & c)
+                | (two[i - 1u] & (b | c)) | (two[i] & (a | c)) | (two[i + 1u] & (a | b)));
+            kept[i] = kept3 | (kept3 << 1u) | (kept3 >> 1u);
+        }
+
+        uvec2 result = uvec2(0u);
+        [[unroll]] for (uint i = 0u; i < 8u; i++) {
+            result[i >> 2u] |= (((kept[i + 1u] | kept[i + 2u] | kept[i + 3u]) >> 2u) & 255u) << ((i & 3u) * 8u);
+        }
+
+        uint hdrAt = (cells.x * cellY + cellX) * 4u;
+        still.words[hdrAt + 0u] = result.x;
+        still.words[hdrAt + 1u] = result.y;
+        uint panelMask = still.words[hdrAt + 2u];
+        nonZero = (result.x | result.y | panelMask) != 0u;
+    }
+
+    uint mask = subgroupBallot(nonZero).x;
+    if (gl_SubgroupInvocationID == 0u) {
+        uint bitmapCols = (cells.x + 7u) >> 3u;
+        uint bIdx = (gl_WorkGroupID.y * 2u + gl_SubgroupID) * bitmapCols + gl_WorkGroupID.x;
+        still.words[bitmapAt + bIdx] = mask;
+    }
+}

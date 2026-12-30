@@ -225,3 +225,4 @@ ID_ACO_INVERTED_PADDED_QUARTERS RCDATA "../experiments/native-aco/elf/inverted-p
 ID_ACO_TAIL_MAP_STILL RCDATA "../experiments/native-aco/elf/tail-map-still.elf"
 ID_ACO_TAIL_MAP_STILL_SCRGB RCDATA "../experiments/native-aco/elf/tail-map-still-scrgb.elf"
 ID_ACO_CENTRE_BLEND RCDATA "../experiments/native-aco/elf/centre-blend.elf"
+ID_ACO_STILL_UI_GROWN RCDATA "../experiments/native-aco/elf/still-ui-grown.elf"

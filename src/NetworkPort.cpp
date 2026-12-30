@@ -1,5 +1,6 @@
 #include "NativeAcoImageIds.h"
 #include "DirectOutput.h"
+#include <dxcore.h>
 #include "NetworkPort.h"
 #include "Plugin.h"
 #include "BarrierHook.h"
@@ -230,14 +231,45 @@ namespace
 		{ 42068, 0x05c7b908bda8f49d, true, true },
 	};
 
+	// Unspoofed PCI IDs via DXCore on native Windows D3D12 (immune to DXGI/D3DKMT adapter spoofing),
+	// falling back to RealVendor::PciIds when DLSSG_TO_XEFG_PCI is explicitly set or on D3D12OnVk.
+	uint32_t HardwarePciIds(ID3D12Device* device)
+	{
+		if (Settings::Variable("PCI"))
+			return RealVendor::PciIds(device);
+		if (device && !D3D12OnVk::IsDevice(device))
+		{
+			if (HMODULE library = LoadLibraryExW(L"dxcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
+			{
+				using CreateFactory = HRESULT(WINAPI*)(REFIID, void**);
+				auto makeFactory = reinterpret_cast<CreateFactory>(GetProcAddress(library, "DXCoreCreateAdapterFactory"));
+				ComPtr<IDXCoreAdapterFactory> factory;
+				ComPtr<IDXCoreAdapter> adapter;
+				DXCoreHardwareID hw{};
+				const bool ok = makeFactory && SUCCEEDED(makeFactory(IID_PPV_ARGS(&factory))) &&
+					SUCCEEDED(factory->GetAdapterByLuid(device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))) &&
+					SUCCEEDED(adapter->GetProperty(DXCoreAdapterProperty::HardwareID, &hw)) && hw.vendorID != 0;
+				FreeLibrary(library);
+				if (ok)
+					return (hw.vendorID << 16) | (hw.deviceID & 0xFFFF);
+			}
+		}
+		return RealVendor::PciIds(device);
+	}
+
+	bool IsRdna4Id(uint32_t ids)
+	{
+		// Navi 48 and 44
+		const uint32_t id = ids & 0xFFFF;
+		return ids >> 16 == RealVendor::Amd && ((id >= 0x7550 && id <= 0x755F) || (id >= 0x7590 && id <= 0x759F));
+	}
+
 	// Where PortUNetUp's QUAD kernels run. They take about a third less time than the others on RDNA4 (RX 9070 XT), but 40% more
 	// on RDNA2 (RX 6700M). On RDNA3 (RX 7900 XTX) they were only timed together with a stem that is gone, 11% more for a whole
 	// fake frame. Other GPUs keep the old ones until somebody measures them there
 	bool IsRdna4(ID3D12Device* device)
 	{
-		// Navi 48 and 44
-		const uint32_t ids = RealVendor::PciIds(device), id = ids & 0xFFFF;
-		return ids >> 16 == RealVendor::Amd && ((id >= 0x7550 && id <= 0x755F) || (id >= 0x7590 && id <= 0x759F));
+		return IsRdna4Id(HardwarePciIds(device)) || WaveMatrix::Layout() == WaveMatrix::AmdLayout::Rdna4;
 	}
 
 	// By PCI device: Navi 31 to 33, then the APUs: Phoenix and Hawk Point, Strix Point, Strix Halo, Krackan Point
@@ -672,6 +704,7 @@ namespace
 		KernelSet kernels = KernelSet::Present; // that run, choice.kernels is what was asked for
 		NetworkPort::StillUi stillUi; // Cleaner UI's
 		bool still = false;     // port.stillUi is this pair's, and the blend's kernel that takes it is there
+		bool stillWait = false; // still-ui-grown ran in this recording; defer UAV barrier to DispatchTailCompose
 		NetworkPort::Choice choice;
 		bool grouped = false;   // the map and the stem ran with choice.newPasses, the blend's kernel for it is there
 		bool mapped = false; // it went by the motion map (RecordStem) and stored no warps
@@ -917,7 +950,8 @@ namespace
 		ComPtr<ID3D12PipelineState> wideFeature, fullFrameFeature;
 		NativeAco::Pipeline tailCompose, tailCompose1440;
 		NativeAco::Pipeline pairFeature, pairTail, pairCompose, mapTail, mapTailHudless, mapTailScrgb, mapTailHudlessScrgb;
-		NativeAco::Pipeline mapTailStill, mapTailStillScrgb, acoCentreBlend;
+		NativeAco::Pipeline mapTailStill, mapTailStillScrgb, acoCentreBlend, acoStillUiGrown;
+		uint32_t stillBitmapAt = 0;
 		NativeAco::Pipeline acoMotionMap, acoMotionMapForward, acoMotionMapJitter;
 		NativeAco::Pipeline acoStemMap, acoStemMapPq, acoStemMapJitter, acoStemMapPqJitter;
 		NativeAco::Pipeline cellCompose[std::size(cellTails)];
@@ -5455,13 +5489,14 @@ namespace
 		const auto backDesc = hudlessCompose ? Descriptor(r, Srv, 10) : D3D12_GPU_DESCRIPTOR_HANDLE{};
 		D3D12_GPU_DESCRIPTOR_HANDLE hudBase{};
 		UINT hudIndices[2] = {};
-		const bool stillCompose = r.still && !hudlessCompose && CurrentPort().stillUi &&
-			(scrgbOutput ? CurrentPort().mapTailStillScrgb.pso != nullptr : CurrentPort().mapTailStill.pso != nullptr);
+		auto& port = CurrentPort();
+		const bool stillCompose = r.still && !hudlessCompose && port.stillUi &&
+			(scrgbOutput ? port.mapTailStillScrgb.pso != nullptr : port.mapTailStill.pso != nullptr);
 		auto& activeMapTail = hudlessCompose
-			? (scrgbOutput ? CurrentPort().mapTailHudlessScrgb : CurrentPort().mapTailHudless)
+			? (scrgbOutput ? port.mapTailHudlessScrgb : port.mapTailHudless)
 			: stillCompose
-				? (scrgbOutput ? CurrentPort().mapTailStillScrgb : CurrentPort().mapTailStill)
-				: (scrgbOutput ? CurrentPort().mapTailScrgb : CurrentPort().mapTail);
+				? (scrgbOutput ? port.mapTailStillScrgb : port.mapTailStill)
+				: (scrgbOutput ? port.mapTailScrgb : port.mapTail);
 		if (hudlessCompose)
 		{
 			const UINT inc = CurrentPort().increment;
@@ -5553,9 +5588,13 @@ namespace
 				setConstants(r.list, 8, 2, hudIndices, 34);
 			else if (stillCompose)
 			{
-				const UINT64 stillVa = CurrentPort().stillUi->GetGPUVirtualAddress();
-				const UINT stillArgs[3] = { UINT(stillVa), UINT(stillVa >> 32), (*s)[50] };
-				setConstants(r.list, 8, 3, stillArgs, 34);
+				const UINT64 stillVa = port.stillUi->GetGPUVirtualAddress();
+				const UINT stillArgs[4] = {
+					UINT(stillVa), UINT(stillVa >> 32),
+					(*s)[50],
+					port.stillBitmapAt,
+				};
+				setConstants(r.list, 8, 4, stillArgs, 34);
 			}
 		}
 		r.diagTailReason = useMapTail ? (hudlessCompose
@@ -5564,8 +5603,8 @@ namespace
 				? (scrgbOutput ? "fused-813-map-still-scrgb" : "fused-812-map-still")
 				: (scrgbOutput ? "fused-800-map-scrgb" : "fused-793-map")) : t.cell ? t.cell->reason : r.pairProjection ? "fused-785-pair" :
 			qhd ? "fused-759-plain" : r.plainTailWidth ? "fused-758-plain" : "fused-758";
-		if (stillCompose && useMapTail && r.stillUi.first && CurrentPort().stillUi)
-			UavBarrier(r.list, CurrentPort().stillUi.Get());
+		if (stillCompose && useMapTail && r.stillWait)
+			UavBarrier(r.list, port.stillUi.Get());
 		// Edge workgroups clip all image stores to the exact half-resolution extent.
 		dispatch(r.list, (t.words[0] + 15) / 16, (t.words[1] + 7) / 8, 1);
 #ifdef XEFG_LAYER_PROBE
@@ -5576,7 +5615,6 @@ namespace
 		if (runCentre && useMapTail)
 		{
 			const auto* s = Constants(r.stem, 6);
-			auto& port = CurrentPort();
 			const auto& centre = r.stillUi.centre;
 			const UINT64 mapVa = port.motionMap->GetGPUVirtualAddress();
 			const UINT64 stillVa = port.stillUi->GetGPUVirtualAddress();
@@ -5708,6 +5746,7 @@ namespace
 					port.mapTailStill = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP_STILL, 128, 1);
 					port.mapTailStillScrgb = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP_STILL_SCRGB, 128, 1);
 					port.acoCentreBlend = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CENTRE_BLEND, 64, 1);
+					port.acoStillUiGrown = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_STILL_UI_GROWN, 64, 1);
 					port.acoMotionMap = NativeAco::Import(device.Get(), 0, ID_ACO_MOTION_MAP_NOEDGE, 8, 8);
 					port.acoMotionMapForward = NativeAco::Import(device.Get(), 0, ID_ACO_MOTION_MAP_NOEDGE_FORWARD, 8, 8);
 					port.acoMotionMapJitter = NativeAco::Import(device.Get(), 0, ID_ACO_MOTION_MAP_NOEDGE_JITTER, 8, 8);
@@ -5764,22 +5803,27 @@ namespace
 							r.stem = { r.shader, r.rootSignature, r.pso, r.args, { x, y, z } };
 							if (r.stillUi.first)
 								port.stillMade = port.centreMade = false;
-							bool still = r.stillUi.on && port.mapTailStill.pso && port.mapTailStill.root;
+							bool still = r.stillUi.on && port.mapTailStill.pso && port.mapTailStill.root &&
+								port.acoStillUiGrown.pso && port.acoStillUiGrown.root;
 							ComPtr<ID3D12Device> stillDevice;
 							const D3D12_GPU_DESCRIPTOR_HANDLE stillInputs[] = {
 								Descriptor(r.stem, Srv, 2), Descriptor(r.stem, Srv, 3), Descriptor(r.stem, Srv, 4)
 							};
 							const uint32_t outW = (*mapFeat)[8], outH = (*mapFeat)[9];
 							const uint32_t side = NetworkPort::CentreSide(outW, outH);
+							const uint32_t columns = (outW + 15) / 16, rows = (outH + 15) / 16;
+							const uint32_t bitmapCols = (columns + 7) / 8, bitmapRows = ((rows + 7) / 8) * 2;
+							const uint64_t baseWords = uint64_t(columns) * rows * 20 +
+								uint64_t((outW + 3) / 4) * ((outH + 3) / 4) * 8 +
+								uint64_t(side / 8) * (side / 8) + uint64_t(side) * side * 2;
+							const uint32_t bitmapAt = uint32_t((baseWords + 3) & ~3ull);
 							if (still)
 							{
 								still = SUCCEEDED(r.list->GetDevice(IID_PPV_ARGS(&stillDevice))) &&
 									stillInputs[0].ptr && stillInputs[1].ptr && stillInputs[2].ptr &&
-									Ready(stillDevice.Get(), { B(XeFGStillUi), B(XeFGStillUiKnown), B(XeFGStillUiGrown),
+									Ready(stillDevice.Get(), { B(XeFGStillUi), B(XeFGStillUiKnown),
 										B(XeFGPanels), B(XeFGPanelsFound) }, "Cleaner UI") == Result::Done;
-								const uint64_t stillBytes = uint64_t((outW + 15) / 16) * ((outH + 15) / 16) * 20 * 4 +
-									uint64_t((outW + 3) / 4) * ((outH + 3) / 4) * 8 * 4 +
-									(uint64_t(side / 8) * (side / 8) + uint64_t(side) * side * 2) * 4;
+								const uint64_t stillBytes = (uint64_t(bitmapAt) + uint64_t(bitmapCols) * bitmapRows) * 4;
 								if (still && (!port.stillUi || port.stillUi->GetDesc().Width < stillBytes))
 								{
 									Retire(port.stillUi);
@@ -5787,8 +5831,11 @@ namespace
 									port.stillMade = port.centreMade = false;
 									still = port.stillUi != nullptr;
 								}
+								if (still)
+									port.stillBitmapAt = bitmapAt;
 							}
 							const bool runStill = still && !std::exchange(port.stillMade, true);
+							r.stillWait = runStill;
 							const UINT64 mapAddr = port.motionMap->GetGPUVirtualAddress();
 							const uint32_t addrWords[2] = { uint32_t(mapAddr), uint32_t(mapAddr >> 32) };
 							const uint32_t sameSizeWord = (*mapFeat)[49] | (r.quarters ? 2u : 0u);
@@ -5811,7 +5858,6 @@ namespace
 								for (UINT i = 0; i < std::size(stillInputs); i++)
 									setTable(r.list, 1 + i, stillInputs[i]);
 								setUav(r.list, 1 + UINT(std::size(stillInputs)), port.stillUi->GetGPUVirtualAddress());
-								const uint32_t columns = (outW + 15) / 16, rows = (outH + 15) / 16;
 								dispatch(r.list, (columns + 1) / 2, rows, 1);
 
 								UsePass(r.list, K(XeFGPanels));
@@ -5852,9 +5898,17 @@ namespace
 								dispatch(r.list, (columns + 7) / 8, (rows + 7) / 8, 1);
 
 								UavBarrier(r.list, port.stillUi.Get());
-								UsePass(r.list, K(XeFGStillUiGrown));
-								setConstants(r.list, 0, 3, known, 0);
-								setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
+								const UINT64 stillVa = port.stillUi->GetGPUVirtualAddress();
+								const UINT grownArgs[8] = {
+									UINT(stillVa), UINT(stillVa >> 32),
+									outW | (outH << 16),
+									known[2],
+									bitmapAt,
+									0u, 0u, 0u,
+								};
+								setRootSignature(r.list, port.acoStillUiGrown.root.Get());
+								setPipelineState(r.list, port.acoStillUiGrown.pso.Get());
+								setConstants(r.list, 8, 8, grownArgs, 0);
 								dispatch(r.list, (columns + 7) / 8, (rows + 7) / 8, 1);
 								// Final stillUi UAV barrier is deferred to DispatchTailCompose (overlaps StillUiGrown with U-Net).
 								Apply(r.list, r.rootSignature, r.pso, r.args);
@@ -5969,6 +6023,7 @@ namespace
 			r.pairProjection = false;
 			r.mapped = false;
 			r.still = false;
+			r.stillWait = false;
 			r.markedWidth = 0;
 			r.plainTailWidth = 0;
 			r.plainTailHeight = 0;
@@ -7116,11 +7171,14 @@ bool NetworkPort::NewPasses(ID3D12Device* device)
 	thread_local std::pair<ID3D12Device*, bool> known{};
 	if (known.first != device)
 	{
-		const uint32_t ids = RealVendor::PciIds(device), id = ids & 0xFFFF;
-		known = { device, (ids >> 16 == RealVendor::Amd && (WaveMatrix::IsRdna2(id) || IsRdna3(id) || IsRdna4(device))) ||
+		const uint32_t ids = HardwarePciIds(device), id = ids & 0xFFFF;
+		known = { device, (ids >> 16 == RealVendor::Amd && (WaveMatrix::IsRdna2(id) || IsRdna3(id) || IsRdna4Id(ids))) ||
 			(ids >> 16 == RealVendor::Nvidia && IsRtx50(id)) };
 	}
-	return known.second;
+	if (known.second)
+		return true;
+	const auto layout = WaveMatrix::Layout();
+	return layout == WaveMatrix::AmdLayout::Rdna4 || layout == WaveMatrix::AmdLayout::Rdna3;
 }
 
 bool NetworkPort::CmFlowsOnHlsl()

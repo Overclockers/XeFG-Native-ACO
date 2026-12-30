@@ -12,15 +12,15 @@
 #extension GL_EXT_control_flow_attributes : require
 
 // Native ACO RDNA4 fused U-Net layer 11 tail + MotionMap + build-32 Cleaner UI (StillUi + Panels).
-// Uses tail-compose-root (ID 757) with 37 push-constant DWORDs (limit 48), zero extra descriptor tables.
+// Uses tail-compose-root (ID 757) with 38 push-constant DWORDs (limit 48), zero extra descriptor tables.
 // Supports SDR/HDR10 direct output, 16-bit HDR scRGB direct output (TO_SCRGB=1), quarters, jittered MV,
 // Cleaner UI strength (0..200%), Show overlay, and optional tailOutput write (for centre crosshair pass).
 //
-// Fast path: threads 64..127 (idle during lowTile/fillCells) scan the 8x8 16x16-cell StillUi/Panels
-// neighborhood (+/-48 px around the 32x16 workgroup tile) using 128-bit uvec4 loads, reusing the
-// existing WMMA barriers with 0 extra barriers and 0 extra LDS granules. When all 64 cells are empty
-// and motion/flow stays within the box (95%+ of pixels), composeQuadFast runs the lean tail-map loop
-// with zero StillUi/Panel VMEM reads.
+// Fast path: 4 idle threads (ix = 64..67) check the exact 6x5 16x16-cell (+/-32 px) neighborhood
+// via branchless bitmasks on the 4 KB L0-resident StillUi/Panels summary bitmap (16 bytes/WG vs
+// 1,024 bytes/WG — 64x less VMEM traffic and 2.1x tighter dirty halo than 8x8), overlapped with
+// lowTile using 0 extra barriers. Clean quads run composeQuadFast with zero StillUi/Panel VMEM reads;
+// only dirty workgroups or individual quads escaping the +/-30 px box fall back inline to composeQuadStill.
 
 layout(local_size_x = 128) in;
 
@@ -54,6 +54,7 @@ layout(push_constant, std430) uniform Args {
     vec2 jitterDelta;    // DW 32..33: (jitterPrev - jitterNext) * (1 - time), or (0, 0)
     StillCells still;    // DW 34..35: XeFGStillUi + XeFGPanels buffer (16-byte aligned headers)
     float time;          // DW 36: interpolation time
+    uint bitmapAt;       // DW 37: DWORD offset of 4 KB summary bitmap in still
 };
 
 const uint auditPitch = 0u;
@@ -228,9 +229,6 @@ bool EscapesEmptyBox(vec2 q, vec2 boxMin, vec2 boxMax, vec2 fOut) {
     return inScr && !inBox;
 }
 
-// Fast path when all 8x8 surrounding 16x16 StillUi/Panels cells are empty:
-// executes the exact lean tail-map composition with zero StillUi/Panels reads.
-// Returns false only if a warp lands in-screen outside the checked 8x8 box (>46 px).
 bool composeQuadFast(ivec2 corner, uvec4 myVal, vec2 boxMin, vec2 boxMax) {
     uvec2 outSize = 2u * halfSize;
     vec2 fOut = vec2(outSize);
@@ -520,23 +518,34 @@ void main() {
     for (int i = ix; i < stride * (cells + 1); i += 128)
         lowTile[i] = lowPixel(base / 2 + ivec2(i % stride, i / stride) - 1);
 
-    // Threads 64..127 are idle during lowTile and fillCells: overlap the 8x8 16x16-cell
-    // StillUi/Panels header scan (+/-48 px around this 32x16 workgroup tile) here.
+    // Overlap exact 6x5-cell (96x80 px, +/-32 px around this 32x16 WG) branchless bitmap scan
+    // on 4 idle threads (ix = 64..67, 16 bytes/WG from 4 KB L0-resident bitmap).
     bool cellNonZero = false;
     ivec2 wgCell = ivec2(int(gl_WorkGroupID.x) * 2, int(gl_WorkGroupID.y));
-    if (ix >= 64) {
+    if (ix >= 64 && ix < 68) {
         uvec2 outSize = 2u * halfSize;
-        int stillCols = int((outSize.x + 15u) >> 4u);
-        int stillRows = int((outSize.y + 15u) >> 4u);
+        int bitmapCols = int(((outSize.x + 15u) >> 4u) + 7u) >> 3;
+        int bitmapRows = int(((outSize.y + 15u) >> 4u) + 3u) >> 2;
+        int x0 = wgCell.x - 2;
+        int y0 = wgCell.y - 2;
+        int bx0 = x0 >> 3;
+        int by0 = y0 >> 2;
+        uint subX = uint(x0 & 7);
+        uint subY = uint(y0 & 3);
         int k = ix - 64;
-        ivec2 sc = wgCell + ivec2((k & 7) - 3, (k >> 3) - 3);
-        if (sc.x >= 0 && sc.y >= 0 && sc.x < stillCols && sc.y < stillRows) {
-            uvec4 hdr = still.cells[uint(sc.y * stillCols + sc.x)];
-            cellNonZero = (hdr.x | hdr.y | hdr.z) != 0u;
-        }
+        int dx = k & 1;
+        int dy = k >> 1;
+        uint fullX = 0x3Fu << subX;
+        uint xMask = (dx == 0) ? (fullX & 0xFFu) : (fullX >> 8u);
+        uint yMask = (dy == 0) ? (0xFFFFFFFFu << (subY * 8u)) : (0xFFFFFFFFu >> ((3u - subY) * 8u));
+        uint mask = (xMask * 0x01010101u) & yMask;
+        int nbx = bx0 + dx;
+        int nby = by0 + dy;
+        if (mask != 0u && nbx >= 0 && nby >= 0 && nbx < bitmapCols && nby < bitmapRows)
+            cellNonZero = (StillBuf(uint64_t(still)).words[bitmapAt + uint(nby * bitmapCols + nbx)] & mask) != 0u;
     }
     barrier();
-    if (ix >= 64 && subgroupAny(cellNonZero) && gl_SubgroupInvocationID == 0u)
+    if (ix >= 64 && ix < 96 && subgroupAny(cellNonZero) && gl_SubgroupInvocationID == 0u)
         stillRegionNonZero = 1u;
 
     bool interior = auditPitch == 0u && all(greaterThan(base, ivec2(0))) &&
@@ -583,8 +592,8 @@ void main() {
     ivec2 fullBase = 2 * myHalf;
     if (fullBase.x < int(2u * width) && fullBase.y < int(2u * height)) {
         if (regionClean) {
-            vec2 boxMin = vec2((wgCell - ivec2(3)) * 16) + 2.0;
-            vec2 boxMax = vec2((wgCell + ivec2(5)) * 16) - 2.0;
+            vec2 boxMin = vec2((wgCell - ivec2(2)) * 16) + 2.0;
+            vec2 boxMax = vec2((wgCell + ivec2(4, 3)) * 16) - 2.0;
             if (composeQuadFast(fullBase, myVal, boxMin, boxMax))
                 return;
         }
