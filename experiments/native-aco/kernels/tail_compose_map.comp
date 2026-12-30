@@ -74,7 +74,27 @@ vec4 readFlow(uint x, uint y) {
     return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y));
 }
 
+#if TO_SCRGB
+// Keep 16-bit linear HDR scRGB in full FP32 (PQ decode amplifies 0.5-ULP FP16 rounding in highlights).
+#define COL4 vec3
+#define COL1 float
+#define ZERO_COL vec3(0.0)
+#define COL_C(x) (x)
+#define SAMPLE_COL(tex, uv) textureLod(sampler2D(tex, linearClamp), uv, 0.0).rgb
+#define FETCH_COL(tex, p) texelFetch(tex, p, 0).rgb
+#define PRECISE_COL precise
 vec3 color(ivec2 p, uint phase, uvec4 value) {
+#else
+// Use packed FP16 (d16 sample/load/store + v_pk_fma_f16) for 8/10-bit SDR/HDR10 (~72.3 dB PSNR, <=2/1023).
+#define COL4 f16vec4
+#define COL1 float16_t
+#define ZERO_COL f16vec4(0.0hf)
+#define COL_C(x) float16_t(x)
+#define SAMPLE_COL(tex, uv) f16vec4(textureLod(sampler2D(tex, linearClamp), uv, 0.0))
+#define FETCH_COL(tex, p) f16vec4(texelFetch(tex, p, 0))
+#define PRECISE_COL
+f16vec4 color(ivec2 p, uint phase, uvec4 value) {
+#endif
     float factor[5];
     [[unroll]] for (uint i = 0; i < 5; i++) {
         uint k = phase + 4u * i;
@@ -93,7 +113,9 @@ vec3 color(ivec2 p, uint phase, uvec4 value) {
     float wFlow = wWarps * (1.0 - factor[1]);
     vec2 center = vec2(p) + 0.5;
 
-    vec3 c = vec3(0.0), d = vec3(0.0);
+    COL4 c, d;
+    bool hasC = wMV * factor[0] > EPS;
+    bool hasD = wMV * (1.0 - factor[0]) > EPS;
     if (wMV > EPS) {
         ivec2 cell = clamp(ivec2(floor((texel * center) * vec2(vectorSize) + cellOffset) + 0.5), ivec2(-1), vectorSize);
         uint at = uint(vectorSize.x + 2) * uint(cell.y + 1) + uint(cell.x + 1);
@@ -119,18 +141,20 @@ vec3 color(ivec2 p, uint phase, uvec4 value) {
                     motion = unpackHalf2x16(motionMap.words[sIdx + 1u]);
             }
         }
-        if (wMV * factor[0] > EPS) {
+        if (hasC) {
             precise vec2 way0 = back * motion;
             precise vec2 uv0 = (center + (jitterDelta + way0) * toOutput) * previousTexel;
-            c = textureLod(sampler2D(camera0, linearClamp), uv0, 0.0).rgb;
+            c = SAMPLE_COL(camera0, uv0);
         }
-        if (wMV * (1.0 - factor[0]) > EPS) {
+        if (hasD) {
             precise vec2 uv1 = (center + (jitterDelta - motion) * toOutput) * nextTexel;
-            d = textureLod(sampler2D(camera1, linearClamp), uv1, 0.0).rgb;
+            d = SAMPLE_COL(camera1, uv1);
         }
     }
 
-    vec3 a = vec3(0.0), b = vec3(0.0);
+    COL4 a, b;
+    bool hasA = wFlow * factor[2] > EPS;
+    bool hasB = wFlow * (1.0 - factor[2]) > EPS;
     if (wFlow > EPS) {
         vec2 atf = (vec2(flowSize - 1u) / vec2(flowOutput - 1u)) * vec2(p);
         uvec2 c0 = uvec2(floor(atf));
@@ -141,43 +165,53 @@ vec3 color(ivec2 p, uint phase, uvec4 value) {
         vec4 f01 = readFlow(c0.x, c1.y);
         vec4 f11 = readFlow(c1.x, c1.y);
         precise vec4 along = fma(f11, vec4(fw.y * fw.x), fma(f01, vec4(fn.x * fw.y), fma(f10, vec4(fn.y * fw.x), f00 * (fn.y * fn.x))));
-        if (wFlow * factor[2] > EPS) {
-            a = textureLod(sampler2D(camera0, linearClamp), (center + flowScale * along.xy) * previousTexel, 0.0).rgb;
+        if (hasA) {
+            a = SAMPLE_COL(camera0, (center + flowScale * along.xy) * previousTexel);
         }
-        if (wFlow * (1.0 - factor[2]) > EPS) {
-            b = textureLod(sampler2D(camera1, linearClamp), (center + flowScale * along.zw) * nextTexel, 0.0).rgb;
+        if (hasB) {
+            b = SAMPLE_COL(camera1, (center + flowScale * along.zw) * nextTexel);
         }
     }
 
-    vec3 old = vec3(0.0), next = vec3(0.0);
+    COL4 old, next;
+    bool hasOld = wStill * factor[3] > EPS;
+    bool hasNext = wStill * (1.0 - factor[3]) > EPS;
     if (wStill > EPS) {
-        if (wStill * factor[3] > EPS) old = texelFetch(camera0, p, 0).rgb;
-        if (wStill * (1.0 - factor[3]) > EPS) next = texelFetch(camera1, p, 0).rgb;
+        if (hasOld) old = FETCH_COL(camera0, p);
+        if (hasNext) next = FETCH_COL(camera1, p);
     }
 
-    precise vec3 cd = fma(c - d, vec3(factor[0]), d);
-    precise vec3 ab = fma(a - b, vec3(factor[2]), b);
-    precise vec3 projections = fma(cd - ab, vec3(factor[1]), ab);
-    precise vec3 cameras = fma(old - next, vec3(factor[3]), next);
-    precise vec3 result = fma(projections - cameras, vec3(factor[4]), cameras);
+    c = hasC ? c : ZERO_COL;
+    d = hasD ? d : ZERO_COL;
+    a = hasA ? a : ZERO_COL;
+    b = hasB ? b : ZERO_COL;
+    old = hasOld ? old : ZERO_COL;
+    next = hasNext ? next : ZERO_COL;
+
+    PRECISE_COL COL4 cd = fma(c - d, COL4(COL_C(factor[0])), d);
+    PRECISE_COL COL4 ab = fma(a - b, COL4(COL_C(factor[2])), b);
+    PRECISE_COL COL4 projections = fma(cd - ab, COL4(COL_C(factor[1])), ab);
+    PRECISE_COL COL4 cameras = fma(old - next, COL4(COL_C(factor[3])), next);
+    PRECISE_COL COL4 result = fma(projections - cameras, COL4(COL_C(factor[4])), cameras);
 #if HUDLESS
-    vec3 scene = texelFetch(hudTex[hudlessIdx], p, 0).rgb;
-    vec3 shown = texelFetch(hudTex[backIdx], p, 0).rgb;
-    float uiD = clamp(length(scene - shown) * 20.0, 0.0, 1.0);
-    float uiS = uiD * uiD * (3.0 - 2.0 * uiD);
-    result = shown + (1.0 - uiS) * (result - scene);
+    COL4 scene = FETCH_COL(hudTex[hudlessIdx], p);
+    COL4 shown = FETCH_COL(hudTex[backIdx], p);
+    float uiD = clamp(length(vec3(scene.rgb) - vec3(shown.rgb)) * 20.0, 0.0, 1.0);
+    COL1 uiS = COL_C(uiD * uiD * (3.0 - 2.0 * uiD));
+    result = shown + (COL_C(1.0) - uiS) * (result - scene);
 #endif
 #if TO_SCRGB
     vec3 pq = clamp(result, 0.0, 1.0);
     vec3 v = exp2(log2(pq) * (1.0 / 78.84375));
     vec3 lin = exp2(log2(max(v - 0.8359375, 0.0) / (18.8515625 - 18.6875 * v)) * (1.0 / 0.1593017578125));
-    result = vec3(
+    return vec3(
         dot(vec3(1.660491002, -0.587641139, -0.072849863), lin),
         dot(vec3(-0.124550475, 1.132899897, -0.008349422), lin),
         dot(vec3(-0.018150763, -0.100578898, 1.118729661), lin)
     ) * (10000.0 / 80.0);
+#else
+    return f16vec4(result.rgb, 1.0hf);
 #endif
-    return result;
 }
 
 #define InputTile coopmat<int8_t,gl_ScopeSubgroup,16,16,gl_MatrixUseB>
@@ -286,7 +320,11 @@ void main() {
         [[dont_unroll]] for (uint phase = 0u; phase < 4u; phase++) {
             ivec2 xy = fullBase + ivec2(phase & 1u, phase >> 1);
             if (xy.x < int(2 * width) && xy.y < int(2 * height))
+#if TO_SCRGB
                 imageStore(destination, xy, vec4(color(xy, phase, myVal), 1.0));
+#else
+                imageStore(destination, xy, vec4(color(xy, phase, myVal)));
+#endif
         }
     }
 }

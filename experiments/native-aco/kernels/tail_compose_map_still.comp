@@ -76,25 +76,51 @@ layout(set = 6, binding = 0) uniform texture2D camera0;
 layout(set = 6, binding = 1) uniform sampler linearClamp;
 layout(set = 7, binding = 0) uniform texture2D camera1;
 
+#if TO_SCRGB
+// Keep 16-bit linear HDR scRGB in full FP32 (PQ decode amplifies 0.5-ULP FP16 rounding in highlights).
+#define COL4 vec3
+#define COL3 vec3
+#define COL1 float
+#define ZERO_COL4 vec3(0.0)
+#define ZERO_COL3 vec3(0.0)
+#define COL_C(x) (x)
+#define SAMPLE_COL4(tex, uv) textureLod(sampler2D(tex, linearClamp), uv, 0.0).rgb
+#define FETCH_COL4(tex, p) texelFetch(tex, p, 0).rgb
+#define SAMPLE_COL3(tex, uv) textureLod(sampler2D(tex, linearClamp), uv, 0.0).rgb
+#define PRECISE_COL precise
+#else
+// Use packed FP16 (d16 sample/load/store + v_pk_fma_f16) for 8/10-bit SDR/HDR10 (~72.3 dB PSNR, <=2/1023).
+#define COL4 f16vec4
+#define COL3 f16vec3
+#define COL1 float16_t
+#define ZERO_COL4 f16vec4(0.0hf)
+#define ZERO_COL3 f16vec3(0.0hf)
+#define COL_C(x) float16_t(x)
+#define SAMPLE_COL4(tex, uv) f16vec4(textureLod(sampler2D(tex, linearClamp), uv, 0.0))
+#define FETCH_COL4(tex, p) f16vec4(texelFetch(tex, p, 0))
+#define SAMPLE_COL3(tex, uv) f16vec3(textureLod(sampler2D(tex, linearClamp), uv, 0.0).rgb)
+#define PRECISE_COL
+#endif
+
 const uint Interface = 1u;
 const uint Outside = 2u;
 const int Both = -1;
-const vec3 HeldColor = vec3(0.0, 0.6, 0.1);
-const vec3 MarkedColor = vec3(0.6, 0.5, 0.0);
-const vec3 SparedColor = vec3(0.0, 0.25, 0.6);
-const vec3 PanelColorConst = vec3(0.5, 0.0, 0.6);
+const COL3 HeldColor = COL3(COL_C(0.0), COL_C(0.6), COL_C(0.1));
+const COL3 MarkedColor = COL3(COL_C(0.6), COL_C(0.5), COL_C(0.0));
+const COL3 SparedColor = COL3(COL_C(0.0), COL_C(0.25), COL_C(0.6));
+const COL3 PanelColorConst = COL3(COL_C(0.5), COL_C(0.0), COL_C(0.6));
 
 vec4 readFlow(uint x, uint y) {
     uvec2 v = flows.data[flowWidth * y + x];
     return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y));
 }
 
-vec3 FromPrevious(vec2 position) {
-    return textureLod(sampler2D(camera0, linearClamp), position * previousTexel, 0.0).rgb;
+COL3 FromPrevious(vec2 position) {
+    return SAMPLE_COL3(camera0, position * previousTexel);
 }
 
-vec3 FromNext(vec2 position) {
-    return textureLod(sampler2D(camera1, linearClamp), position * nextTexel, 0.0).rgb;
+COL3 FromNext(vec2 position) {
+    return SAMPLE_COL3(camera1, position * nextTexel);
 }
 
 float Weight(uvec4 val, uint phase, uint k) {
@@ -124,14 +150,14 @@ uvec2 PlaceAt(vec2 position, uvec2 outSize, uint stillCols, uint panelCols, uint
     return uvec2(bit, panel);
 }
 
-float Through(uint panel) { return (float((panel >> 24u) & 127u) - 1.0) / 126.0; }
-vec3 PanelRgb(uint panel) { return vec3(uvec3(panel, panel >> 8u, panel >> 16u) & 255u) / 255.0; }
+COL1 Through(uint panel) { return COL_C((float((panel >> 24u) & 127u) - 1.0) / 126.0); }
+COL3 PanelRgb(uint panel) { return COL3(vec3(uvec3(panel, panel >> 8u, panel >> 16u) & 255u) / 255.0); }
 bool PanelOn(uint panel) { return (panel >> 31u) != 0u && ((panel >> 24u) & 127u) != 0u; }
 bool PanelUnsure(uint panel) { return panel != 0u && !PanelOn(panel) && ((panel >> 31u) != 0u || ((panel >> 24u) & 127u) >= 33u); }
 
-vec3 Behind(uint panel, vec3 shown) {
+COL3 Behind(uint panel, COL3 shown) {
     if (PanelOn(panel))
-        shown = clamp((shown - PanelRgb(panel)) / Through(panel), 0.0, 1.0);
+        shown = clamp((shown - PanelRgb(panel)) / Through(panel), COL_C(0.0), COL_C(1.0));
     return shown;
 }
 
@@ -139,20 +165,20 @@ uint Blocked(uvec2 place) {
     return (place.y != 0u && !PanelUnsure(place.y)) ? Interface : place.x;
 }
 
-float Foreign(uint panel, vec3 shown) {
-    vec3 pc = PanelRgb(panel);
-    vec3 over = max(pc - shown, shown - pc - vec3(Through(panel)));
-    return smoothstep(0.02, 0.08, max(max(over.x, over.y), over.z));
+COL1 Foreign(uint panel, COL3 shown) {
+    COL3 pc = PanelRgb(panel);
+    COL3 over = max(pc - shown, shown - pc - COL3(Through(panel)));
+    return smoothstep(COL_C(0.02), COL_C(0.08), max(max(over.x, over.y), over.z));
 }
 
 int Take(uint atPrevious, uint atNext) {
     return (atPrevious + atNext == Interface) ? (atPrevious == 0u ? 1 : 0) : Both;
 }
 
-float Held(vec3 a, vec3 b, float strength) {
-    vec3 differs = abs(a - b);
-    float most = max(max(differs.x, differs.y), differs.z) / max(strength, 1.0);
-    return min(strength, 1.0) * (1.0 - smoothstep(6.0 / 255.0, 16.0 / 255.0, most));
+COL1 Held(COL3 a, COL3 b, COL1 strength) {
+    COL3 differs = abs(a - b);
+    COL1 most = max(max(differs.x, differs.y), differs.z) / max(strength, COL_C(1.0));
+    return min(strength, COL_C(1.0)) * (COL_C(1.0) - smoothstep(COL_C(6.0 / 255.0), COL_C(16.0 / 255.0), most));
 }
 
 uint Settle(uint here, uint there) {
@@ -164,20 +190,20 @@ float Towards(int take, float share, float strength) {
     return take == Both ? share : (take != 0 ? clamp(share * push, 0.0, 1.0) : 1.0 - clamp((1.0 - share) * push, 0.0, 1.0));
 }
 
-float Fits(int take, vec2 middle, uint here, vec2 atPrevious, vec2 atNext, uint panel0, uint panel1) {
-    vec3 a = Behind(here, FromPrevious(middle));
-    vec3 b = Behind(here, FromNext(middle));
-    vec3 other = take != 0 ? Behind(panel0, FromPrevious(atPrevious)) : Behind(panel1, FromNext(atNext));
-    vec3 off = max(min(a, b) - other, other - max(a, b));
-    return 1.0 - smoothstep(0.04, 0.12, max(max(off.x, off.y), off.z));
+COL1 Fits(int take, vec2 middle, uint here, vec2 atPrevious, vec2 atNext, uint panel0, uint panel1) {
+    COL3 a = Behind(here, FromPrevious(middle));
+    COL3 b = Behind(here, FromNext(middle));
+    COL3 other = take != 0 ? Behind(panel0, FromPrevious(atPrevious)) : Behind(panel1, FromNext(atNext));
+    COL3 off = max(min(a, b) - other, other - max(a, b));
+    return COL_C(1.0) - smoothstep(COL_C(0.04), COL_C(0.12), max(max(off.x, off.y), off.z));
 }
 
-void Means(vec2 position, out vec3 mean0, out vec3 mean1) {
+void Means(vec2 position, out COL3 mean0, out COL3 mean1) {
     vec2 at = floor(position * 0.25) * 4.0 + 2.0;
     mean0 = (FromPrevious(at + vec2(-1.0, -1.0)) + FromPrevious(at + vec2(1.0, -1.0)) +
-             FromPrevious(at + vec2(-1.0, 1.0)) + FromPrevious(at + vec2(1.0, 1.0))) * 0.25;
+             FromPrevious(at + vec2(-1.0, 1.0)) + FromPrevious(at + vec2(1.0, 1.0))) * COL_C(0.25);
     mean1 = (FromNext(at + vec2(-1.0, -1.0)) + FromNext(at + vec2(1.0, -1.0)) +
-             FromNext(at + vec2(-1.0, 1.0)) + FromNext(at + vec2(1.0, 1.0))) * 0.25;
+             FromNext(at + vec2(-1.0, 1.0)) + FromNext(at + vec2(1.0, 1.0))) * COL_C(0.25);
 }
 
 vec2 PickMotion(ivec2 p) {
@@ -208,20 +234,22 @@ vec2 PickMotion(ivec2 p) {
     return motion;
 }
 
-vec3 ToOutputColor(vec3 result) {
 #if TO_SCRGB
+vec4 ToOutputColor(vec3 result) {
     vec3 pq = clamp(result, 0.0, 1.0);
     vec3 v = exp2(log2(pq) * (1.0 / 78.84375));
     vec3 lin = exp2(log2(max(v - 0.8359375, 0.0) / (18.8515625 - 18.6875 * v)) * (1.0 / 0.1593017578125));
-    return vec3(
+    return vec4(vec3(
         dot(vec3(1.660491002, -0.587641139, -0.072849863), lin),
         dot(vec3(-0.124550475, 1.132899897, -0.008349422), lin),
         dot(vec3(-0.018150763, -0.100578898, 1.118729661), lin)
-    ) * (10000.0 / 80.0);
-#else
-    return result;
-#endif
+    ) * (10000.0 / 80.0), 1.0);
 }
+#else
+vec4 ToOutputColor(f16vec4 result) {
+    return vec4(f16vec4(result.rgb, 1.0hf));
+}
+#endif
 
 bool EscapesEmptyBox(vec2 q, vec2 boxMin, vec2 boxMax, vec2 fOut) {
     bool inScr = q.x >= 0.0 && q.y >= 0.0 && q.x < fOut.x && q.y < fOut.y;
@@ -251,20 +279,24 @@ bool composeQuadFast(ivec2 corner, uvec4 myVal, vec2 boxMin, vec2 boxMax) {
         float wFlow = w4 * (1.0 - w1);
         vec2 center = vec2(p) + 0.5;
 
-        vec3 c = vec3(0.0), d = vec3(0.0);
+        COL4 c, d;
+        bool hasC = wMV * w0 > EPS;
+        bool hasD = wMV * (1.0 - w0) > EPS;
         if (wMV > EPS) {
             vec2 mot = PickMotion(p);
             precise vec2 pos0 = center + (jitterDelta + back * mot) * toOutput;
             precise vec2 pos1 = center + (jitterDelta - mot) * toOutput;
             if (EscapesEmptyBox(pos0, boxMin, boxMax, fOut) || EscapesEmptyBox(pos1, boxMin, boxMax, fOut))
                 return false;
-            if (wMV * w0 > EPS)
-                c = textureLod(sampler2D(camera0, linearClamp), pos0 * previousTexel, 0.0).rgb;
-            if (wMV * (1.0 - w0) > EPS)
-                d = textureLod(sampler2D(camera1, linearClamp), pos1 * nextTexel, 0.0).rgb;
+            if (hasC)
+                c = SAMPLE_COL4(camera0, pos0 * previousTexel);
+            if (hasD)
+                d = SAMPLE_COL4(camera1, pos1 * nextTexel);
         }
 
-        vec3 a = vec3(0.0), b = vec3(0.0);
+        COL4 a, b;
+        bool hasA = wFlow * w2 > EPS;
+        bool hasB = wFlow * (1.0 - w2) > EPS;
         if (wFlow > EPS) {
             vec2 atf = flowRatio * vec2(p);
             uvec2 c0 = uvec2(floor(atf));
@@ -279,25 +311,34 @@ bool composeQuadFast(ivec2 corner, uvec4 myVal, vec2 boxMin, vec2 boxMax) {
             vec2 fpos1 = center + flowScale * along.zw;
             if (EscapesEmptyBox(fpos0, boxMin, boxMax, fOut) || EscapesEmptyBox(fpos1, boxMin, boxMax, fOut))
                 return false;
-            if (wFlow * w2 > EPS)
-                a = textureLod(sampler2D(camera0, linearClamp), fpos0 * previousTexel, 0.0).rgb;
-            if (wFlow * (1.0 - w2) > EPS)
-                b = textureLod(sampler2D(camera1, linearClamp), fpos1 * nextTexel, 0.0).rgb;
+            if (hasA)
+                a = SAMPLE_COL4(camera0, fpos0 * previousTexel);
+            if (hasB)
+                b = SAMPLE_COL4(camera1, fpos1 * nextTexel);
         }
 
-        vec3 cam0 = vec3(0.0), cam1 = vec3(0.0);
+        COL4 cam0, cam1;
+        bool hasCam0 = wStill * w3 > EPS;
+        bool hasCam1 = wStill * (1.0 - w3) > EPS;
         if (wStill > EPS) {
-            if (wStill * w3 > EPS) cam0 = texelFetch(camera0, p, 0).rgb;
-            if (wStill * (1.0 - w3) > EPS) cam1 = texelFetch(camera1, p, 0).rgb;
+            if (hasCam0) cam0 = FETCH_COL4(camera0, p);
+            if (hasCam1) cam1 = FETCH_COL4(camera1, p);
         }
 
-        precise vec3 mvCol = fma(c - d, vec3(w0), d);
-        precise vec3 flCol = fma(a - b, vec3(w2), b);
-        precise vec3 sceneCol = fma(mvCol - flCol, vec3(w1), flCol);
-        precise vec3 stCol = fma(cam0 - cam1, vec3(w3), cam1);
-        vec3 col = fma(sceneCol - stCol, vec3(w4), stCol);
+        c = hasC ? c : ZERO_COL4;
+        d = hasD ? d : ZERO_COL4;
+        a = hasA ? a : ZERO_COL4;
+        b = hasB ? b : ZERO_COL4;
+        cam0 = hasCam0 ? cam0 : ZERO_COL4;
+        cam1 = hasCam1 ? cam1 : ZERO_COL4;
 
-        imageStore(destination, p, vec4(ToOutputColor(col), 1.0));
+        PRECISE_COL COL4 mvCol = fma(c - d, COL4(COL_C(w0)), d);
+        PRECISE_COL COL4 flCol = fma(a - b, COL4(COL_C(w2)), b);
+        PRECISE_COL COL4 sceneCol = fma(mvCol - flCol, COL4(COL_C(w1)), flCol);
+        PRECISE_COL COL4 stCol = fma(cam0 - cam1, COL4(COL_C(w3)), cam1);
+        PRECISE_COL COL4 col = fma(sceneCol - stCol, COL4(COL_C(w4)), stCol);
+
+        imageStore(destination, p, ToOutputColor(col));
     }
     return true;
 }
@@ -314,10 +355,12 @@ void composeQuadStill(ivec2 corner, uvec4 myVal) {
     uint own = place.x;
     uint here = place.y;
     float strength = float((keepTail >> 8u) & 255u) * 0.01;
+    COL1 strengthH = COL_C(strength);
+    COL1 timeH = COL_C(time);
     bool overlay = ((keepTail >> 16u) & 1u) != 0u;
 
     if (PanelOn(here)) {
-        if (max(Foreign(here, FromPrevious(middle)), Foreign(here, FromNext(middle))) > 0.5)
+        if (max(Foreign(here, FromPrevious(middle)), Foreign(here, FromNext(middle))) > COL_C(0.5))
             here = 1u << 31u;
     }
 
@@ -332,7 +375,7 @@ void composeQuadStill(ivec2 corner, uvec4 myVal) {
     bool lifted = (panel0 | panel1) != 0u;
     float swap = strength;
     if (take != Both && (take != 0 ? panel1 == 0u : panel0 == 0u))
-        swap *= Fits(take, middle, here, from0, from1, panel0, panel1);
+        swap *= float(Fits(take, middle, here, from0, from1, panel0, panel1));
     bool spared = lifted || (take != Both && swap > 0.5 * strength);
 
     // Flow UI classification (quad-level)
@@ -346,11 +389,11 @@ void composeQuadStill(ivec2 corner, uvec4 myVal) {
     uint panelFlow1 = Settle(here, placeFlow1.y);
     float swapFlow = strength;
     if (takeFlow != Both && (takeFlow != 0 ? panelFlow1 == 0u : panelFlow0 == 0u))
-        swapFlow *= Fits(takeFlow, middle, here, alongQ.xy, alongQ.zw, panelFlow0, panelFlow1);
+        swapFlow *= float(Fits(takeFlow, middle, here, alongQ.xy, alongQ.zw, panelFlow0, panelFlow1));
     spared = spared || (takeFlow != Both && swapFlow > 0.5 * strength);
     bool flowLifted = (panelFlow0 | panelFlow1) != 0u;
 
-    vec3 mean0 = vec3(0.0), mean1 = vec3(0.0);
+    COL3 mean0 = ZERO_COL3, mean1 = ZERO_COL3;
     bool onHere = PanelOn(here);
     if (onHere)
         Means(middle, mean0, mean1);
@@ -373,25 +416,30 @@ void composeQuadStill(ivec2 corner, uvec4 myVal) {
         vec2 center = vec2(p) + 0.5;
 
         // MV warps
-        vec3 c = vec3(0.0), d = vec3(0.0);
+        COL4 c, d;
+        float mvGate = onHere ? w1 : wMV;
+        bool hasC = mvGate * w0 > EPS;
+        bool hasD = mvGate * (1.0 - w0) > EPS;
         if (wMV > EPS || onHere) {
             vec2 mot = (phase == 0u) ? m0 : PickMotion(p);
-            if ((onHere ? w1 : wMV) * w0 > EPS) {
+            if (hasC) {
                 precise vec2 way0 = back * mot;
                 precise vec2 uv0 = (center + (jitterDelta + way0) * toOutput) * previousTexel;
-                c = textureLod(sampler2D(camera0, linearClamp), uv0, 0.0).rgb;
-                if (lifted) c = Behind(panel0, c);
+                c = SAMPLE_COL4(camera0, uv0);
+                if (lifted) c.rgb = Behind(panel0, c.rgb);
             }
-            if ((onHere ? w1 : wMV) * (1.0 - w0) > EPS) {
+            if (hasD) {
                 precise vec2 uv1 = (center + (jitterDelta - mot) * toOutput) * nextTexel;
-                d = textureLod(sampler2D(camera1, linearClamp), uv1, 0.0).rgb;
-                if (lifted) d = Behind(panel1, d);
+                d = SAMPLE_COL4(camera1, uv1);
+                if (lifted) d.rgb = Behind(panel1, d.rgb);
             }
         }
-        precise vec3 mvCol = fma(c - d, vec3(w0), d);
 
         // Flow warps
-        vec3 a = vec3(0.0), b = vec3(0.0);
+        COL4 a, b;
+        float flGate = onHere ? (1.0 - w1) : wFlow;
+        bool hasA = flGate * w2 > EPS;
+        bool hasB = flGate * (1.0 - w2) > EPS;
         if (wFlow > EPS || (onHere && (1.0 - w1) > EPS)) {
             vec2 atf = flowRatio * vec2(p);
             uvec2 c0 = uvec2(floor(atf));
@@ -402,57 +450,72 @@ void composeQuadStill(ivec2 corner, uvec4 myVal) {
             vec4 f01 = readFlow(c0.x, c1.y);
             vec4 f11 = readFlow(c1.x, c1.y);
             precise vec4 along = fma(f11, vec4(fw.y * fw.x), fma(f01, vec4(fn.x * fw.y), fma(f10, vec4(fn.y * fw.x), f00 * (fn.y * fn.x))));
-            if ((onHere ? (1.0 - w1) : wFlow) * w2 > EPS) {
-                a = textureLod(sampler2D(camera0, linearClamp), (center + flowScale * along.xy) * previousTexel, 0.0).rgb;
-                if (flowLifted) a = Behind(panelFlow0, a);
+            if (hasA) {
+                a = SAMPLE_COL4(camera0, (center + flowScale * along.xy) * previousTexel);
+                if (flowLifted) a.rgb = Behind(panelFlow0, a.rgb);
             }
-            if ((onHere ? (1.0 - w1) : wFlow) * (1.0 - w2) > EPS) {
-                b = textureLod(sampler2D(camera1, linearClamp), (center + flowScale * along.zw) * nextTexel, 0.0).rgb;
-                if (flowLifted) b = Behind(panelFlow1, b);
+            if (hasB) {
+                b = SAMPLE_COL4(camera1, (center + flowScale * along.zw) * nextTexel);
+                if (flowLifted) b.rgb = Behind(panelFlow1, b.rgb);
             }
         }
-        precise vec3 flCol = fma(a - b, vec3(w2), b);
-        precise vec3 sceneCol = fma(mvCol - flCol, vec3(w1), flCol);
 
         // Unwarped cameras (shared with panel / still UI composite)
         bool needCameras = (wStill > EPS) || onHere || (own != 0u);
-        vec3 cam0 = vec3(0.0), cam1 = vec3(0.0);
+        COL4 cam0, cam1;
+        bool hasCam0 = onHere || own != 0u || wStill * w3 > EPS;
+        bool hasCam1 = onHere || own != 0u || wStill * (1.0 - w3) > EPS;
         if (needCameras) {
-            if (onHere || own != 0u || wStill * w3 > EPS) cam0 = texelFetch(camera0, p, 0).rgb;
-            if (onHere || own != 0u || wStill * (1.0 - w3) > EPS) cam1 = texelFetch(camera1, p, 0).rgb;
+            if (hasCam0) cam0 = FETCH_COL4(camera0, p);
+            if (hasCam1) cam1 = FETCH_COL4(camera1, p);
         }
-        precise vec3 stCol = fma(cam0 - cam1, vec3(w3), cam1);
-        vec3 col = fma(sceneCol - stCol, vec3(w4), stCol);
 
-        float heldVal = 0.0;
+        c = hasC ? c : ZERO_COL4;
+        d = hasD ? d : ZERO_COL4;
+        a = hasA ? a : ZERO_COL4;
+        b = hasB ? b : ZERO_COL4;
+        cam0 = hasCam0 ? cam0 : ZERO_COL4;
+        cam1 = hasCam1 ? cam1 : ZERO_COL4;
+
+        PRECISE_COL COL4 mvCol = fma(c - d, COL4(COL_C(w0)), d);
+        PRECISE_COL COL4 flCol = fma(a - b, COL4(COL_C(w2)), b);
+        PRECISE_COL COL4 sceneCol = fma(mvCol - flCol, COL4(COL_C(w1)), flCol);
+        PRECISE_COL COL4 stCol = fma(cam0 - cam1, COL4(COL_C(w3)), cam1);
+        PRECISE_COL COL3 col = fma(sceneCol.rgb - stCol.rgb, COL3(COL_C(w4)), stCol.rgb);
+
+        COL1 heldVal = COL_C(0.0);
         if (onHere) {
-            vec3 da = cam0 - mean0;
-            vec3 db = cam1 - mean1;
-            vec3 detail = vec3(
-                (da.x * db.x > 0.0) ? sign(da.x) * min(abs(da.x), abs(db.x)) : 0.0,
-                (da.y * db.y > 0.0) ? sign(da.y) * min(abs(da.y), abs(db.y)) : 0.0,
-                (da.z * db.z > 0.0) ? sign(da.z) * min(abs(da.z), abs(db.z)) : 0.0
+            COL3 da = cam0.rgb - mean0;
+            COL3 db = cam1.rgb - mean1;
+            COL3 detail = COL3(
+                (da.x * db.x > COL_C(0.0)) ? sign(da.x) * min(abs(da.x), abs(db.x)) : COL_C(0.0),
+                (da.y * db.y > COL_C(0.0)) ? sign(da.y) * min(abs(da.y), abs(db.y)) : COL_C(0.0),
+                (da.z * db.z > COL_C(0.0)) ? sign(da.z) * min(abs(da.z), abs(db.z)) : COL_C(0.0)
             );
-            vec3 whole = clamp(PanelRgb(here) + Through(here) * sceneCol + detail, 0.0, 1.0);
-            vec3 kept = mix(cam0, cam1, time);
-            vec3 sharp = abs(detail);
-            vec3 off = abs(whole - kept);
-            float foreign = max(Foreign(here, cam0), Foreign(here, cam1));
-            float solid = Held(cam0, cam1, strength) * max(own != 0u ? foreign : 0.0,
-                max(smoothstep(0.03, 0.1, max(max(sharp.x, sharp.y), sharp.z)),
-                    1.0 - smoothstep(0.04, 0.12, max(max(off.x, off.y), off.z))));
-            col = mix(col, mix(whole, kept, max(solid, foreign)), min(strength, 1.0));
+            COL3 whole = clamp(PanelRgb(here) + Through(here) * sceneCol.rgb + detail, COL_C(0.0), COL_C(1.0));
+            COL3 kept = mix(cam0.rgb, cam1.rgb, timeH);
+            COL3 sharp = abs(detail);
+            COL3 off = abs(whole - kept);
+            COL1 foreign = max(Foreign(here, cam0.rgb), Foreign(here, cam1.rgb));
+            COL1 solid = Held(cam0.rgb, cam1.rgb, strengthH) * max(own != 0u ? foreign : COL_C(0.0),
+                max(smoothstep(COL_C(0.03), COL_C(0.1), max(max(sharp.x, sharp.y), sharp.z)),
+                    COL_C(1.0) - smoothstep(COL_C(0.04), COL_C(0.12), max(max(off.x, off.y), off.z))));
+            col = mix(col, mix(whole, kept, max(solid, foreign)), min(strengthH, COL_C(1.0)));
         } else if (own != 0u) {
-            heldVal = Held(cam0, cam1, strength);
-            col = mix(col, mix(cam0, cam1, time), heldVal);
+            heldVal = Held(cam0.rgb, cam1.rgb, strengthH);
+            col = mix(col, mix(cam0.rgb, cam1.rgb, timeH), heldVal);
         }
 
         if (overlay && (own != 0u || spared || onHere)) {
-            vec3 ov = onHere ? PanelColorConst : (own != 0u ? mix(MarkedColor, HeldColor, clamp(heldVal, 0.0, 1.0)) : SparedColor);
-            col = mix(col, ov, 0.55);
+            COL3 ov = onHere ? PanelColorConst : (own != 0u ? mix(MarkedColor, HeldColor, clamp(heldVal, COL_C(0.0), COL_C(1.0))) : SparedColor);
+            col = mix(col, ov, COL_C(0.55));
         }
 
-        imageStore(destination, p, vec4(ToOutputColor(col), 1.0));
+#if TO_SCRGB
+        imageStore(destination, p, ToOutputColor(col));
+#else
+        imageStore(destination, p, ToOutputColor(f16vec4(col, 1.0hf)));
+#endif
     }
 }
 
