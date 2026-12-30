@@ -48,6 +48,10 @@ layout(set = 6, binding = 1) uniform sampler linearClamp;
 layout(set = 7, binding = 0) uniform texture2D camera1;
 
 const float Apart = 6.0 / 255.0;
+const uint Count = 127u;
+const uint Pairs = 8u;
+const uint Kept = Pairs << 8u;
+const uint Moves = 1u << 12u;
 
 shared uint outerCount;
 
@@ -95,10 +99,10 @@ uint TileCount(ivec2 tile) {
     return still.words[TilesAt() + uint(tile.y * side8 + tile.x)];
 }
 
-bool Touched(vec2 position) {
+uint Near(vec2 position) {
     ivec2 low = ivec2(floor((position - 5.0 - vec2(centreFrom)) * 0.125));
     ivec2 high = ivec2(floor((position + 5.0 - vec2(centreFrom)) * 0.125));
-    return (TileCount(low) | TileCount(ivec2(high.x, low.y)) | TileCount(ivec2(low.x, high.y)) | TileCount(high)) != 0u;
+    return TileCount(low) | TileCount(ivec2(high.x, low.y)) | TileCount(ivec2(low.x, high.y)) | TileCount(high);
 }
 
 bool Usable(uint lix) {
@@ -114,7 +118,7 @@ bool Usable(uint lix) {
                  : edge == 1u ? ivec2(int(last), int(at))
                  : edge == 2u ? ivec2(int(last - at), int(last))
                               : ivec2(0, int(last - at));
-        uint c = TileCount(tc);
+        uint c = TileCount(tc) & Count;
         if (c != 0u)
             atomicAdd(outerCount, c);
     }
@@ -209,11 +213,12 @@ void main() {
     uvec2 texelOf = min(uvec2(flowRatio * vec2(corner)), flowSize - 1u);
     vec4 alongQ = middle.xyxy + flowScale * readFlow(texelOf.x, texelOf.y);
 
-    if (!(Touched(middle) ||
-          Touched(middle + (jitterDelta + back * m0) * toOutput) ||
-          Touched(middle + (jitterDelta - m0) * toOutput) ||
-          Touched(alongQ.xy) ||
-          Touched(alongQ.zw)))
+    uint near = Near(middle) |
+                Near(middle + (jitterDelta + back * m0) * toOutput) |
+                Near(middle + (jitterDelta - m0) * toOutput) |
+                Near(alongQ.xy) |
+                Near(alongQ.zw);
+    if ((near & Count) == 0u || (near & (Kept | Moves)) != 0u)
         return;
 
     uvec4 feat = texelFetch(features, ivec2(id), 0);

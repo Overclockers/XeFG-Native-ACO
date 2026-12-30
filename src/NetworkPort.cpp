@@ -5837,7 +5837,7 @@ namespace
 							const uint32_t bitmapCols = (columns + 7) / 8, bitmapRows = ((rows + 7) / 8) * 2;
 							const uint64_t baseWords = uint64_t(columns) * rows * 20 +
 								uint64_t((outW + 3) / 4) * ((outH + 3) / 4) * 8 +
-								uint64_t(side / 8) * (side / 8) + uint64_t(side) * side * 2;
+								uint64_t(side / 8) * (side / 8) * 6 + uint64_t(side) * side * 2;
 							const uint32_t bitmapAt = uint32_t((baseWords + 3) & ~3ull);
 							if (still)
 							{
@@ -5846,10 +5846,12 @@ namespace
 									Ready(stillDevice.Get(), { B(XeFGStillUi), B(XeFGStillUiKnown),
 										B(XeFGPanels), B(XeFGPanelsFound) }, "Cleaner UI") == Result::Done;
 								const uint64_t stillBytes = (uint64_t(bitmapAt) + uint64_t(bitmapCols) * bitmapRows) * 4;
-								if (still && (!port.stillUi || port.stillUi->GetDesc().Width < stillBytes))
+								if (still && (!port.stillUi || port.stillSize[0] != outW || port.stillSize[1] != outH ||
+									port.stillUi->GetDesc().Width < stillBytes))
 								{
 									Retire(port.stillUi);
 									port.stillUi = CreateBuffer(stillBytes);
+									port.stillSize[0] = outW, port.stillSize[1] = outH;
 									port.stillMade = port.centreMade = false;
 									still = port.stillUi != nullptr;
 								}
@@ -5860,7 +5862,8 @@ namespace
 							r.stillWait = runStill;
 							const UINT64 mapAddr = port.motionMap->GetGPUVirtualAddress();
 							const uint32_t addrWords[2] = { uint32_t(mapAddr), uint32_t(mapAddr >> 32) };
-							const uint32_t sameSizeWord = (*mapFeat)[49] | (r.quarters ? 2u : 0u);
+							r.sharperEdge = Plugin::options.sharperEdge;
+							const uint32_t sameSizeWord = (*mapFeat)[49] | (r.quarters ? 2u : 0u) | (r.sharperEdge ? 4u : 0u);
 							setConstants(r.list, b6Param, 2, addrWords, 14);
 							setConstants(r.list, b6Param, 1, &sameSizeWord, 49);
 							setPipelineState(r.list, mapPipe.pso.Get());
@@ -5873,7 +5876,8 @@ namespace
 								// Launch Cleaner UI detection after acoStemMap so the StemMap -> U-Net critical path is
 								// never stalled; targeted port.stillUi UAV barriers allow overlap with StemMap and U-Net.
 								auto stillConsts = *mapFeat;
-								stillConsts[49] |= (r.quarters ? 2u : 0u) | (r.stillUi.strength << 8) | ((port.stillTurn ^ 1) << 17);
+								stillConsts[49] |= (r.quarters ? 2u : 0u) | (r.sharperEdge ? 4u : 0u) |
+									(r.stillUi.strength << 8) | ((port.stillTurn ^ 1) << 17);
 								Timing::Enter(r.list, Timing::StillUi);
 								UsePass(r.list, K(XeFGStillUi));
 								setConstants(r.list, 0, 51, stillConsts.data(), 0);
@@ -5890,11 +5894,11 @@ namespace
 								dispatch(r.list, ((outW + 3) / 4 + 15) / 16, ((outH + 3) / 4 + 7) / 8, 1);
 
 								const auto& centre = r.stillUi.centre;
+								const uint32_t square[] = { outW, outH, centre.from[0], centre.from[1], side, centre.format };
 								if (centre.older && centre.newer && centre.side == side &&
 									port.acoCentreBlend.pso && port.acoCentreBlend.root &&
-									Ready(stillDevice.Get(), { B(XeFGCentre) }, "Cleaner UI's middle") == Result::Done)
+									Ready(stillDevice.Get(), { B(XeFGCentre), B(XeFGCentreSums), B(XeFGCentreMoves) }, "Cleaner UI's middle") == Result::Done)
 								{
-									const uint32_t square[] = { outW, outH, centre.from[0], centre.from[1], side, centre.format };
 									UsePass(r.list, K(XeFGCentre));
 									setConstants(r.list, 0, UINT(std::size(square)), square, 0);
 									setTable(r.list, 1, stillInputs[0]);
@@ -5919,6 +5923,14 @@ namespace
 								setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
 								dispatch(r.list, (columns + 7) / 8, (rows + 7) / 8, 1);
 
+								if (port.centreMade)
+								{
+									UsePass(r.list, K(XeFGCentreSums));
+									setConstants(r.list, 0, UINT(std::size(square)), square, 0);
+									setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
+									dispatch(r.list, (side / 8 + 7) / 8, (side / 8 + 7) / 8, 1);
+								}
+
 								UavBarrier(r.list, port.stillUi.Get());
 								const UINT64 stillVa = port.stillUi->GetGPUVirtualAddress();
 								const UINT grownArgs[8] = {
@@ -5932,7 +5944,15 @@ namespace
 								setPipelineState(r.list, port.acoStillUiGrown.pso.Get());
 								setConstants(r.list, 8, 8, grownArgs, 0);
 								dispatch(r.list, (columns + 7) / 8, (rows + 7) / 8, 1);
-								// Final stillUi UAV barrier is deferred to DispatchTailCompose (overlaps StillUiGrown with U-Net).
+
+								if (port.centreMade)
+								{
+									UsePass(r.list, K(XeFGCentreMoves));
+									setConstants(r.list, 0, UINT(std::size(square)), square, 0);
+									setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
+									dispatch(r.list, (side / 8 + 7) / 8, (side / 8 + 7) / 8, 1);
+								}
+								// Final stillUi UAV barrier is deferred to DispatchTailCompose (overlaps StillUiGrown/CentreMoves with U-Net).
 								Apply(r.list, r.rootSignature, r.pso, r.args);
 							}
 							else

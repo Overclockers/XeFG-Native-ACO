@@ -141,6 +141,8 @@ bool Dropped(vec2 motion, vec2 center, uvec2 pixel) {
     vec2 landing = abs((texel * 2.0) * (center - toOutput * motion) - 1.0);
 #endif
     float border = max(landing.x, landing.y);
+    if ((sameSize & 4u) != 0u)
+        return border > 1.0;
     bool dropped = false;
     if (border > 0.899) {
         vec2 here = abs((center * 2.0) * texel - 1.0);

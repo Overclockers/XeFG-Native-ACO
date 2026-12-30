@@ -172,7 +172,7 @@ void main() {
             vec2 own = abs(middle) - cells;
             float fade = clamp((max(own.x, own.y) - 0.8) * 5.0 + 0.25, 0.0, 1.0) * 0.099;
 
-            if (!(max(landing.x, landing.y) <= 0.898 + fade)) {
+            if (!(max(landing.x, landing.y) <= ((sameSize & 4u) != 0u ? 1.0 : 0.898 + fade))) {
                 more = uvec2(code, uint(picked.x) | (uint(picked.y) << 16));
                 code = Border;
             }
