@@ -1,0 +1,195 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_vote : require
+#extension GL_EXT_control_flow_attributes : require
+
+// Native ACO RDNA4 port of XeFGPanels.hlsl PASS == 1 (XeFGPanelsFound):
+// - Uses tail-compose-root (ID 757) with the exact same 8-DWORD push constants as still_ui_grown
+// - Fast workgroup-level skip for pure-scene tiles (~85-95% of screen exits with 0 anchor/neighbor VMEM reads)
+// - Lazy 6x6 LDS cache for build-35 Anchored() bit-counts (36 reads vs up to 1,600 per WG = 44x less VMEM)
+// - Lazy 10x10 LDS cache for 3x3 FoundAt neighbor scan (100 reads vs up to 576 per WG = 5.76x less VMEM)
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer StillBuf { uint words[]; };
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer StillBuf2 { uvec2 words[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer StillBuf4 { uvec4 words[]; };
+
+layout(push_constant, std430) uniform Args {
+    StillBuf still;   // DW 0..1: port.stillUi GPU VA
+    uint sizePacked;  // DW 2: outW | (outH << 16)
+    uint turn;        // DW 3: port.stillTurn (0 or 1)
+    uint pad0;        // DW 4
+    uint pad1;        // DW 5
+    uint pad2;        // DW 6
+    uint pad3;        // DW 7
+};
+
+const uint Good   = 1u << 16u;
+const uint Stays  = 1u << 17u;
+const uint Fills  = 1u << 18u;
+const uint Holds  = 1u << 19u;
+const uint Unsure = 1u << 20u;
+const uint Kept   = 1u << 21u;
+const uint AnyFlag = Good | Stays | Fills | Unsure | Kept;
+
+shared uint wgWave[2];
+shared uint anchorCounts[36];
+shared uvec2 foundTile[100];
+
+void Put(uvec2 id, uint before, uint word, uint panelBase, uint panelCols, uint stillCols) {
+    still.words[panelBase + panelCols * id.y + id.x] = word;
+    if ((before != 0u) != (word != 0u)) {
+        uint at = (stillCols * (id.y >> 2u) + (id.x >> 2u)) * 4u + 2u;
+        uint bit = 1u << (((id.y & 3u) * 4u) + (id.x & 3u));
+        if (word != 0u)
+            atomicOr(still.words[at], bit);
+        else
+            atomicAnd(still.words[at], ~bit);
+    }
+}
+
+void main() {
+    uint ix = gl_LocalInvocationIndex;
+    uint lx = ix & 7u;
+    uint ly = ix >> 3u;
+    uvec2 size = uvec2(sizePacked & 0xFFFFu, sizePacked >> 16u);
+    uvec2 cells = (size + 3u) >> 2u;
+    uvec2 stillCells = (size + 15u) >> 4u;
+
+    uint stillCount = stillCells.x * stillCells.y;
+    uint panelBase = stillCount * 20u;
+    uint numCells = cells.x * cells.y;
+    uint foundBase2 = (panelBase >> 1u) + numCells * 3u;
+
+    uvec2 wgOrigin = uvec2((gl_WorkGroupID.x * 2u + ((gl_WorkGroupID.y + turn) & 1u)) * 8u, gl_WorkGroupID.y * 8u);
+    uvec2 id = wgOrigin + uvec2(lx, ly);
+    bool inBounds = all(lessThan(id, cells));
+
+    StillBuf2 still2 = StillBuf2(uint64_t(still));
+    uvec2 own = uvec2(0u);
+    uint before = 0u;
+    if (inBounds) {
+        uint cell = cells.x * id.y + id.x;
+        own = still2.words[foundBase2 + cell];
+        before = still.words[panelBase + cell];
+    }
+
+    bool activeThread = inBounds && (before != 0u || (own.y & AnyFlag) != 0u);
+    bool waveAny = subgroupAny(activeThread);
+    if (gl_SubgroupInvocationID == 0u)
+        wgWave[gl_SubgroupID] = waveAny ? 1u : 0u;
+    barrier();
+
+    if ((wgWave[0] | wgWave[1]) == 0u)
+        return;
+
+    // Populate lazy 6x6 Anchored() StillUi bit-counts + 10x10 FoundAt cache in one barrier
+    if (ix < 36u) {
+        ivec2 baseStill = ivec2(wgOrigin >> 2u) - 2;
+        int ax = baseStill.x + int(ix % 6u);
+        int ay = baseStill.y + int(ix / 6u);
+        uint cnt = 0u;
+        if (ax >= 0 && ay >= 0 && ax < int(stillCells.x) && ay < int(stillCells.y)) {
+            StillBuf4 still4 = StillBuf4(uint64_t(still));
+            uvec2 quads = still4.words[stillCount * (1u + (turn ^ 1u)) + uint(ay) * stillCells.x + uint(ax)].xy;
+            cnt = uint(bitCount(quads.x) + bitCount(quads.y));
+        }
+        anchorCounts[ix] = cnt;
+    }
+
+    ivec2 tileOrigin = ivec2(wgOrigin) - 1;
+    for (uint i = ix; i < 100u; i += 64u) {
+        int fx = tileOrigin.x + int(i % 10u);
+        int fy = tileOrigin.y + int(i / 10u);
+        if (fx >= 0 && fy >= 0 && fx < int(cells.x) && fy < int(cells.y))
+            foundTile[i] = still2.words[foundBase2 + uint(fy) * cells.x + uint(fx)];
+        else
+            foundTile[i] = uvec2(0u);
+    }
+    barrier();
+
+    if (!activeThread)
+        return;
+
+    // Anchored(id): 5x5 sum directly from 6x6 LDS cache (0 VMEM reads)
+    uint ax0 = lx >> 2u;
+    uint ay0 = ly >> 2u;
+    uint anchorSum = 0u;
+    [[unroll]] for (uint dy = 0u; dy < 5u; dy++) {
+        uint rowBase = (ay0 + dy) * 6u + ax0;
+        anchorSum += anchorCounts[rowBase + 0u]
+                   + anchorCounts[rowBase + 1u]
+                   + anchorCounts[rowBase + 2u]
+                   + anchorCounts[rowBase + 3u]
+                   + anchorCounts[rowBase + 4u];
+    }
+    if (anchorSum < 8u) {
+        Put(id, before, 0u, panelBase, cells.x, stillCells.x);
+        return;
+    }
+
+    float through = unpackHalf2x16(own.y).x;
+    uint good = 0u, known = 0u, beside8 = 0u, panels = 0u, hold = 0u;
+    float sum = 0.0, sum8 = 0.0;
+    vec3 color8 = vec3(0.0);
+    vec3 ownColor = vec3(uvec3(own.x, own.x >> 8u, own.x >> 16u) & 255u) / 255.0;
+    vec4 alike = vec4(0.0);
+    float alikes = 0.0;
+
+    uint baseIdx = ly * 10u + lx;
+    [[unroll]] for (uint i = 0u; i < 9u; i++) {
+        uvec2 words = foundTile[baseIdx + (i / 3u) * 10u + (i % 3u)];
+        uint found = words.y;
+        float fThrough = unpackHalf2x16(found).x;
+        bool isGood = (found & Good) != 0u;
+        bool isGS = (found & (Good | Stays)) != 0u;
+        bool isGSK = (found & (Good | Stays | Kept)) != 0u;
+
+        good += isGood ? 1u : 0u;
+        known += isGS ? 1u : 0u;
+        sum += isGS ? fThrough : 0.0;
+        panels += isGSK ? 1u : 0u;
+        hold += (isGSK && (found & Holds) != 0u) ? 1u : 0u;
+
+        vec4 there = vec4(vec3(uvec3(words.x, words.x >> 8u, words.x >> 16u) & 255u) / 255.0, fThrough);
+        vec4 differs = abs(there - vec4(ownColor, through));
+        if (isGSK && max(max(differs.x, differs.y), differs.z) < 0.05 && differs.w < 0.12) {
+            alike += there;
+            alikes += 1.0;
+        }
+        if (i != 4u && isGSK && there.w >= 0.26) {
+            beside8 += 1u;
+            sum8 += there.w;
+            color8 += there.rgb;
+        }
+    }
+
+    bool is = (((own.y & Good) != 0u) && good >= 5u) || ((own.y & Stays) != 0u) ||
+              (((own.y & Fills) != 0u) && known >= 4u && abs(sum / float(max(known, 1u)) - through) < 0.15);
+    bool together = hold * 4u >= panels * 3u && panels >= 4u;
+
+    if (!is && ((own.y & Unsure) != 0u) && beside8 >= 5u) {
+        uvec3 bytes = uvec3(color8 / float(beside8) * 255.0 + 0.5);
+        uint outWord = bytes.x | (bytes.y << 8u) | (bytes.z << 16u)
+                     | (uint(1.5 + sum8 / float(beside8) * 126.0) << 24u)
+                     | (together ? (1u << 31u) : 0u);
+        Put(id, before, outWord, panelBase, cells.x, stillCells.x);
+        return;
+    }
+
+    bool holds = together && ((before >> 31u) != 0u || ((before >> 24u) & 127u) == 0u);
+    vec4 mean = alikes > 0.0 ? alike / alikes : vec4(ownColor, through);
+    uvec3 rounded = uvec3(mean.rgb * 255.0 + 0.5);
+    uint word = is ? (rounded.x | (rounded.y << 8u) | (rounded.z << 16u)
+                    | (uint(1.5 + clamp(mean.w, 0.0, 1.0) * 126.0) << 24u)) : 0u;
+    bool clear = is && holds && mean.w >= 0.26;
+    uint finalWord = clear ? (word | (1u << 31u))
+                   : (is && mean.w >= 0.26) ? word
+                   : (!is && ((own.y & Unsure) != 0u)) ? (1u << 31u)
+                   : word;
+    Put(id, before, finalWord, panelBase, cells.x, stillCells.x);
+}

@@ -952,6 +952,7 @@ namespace
 		NativeAco::Pipeline tailCompose, tailCompose1440;
 		NativeAco::Pipeline pairFeature, pairTail, pairCompose, mapTail, mapTailHudless, mapTailScrgb, mapTailHudlessScrgb;
 		NativeAco::Pipeline mapTailStill, mapTailStillScrgb, acoCentreBlend, acoStillUiGrown;
+		NativeAco::Pipeline acoStillUiDetect, acoPanelsDetect, acoStillUiKnown, acoPanelsFound;
 		uint32_t stillBitmapAt = 0;
 		NativeAco::Pipeline acoMotionMap, acoMotionMapForward, acoMotionMapJitter;
 		NativeAco::Pipeline acoStemMap, acoStemMapPq, acoStemMapJitter, acoStemMapPqJitter;
@@ -5769,6 +5770,10 @@ namespace
 					port.mapTailStillScrgb = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_TAIL_MAP_STILL_SCRGB, 128, 1);
 					port.acoCentreBlend = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_CENTRE_BLEND, 64, 1);
 					port.acoStillUiGrown = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_STILL_UI_GROWN, 64, 1);
+					port.acoStillUiDetect = NativeAco::Import(device.Get(), 0, ID_ACO_STILL_UI_DETECT, 8, 8);
+					port.acoPanelsDetect = NativeAco::Import(device.Get(), 0, ID_ACO_PANELS_DETECT, 8, 8);
+					port.acoStillUiKnown = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_STILL_UI_KNOWN, 64, 1);
+					port.acoPanelsFound = NativeAco::Import(device.Get(), ID_ACO_TAIL_COMPOSE_ROOT, ID_ACO_PANELS_FOUND, 64, 1);
 					port.acoMotionMap = NativeAco::Import(device.Get(), 0, ID_ACO_MOTION_MAP_NOEDGE, 16, 16);
 					port.acoMotionMapForward = NativeAco::Import(device.Get(), 0, ID_ACO_MOTION_MAP_NOEDGE_FORWARD, 16, 16);
 					port.acoMotionMapJitter = NativeAco::Import(device.Get(), 0, ID_ACO_MOTION_MAP_NOEDGE_JITTER, 16, 16);
@@ -5839,12 +5844,15 @@ namespace
 								uint64_t((outW + 3) / 4) * ((outH + 3) / 4) * 8 +
 								uint64_t(side / 8) * (side / 8) * 6 + uint64_t(side) * side * 2;
 							const uint32_t bitmapAt = uint32_t((baseWords + 3) & ~3ull);
+							const bool acoDetectReady = port.acoStillUiDetect.pso && port.acoPanelsDetect.pso &&
+								port.acoStillUiKnown.pso && port.acoStillUiKnown.root &&
+								port.acoPanelsFound.pso && port.acoPanelsFound.root;
 							if (still)
 							{
 								still = SUCCEEDED(r.list->GetDevice(IID_PPV_ARGS(&stillDevice))) &&
 									stillInputs[0].ptr && stillInputs[1].ptr && stillInputs[2].ptr &&
-									Ready(stillDevice.Get(), { B(XeFGStillUi), B(XeFGStillUiKnown),
-										B(XeFGPanels), B(XeFGPanelsFound) }, "Cleaner UI") == Result::Done;
+									(acoDetectReady || Ready(stillDevice.Get(), { B(XeFGStillUi), B(XeFGStillUiKnown),
+										B(XeFGPanels), B(XeFGPanelsFound) }, "Cleaner UI") == Result::Done);
 								const uint64_t stillBytes = (uint64_t(bitmapAt) + uint64_t(bitmapCols) * bitmapRows) * 4;
 								if (still && (!port.stillUi || port.stillSize[0] != outW || port.stillSize[1] != outH ||
 									port.stillUi->GetDesc().Width < stillBytes))
@@ -5875,23 +5883,40 @@ namespace
 							{
 								// Launch Cleaner UI detection after acoStemMap so the StemMap -> U-Net critical path is
 								// never stalled; targeted port.stillUi UAV barriers allow overlap with StemMap and U-Net.
-								auto stillConsts = *mapFeat;
-								stillConsts[49] |= (r.quarters ? 2u : 0u) | (r.sharperEdge ? 4u : 0u) |
+								const UINT64 stillVa = port.stillUi->GetGPUVirtualAddress();
+								const uint32_t stillAddrWords[2] = { uint32_t(stillVa), uint32_t(stillVa >> 32) };
+								const uint32_t stillSameSizeWord = sameSizeWord |
 									(r.stillUi.strength << 8) | ((port.stillTurn ^ 1) << 17);
+								const uint32_t panelColumns = (outW + 3) / 4, panelRows = (outH + 3) / 4;
 								Timing::Enter(r.list, Timing::StillUi);
-								UsePass(r.list, K(XeFGStillUi));
-								setConstants(r.list, 0, 51, stillConsts.data(), 0);
-								for (UINT i = 0; i < std::size(stillInputs); i++)
-									setTable(r.list, 1 + i, stillInputs[i]);
-								setUav(r.list, 1 + UINT(std::size(stillInputs)), port.stillUi->GetGPUVirtualAddress());
-								dispatch(r.list, (columns + 1) / 2, rows, 1);
+								if (acoDetectReady)
+								{
+									// Reuse the already-bound 783 stem root signature and descriptor tables (0 root-sig switches).
+									setConstants(r.list, b6Param, 2, stillAddrWords, 14);
+									setConstants(r.list, b6Param, 1, &stillSameSizeWord, 49);
+									setPipelineState(r.list, port.acoStillUiDetect.pso.Get());
+									dispatch(r.list, (columns + 1) / 2, rows, 1);
+									setPipelineState(r.list, port.acoPanelsDetect.pso.Get());
+									dispatch(r.list, (panelColumns + 15) / 16, (panelRows + 7) / 8, 1);
+								}
+								else
+								{
+									auto stillConsts = *mapFeat;
+									stillConsts[49] = stillSameSizeWord;
+									UsePass(r.list, K(XeFGStillUi));
+									setConstants(r.list, 0, 51, stillConsts.data(), 0);
+									for (UINT i = 0; i < std::size(stillInputs); i++)
+										setTable(r.list, 1 + i, stillInputs[i]);
+									setUav(r.list, 1 + UINT(std::size(stillInputs)), stillVa);
+									dispatch(r.list, (columns + 1) / 2, rows, 1);
 
-								UsePass(r.list, K(XeFGPanels));
-								setConstants(r.list, 0, 51, stillConsts.data(), 0);
-								for (UINT i = 0; i < std::size(stillInputs); i++)
-									setTable(r.list, 1 + i, stillInputs[i]);
-								setUav(r.list, 1 + UINT(std::size(stillInputs)), port.stillUi->GetGPUVirtualAddress());
-								dispatch(r.list, ((outW + 3) / 4 + 15) / 16, ((outH + 3) / 4 + 7) / 8, 1);
+									UsePass(r.list, K(XeFGPanels));
+									setConstants(r.list, 0, 51, stillConsts.data(), 0);
+									for (UINT i = 0; i < std::size(stillInputs); i++)
+										setTable(r.list, 1 + i, stillInputs[i]);
+									setUav(r.list, 1 + UINT(std::size(stillInputs)), stillVa);
+									dispatch(r.list, (panelColumns + 15) / 16, (panelRows + 7) / 8, 1);
+								}
 
 								const auto& centre = r.stillUi.centre;
 								const uint32_t square[] = { outW, outH, centre.from[0], centre.from[1], side, centre.format };
@@ -5905,51 +5930,65 @@ namespace
 									setTable(r.list, 2, stillInputs[1]);
 									setSrv(r.list, 3, centre.older->GetGPUVirtualAddress());
 									setSrv(r.list, 4, centre.newer->GetGPUVirtualAddress());
-									setUav(r.list, 5, port.stillUi->GetGPUVirtualAddress());
+									setUav(r.list, 5, stillVa);
 									dispatch(r.list, side / 8, side / 8, 1);
 									port.centreMade = true;
 								}
 
-								const uint32_t known[] = { outW, outH, port.stillTurn ^= 1 };
-								const uint32_t panelColumns = (outW + 3) / 4, panelRows = (outH + 3) / 4;
+								const uint32_t nextTurn = (port.stillTurn ^= 1);
+								const UINT stillPassArgs[8] = {
+									UINT(stillVa), UINT(stillVa >> 32),
+									outW | (outH << 16),
+									nextTurn,
+									bitmapAt,
+									0u, 0u, 0u,
+								};
 								UavBarrier(r.list, port.stillUi.Get());
-								UsePass(r.list, K(XeFGPanelsFound));
-								setConstants(r.list, 0, 3, known, 0);
-								setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
-								dispatch(r.list, (panelColumns + 15) / 16, (panelRows + 7) / 8, 1);
+								if (acoDetectReady)
+								{
+									setRootSignature(r.list, port.acoPanelsFound.root.Get());
+									setConstants(r.list, 8, 8, stillPassArgs, 0);
+									setPipelineState(r.list, port.acoPanelsFound.pso.Get());
+									dispatch(r.list, (panelColumns + 15) / 16, (panelRows + 7) / 8, 1);
+									setPipelineState(r.list, port.acoStillUiKnown.pso.Get());
+									dispatch(r.list, (columns + 7) / 8, (rows + 7) / 8, 1);
+								}
+								else
+								{
+									const uint32_t known[] = { outW, outH, nextTurn };
+									UsePass(r.list, K(XeFGPanelsFound));
+									setConstants(r.list, 0, 3, known, 0);
+									setUav(r.list, 1, stillVa);
+									dispatch(r.list, (panelColumns + 15) / 16, (panelRows + 7) / 8, 1);
 
-								UsePass(r.list, K(XeFGStillUiKnown));
-								setConstants(r.list, 0, 3, known, 0);
-								setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
-								dispatch(r.list, (columns + 7) / 8, (rows + 7) / 8, 1);
+									UsePass(r.list, K(XeFGStillUiKnown));
+									setConstants(r.list, 0, 3, known, 0);
+									setUav(r.list, 1, stillVa);
+									dispatch(r.list, (columns + 7) / 8, (rows + 7) / 8, 1);
+								}
 
 								if (port.centreMade)
 								{
 									UsePass(r.list, K(XeFGCentreSums));
 									setConstants(r.list, 0, UINT(std::size(square)), square, 0);
-									setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
+									setUav(r.list, 1, stillVa);
 									dispatch(r.list, (side / 8 + 7) / 8, (side / 8 + 7) / 8, 1);
 								}
 
 								UavBarrier(r.list, port.stillUi.Get());
-								const UINT64 stillVa = port.stillUi->GetGPUVirtualAddress();
-								const UINT grownArgs[8] = {
-									UINT(stillVa), UINT(stillVa >> 32),
-									outW | (outH << 16),
-									known[2],
-									bitmapAt,
-									0u, 0u, 0u,
-								};
-								setRootSignature(r.list, port.acoStillUiGrown.root.Get());
+								if (!acoDetectReady || port.centreMade)
+								{
+									setRootSignature(r.list, port.acoStillUiGrown.root.Get());
+									setConstants(r.list, 8, 8, stillPassArgs, 0);
+								}
 								setPipelineState(r.list, port.acoStillUiGrown.pso.Get());
-								setConstants(r.list, 8, 8, grownArgs, 0);
 								dispatch(r.list, (columns + 7) / 8, (rows + 7) / 8, 1);
 
 								if (port.centreMade)
 								{
 									UsePass(r.list, K(XeFGCentreMoves));
 									setConstants(r.list, 0, UINT(std::size(square)), square, 0);
-									setUav(r.list, 1, port.stillUi->GetGPUVirtualAddress());
+									setUav(r.list, 1, stillVa);
 									dispatch(r.list, (side / 8 + 7) / 8, (side / 8 + 7) / 8, 1);
 								}
 								// Final stillUi UAV barrier is deferred to DispatchTailCompose (overlaps StillUiGrown/CentreMoves with U-Net).

@@ -1,0 +1,217 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_EXT_control_flow_attributes : require
+
+// Native ACO RDNA4 Wave64 port of XeFGPanels.hlsl PASS == 0:
+// - Reuses the already-bound 783 stem root signature (zero root-sig/table rebinds after still_ui_detect)
+// - Batches independent initial loads (WayAt + 4-tap Mean(next) + PanelAt + MeansAt) in one VMEM clause
+// - Batches conditional source loads (WayAt(from) + 4-tap Mean(prev) + 5 PanelAt) in one VMEM clause
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 1, binding = 0) uniform texture2D previous;
+layout(set = 2, binding = 0) uniform texture2D next;
+layout(set = 3, binding = 0) uniform texture2D vectors;
+layout(set = 6, binding = 0) uniform sampler linearClamp;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer StillBuf { uint words[]; };
+layout(buffer_reference, std430, buffer_reference_align = 8) writeonly buffer StillBuf2 { uvec2 words[]; };
+
+layout(push_constant) uniform Constants {
+    uvec2 previousBase;
+    uvec2 previousSize;
+    uvec2 nextBase;
+    uvec2 nextSize;
+    uvec2 size;
+    vec2 texel;
+    ivec2 vectorSize;
+    uvec2 stillAddrWords; // pad0 (DWORDs 14..15): port.stillUi GPU VA
+    ivec2 splatSize;
+    vec2 vectorRatio;
+    vec2 vectorScale;
+    vec2 cellOffset;
+    vec2 pad1;
+    vec2 toOutput;
+    uvec2 clearFrom;
+    uvec2 clearTo;
+    ivec2 vectorBase;
+    ivec2 depthBase;
+    uvec2 flowSize;
+    uvec2 flowOutput;
+    vec2 pad2;
+    vec2 previousTexel;
+    vec2 nextTexel;
+    uint flowWidth;
+    float flowScale;
+    uint pq;
+    uint sameSize;
+    float time;
+};
+
+const uint Good   = 1u << 16u;
+const uint Stays  = 1u << 17u;
+const uint Fills  = 1u << 18u;
+const uint Holds  = 1u << 19u;
+const uint Unsure = 1u << 20u;
+const uint Kept   = 1u << 21u;
+
+const float Moves   = 4.0;
+const float Rate    = 0.12;
+const uint  Needed  = 6u;
+const float Changes = 0.035 * 0.035;
+const float Left    = 0.015 * 0.015;
+const float LeftOf  = 0.04;
+const float Most    = 0.75;
+const float Apart   = 0.05 * 0.05;
+const float Better  = 16.0;
+
+vec2 WayAt(vec2 position) {
+    ivec2 cell = clamp(ivec2(floor(texel * position * vec2(vectorSize) + cellOffset)), ivec2(0), vectorSize - 1);
+    return texelFetch(vectors, vectorBase + cell, 0).xy * vectorScale * toOutput / (1.0 - time);
+}
+
+vec3 MeanPrev(vec2 position) {
+    vec2 at = (position + vec2(previousBase)) * previousTexel;
+    vec3 c0 = textureLod(sampler2D(previous, linearClamp), at + vec2(-1.0, -1.0) * previousTexel, 0.0).rgb;
+    vec3 c1 = textureLod(sampler2D(previous, linearClamp), at + vec2( 1.0, -1.0) * previousTexel, 0.0).rgb;
+    vec3 c2 = textureLod(sampler2D(previous, linearClamp), at + vec2(-1.0,  1.0) * previousTexel, 0.0).rgb;
+    vec3 c3 = textureLod(sampler2D(previous, linearClamp), at + vec2( 1.0,  1.0) * previousTexel, 0.0).rgb;
+    return (c0 + c1 + c2 + c3) * 0.25;
+}
+
+vec3 MeanNext(vec2 position) {
+    vec2 at = (position + vec2(nextBase)) * nextTexel;
+    vec3 c0 = textureLod(sampler2D(next, linearClamp), at + vec2(-1.0, -1.0) * nextTexel, 0.0).rgb;
+    vec3 c1 = textureLod(sampler2D(next, linearClamp), at + vec2( 1.0, -1.0) * nextTexel, 0.0).rgb;
+    vec3 c2 = textureLod(sampler2D(next, linearClamp), at + vec2(-1.0,  1.0) * nextTexel, 0.0).rgb;
+    vec3 c3 = textureLod(sampler2D(next, linearClamp), at + vec2( 1.0,  1.0) * nextTexel, 0.0).rgb;
+    return (c0 + c1 + c2 + c3) * 0.25;
+}
+
+float Third(vec3 v) { return dot(v, vec3(1.0 / 3.0)); }
+float Largest(vec3 v) { return max(max(v.x, v.y), v.z); }
+uint Halves(float a, float b) { return packHalf2x16(vec2(a, b)); }
+
+void main() {
+    uvec2 id = uvec2((gl_WorkGroupID.x * 2u + ((gl_WorkGroupID.y + (sameSize >> 17u)) & 1u)) * 8u + gl_LocalInvocationID.x,
+                     gl_WorkGroupID.y * 8u + gl_LocalInvocationID.y);
+    uvec2 panelDims = (size + 3u) >> 2u;
+    if (any(greaterThanEqual(id, panelDims)))
+        return;
+
+    uint panelCols = panelDims.x;
+    uint numCells = panelDims.x * panelDims.y;
+    uint first = ((size.x + 15u) >> 4u) * ((size.y + 15u) >> 4u) * 20u;
+    uint cell = panelCols * id.y + id.x;
+    uint means = first + numCells + cell * 5u;
+
+    StillBuf still = StillBuf(packUint2x32(stillAddrWords));
+
+    vec2 at = vec2(id * 4u) + 2.0;
+
+    // Batch 1: issue all upfront independent loads together
+    vec2 way = WayAt(at);
+    vec3 shown = MeanNext(at);
+    uint own = still.words[first + cell];
+    uint mw0 = still.words[means + 0u];
+    uint mw1 = still.words[means + 1u];
+    uint mw2 = still.words[means + 2u];
+    uint mw3 = still.words[means + 3u];
+    uint mw4 = still.words[means + 4u];
+
+    vec2 from = at + way;
+    float more = max(float((sameSize >> 8u) & 255u) / 100.0, 1.0);
+
+    bool comes = dot(way, way) > Moves * Moves &&
+                 all(greaterThanEqual(from, vec2(2.0))) &&
+                 all(lessThanEqual(from, vec2(size) - 2.0));
+    vec3 scene = vec3(0.0);
+    if (comes) {
+        uvec2 low = uvec2(from - 1.9) >> 2u;
+        uvec2 high = min(uvec2(from + 1.9), size - 1u) >> 2u;
+        uvec2 middle = uvec2(from) >> 2u;
+
+        // Batch 2: issue WayAt(from) + 4-tap Mean(prev) + 5 PanelAt loads together
+        vec2 wayFrom = WayAt(from);
+        scene = MeanPrev(from);
+        uint a0 = still.words[first + panelCols * low.y  + low.x];
+        uint a1 = still.words[first + panelCols * low.y  + high.x];
+        uint a2 = still.words[first + panelCols * high.y + low.x];
+        uint a3 = still.words[first + panelCols * high.y + high.x];
+        uint there = still.words[first + panelCols * middle.y + middle.x];
+
+        vec2 differs = wayFrom - way;
+        comes = dot(differs, differs) < 0.64 * dot(way, way);
+
+        uvec4 through4 = (uvec4(a0, a1, a2, a3) >> 24u) & 127u;
+        comes = comes && !any(bvec4(
+            through4.x != 0u && through4.x < 33u,
+            through4.y != 0u && through4.y < 33u,
+            through4.z != 0u && through4.z < 33u,
+            through4.w != 0u && through4.w < 33u
+        ));
+
+        uint much = (there >> 24u) & 127u;
+        if (much >= 33u) {
+            vec3 tCol = vec3(uvec3(there, there >> 8u, there >> 16u) & 255u) / 255.0;
+            scene = clamp((scene - tCol) / ((float(much) - 1.0) / 126.0), 0.0, 1.0);
+        }
+    }
+
+    uint pairs = mw0 & 65535u;
+    float ofScene = unpackHalf2x16(mw0).y;
+    vec2 h1 = unpackHalf2x16(mw1);
+    float ofBoth = h1.x, ofShown = h1.y;
+    vec2 h2 = unpackHalf2x16(mw2);
+    vec2 h3 = unpackHalf2x16(mw3);
+    vec2 h4 = unpackHalf2x16(mw4);
+    vec3 meanScene = vec3(h2.x, h2.y, h3.x);
+    vec3 meanShown = vec3(h3.y, h4.x, h4.y);
+
+    if (comes) {
+        float share = max(Rate, 1.0 / float(pairs + 1u));
+        vec3 a = scene - meanScene;
+        vec3 b = shown - meanShown;
+        pairs = min(pairs + 1u, 255u);
+        meanScene += share * a;
+        meanShown += share * b;
+        ofScene = (1.0 - share) * (ofScene + share * Third(a * a));
+        ofBoth  = (1.0 - share) * (ofBoth  + share * Third(a * b));
+        ofShown = (1.0 - share) * (ofShown + share * Third(b * b));
+        still.words[means + 0u] = pairs | (packHalf2x16(vec2(ofScene, 0.0)) << 16u);
+        still.words[means + 1u] = Halves(ofBoth, ofShown);
+        still.words[means + 2u] = Halves(meanScene.x, meanScene.y);
+        still.words[means + 3u] = Halves(meanScene.z, meanShown.x);
+        still.words[means + 4u] = Halves(meanShown.y, meanShown.z);
+    }
+
+    float through = clamp(ofBoth / max(ofScene, 1e-5), 0.0, 1.0);
+    vec3 color = clamp(meanShown - through * meanScene, 0.0, 1.0);
+    vec3 offset = meanShown - meanScene;
+    float left = max(ofShown - ofBoth * ofBoth / max(ofScene, 1e-5), 0.0);
+    float limit = max(Left, LeftOf * ofScene) * more;
+    float plain = ofShown - 2.0 * ofBoth + ofScene + Third(offset * offset);
+    bool known = ((own >> 24u) & 127u) != 0u;
+    bool seen = pairs >= Needed;
+
+    uint found = packHalf2x16(vec2(through, 0.0)) & 65535u;
+    found |= (seen && ofScene > Changes && left < limit && through < Most && plain > Apart && plain > Better * left) ? Good : 0u;
+    found |= (known && left < 4.0 * limit && through < Most + 0.05 && plain > 0.5 * Apart) ? Stays : 0u;
+    found |= (seen && left < 9.0 * limit && plain > 0.5 * Apart) ? Fills : 0u;
+    found |= (Largest(max(color - shown, shown - color - vec3(through))) < 0.06 && left < limit) ? Holds : 0u;
+    found |= (seen && through < 0.85 && plain > 0.5 * Apart) ? Unsure : 0u;
+
+    uvec3 bytes = uvec3(color * 255.0 + 0.5);
+    uint word = bytes.x | (bytes.y << 8u) | (bytes.z << 16u);
+    if (known && ((found & Unsure) != 0u) && ((found & (Good | Stays)) == 0u)) {
+        word = own & 0xFFFFFFu;
+        found = (found & ~65535u) | (packHalf2x16(vec2((float((own >> 24u) & 127u) - 1.0) / 126.0, 0.0)) & 65535u) | Kept;
+    }
+
+    StillBuf2 still2 = StillBuf2(packUint2x32(stillAddrWords));
+    uint foundIdx2 = (first >> 1u) + numCells * 3u + cell;
+    still2.words[foundIdx2] = uvec2(word, found);
+}

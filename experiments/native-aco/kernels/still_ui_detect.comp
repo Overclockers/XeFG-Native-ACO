@@ -1,0 +1,149 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_EXT_control_flow_attributes : require
+
+// Native ACO RDNA4 Wave64 port of XeFGStillUi.hlsl PASS == 0:
+// - Reuses the already-bound 783 stem root signature (zero root-sig/table rebinds after acoStemMap)
+// - Runs 8x8 = 64 threads as a single Wave64: packs all 4 64-bit masks via subgroupBallot (0 LDS, 0 barriers)
+// - Batches independent motion vector and bilinear frame reads into single VMEM clauses
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 1, binding = 0) uniform texture2D previous;
+layout(set = 2, binding = 0) uniform texture2D next;
+layout(set = 3, binding = 0) uniform texture2D vectors;
+layout(set = 6, binding = 0) uniform sampler linearClamp;
+
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer StillBuf4 { uvec4 words[]; };
+
+layout(push_constant) uniform Constants {
+    uvec2 previousBase;
+    uvec2 previousSize;
+    uvec2 nextBase;
+    uvec2 nextSize;
+    uvec2 size;
+    vec2 texel;
+    ivec2 vectorSize;
+    uvec2 stillAddrWords; // pad0 (DWORDs 14..15): port.stillUi GPU VA
+    ivec2 splatSize;
+    vec2 vectorRatio;
+    vec2 vectorScale;
+    vec2 cellOffset;
+    vec2 pad1;
+    vec2 toOutput;
+    uvec2 clearFrom;
+    uvec2 clearTo;
+    ivec2 vectorBase;
+    ivec2 depthBase;
+    uvec2 flowSize;
+    uvec2 flowOutput;
+    vec2 pad2;
+    vec2 previousTexel;
+    vec2 nextTexel;
+    uint flowWidth;
+    float flowScale;
+    uint pq;
+    uint sameSize;
+    float time;
+};
+
+const float Moves = 1.5;
+const float Differs = 0.06;
+const float Clearly = 3.0;
+const float Same = 4.0 / 255.0;
+const float Detail = 0.04;
+
+const uint Shows = 1u;
+const uint Detailed = 2u;
+const uint Stays = 4u;
+const uint Moving = 8u;
+
+vec3 MeanPrev(vec2 position) {
+    return textureLod(sampler2D(previous, linearClamp), (position + vec2(previousBase)) * previousTexel, 0.0).rgb;
+}
+
+vec3 MeanNext(vec2 position) {
+    return textureLod(sampler2D(next, linearClamp), (position + vec2(nextBase)) * nextTexel, 0.0).rgb;
+}
+
+float Apart(vec3 a, vec3 b) {
+    vec3 d = abs(a - b);
+    return max(max(d.x, d.y), d.z);
+}
+
+vec2 WayAt(vec2 position) {
+    ivec2 cell = clamp(ivec2(floor(texel * position * vec2(vectorSize) + cellOffset)), ivec2(0), vectorSize - 1);
+    return texelFetch(vectors, vectorBase + cell, 0).xy * vectorScale * toOutput / (1.0 - time);
+}
+
+bool Inside(vec2 position) {
+    return all(greaterThanEqual(position, vec2(1.0))) && all(lessThanEqual(position, vec2(size) - 1.0));
+}
+
+void main() {
+    uvec2 own = uvec2(gl_WorkGroupID.x * 2u + ((gl_WorkGroupID.y + (sameSize >> 17u)) & 1u), gl_WorkGroupID.y);
+    uvec2 id = own * 8u + gl_LocalInvocationID.xy;
+    uint bits = 0u;
+
+    if (all(lessThan(id * 2u, size))) {
+        vec2 at = vec2(id * 2u) + 1.0;
+
+        // Batch 1: issue vector + both unwarped frame reads together
+        vec2 way = WayAt(at);
+        vec3 a = MeanPrev(at);
+        vec3 b = MeanNext(at);
+
+        float here = Apart(a, b);
+        float more = max(float((sameSize >> 8u) & 255u) / 100.0, 1.0);
+        bits = here < Same * more ? Stays : 0u;
+
+        float way2 = dot(way, way);
+        if (way2 > Moves * Moves) {
+            vec2 pWas = at + way;
+            vec2 pGoes = at - way;
+            bool wasInside = Inside(pWas);
+            bool goesInside = Inside(pGoes);
+
+            // Batch 2: issue both warped frame reads together
+            vec3 was = MeanPrev(pWas);
+            vec3 goes = MeanNext(pGoes);
+
+            float back = wasInside ? Apart(b, was) : 1.0;
+            float along = (wasInside || goesInside) ? min(back, goesInside ? Apart(a, goes) : 1.0) : 0.0;
+
+            bits = Moving | ((here > 1.5 / 255.0 && back < 0.5 * here) ? 0u : bits);
+
+            if (along * more > max(Differs, Clearly * here)) {
+                vec2 wWas = wasInside ? WayAt(pWas) : way;
+                vec2 wGoes = goesInside ? WayAt(pGoes) : way;
+                vec2 dWas = wWas - way;
+                vec2 dGoes = wGoes - way;
+                if ((!wasInside || dot(dWas, dWas) < 0.64 * way2) &&
+                    (!goesInside || dot(dGoes, dGoes) < 0.64 * way2)) {
+                    vec3 right = MeanNext(at + vec2(2.0, 0.0));
+                    vec3 below = MeanNext(at + vec2(0.0, 2.0));
+                    bits |= Shows | Stays | (max(Apart(b, right), Apart(b, below)) * more > max(Detail, 4.0 * here) ? Detailed : 0u);
+                }
+            }
+        }
+    }
+
+    // Single Wave64 hardware ballot: zero LDS, zero barriers
+    uvec2 mShows    = subgroupBallot((bits & Shows)    != 0u).xy;
+    uvec2 mDetailed = subgroupBallot((bits & Detailed) != 0u).xy;
+    uvec2 mStays    = subgroupBallot((bits & Stays)    != 0u).xy;
+    uvec2 mMoving   = subgroupBallot((bits & Moving)   != 0u).xy;
+
+    uvec2 cells = (size + 15u) >> 4u;
+    if (gl_SubgroupInvocationID == 0u && own.x < cells.x) {
+        StillBuf4 still4 = StillBuf4(packUint2x32(stillAddrWords));
+        uint idx4 = cells.x * cells.y * 3u + (cells.x * own.y + own.x) * 2u;
+        still4.words[idx4]      = uvec4(mShows, mDetailed);
+        still4.words[idx4 + 1u] = uvec4(mStays, mMoving);
+    }
+}

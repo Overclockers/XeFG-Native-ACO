@@ -1,0 +1,118 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_control_flow_attributes : require
+
+// Native ACO RDNA4 port of XeFGStillUi.hlsl PASS == 1 (XeFGStillUiKnown):
+// - Uses tail-compose-root (ID 757) with the exact same 8-DWORD push constants as still_ui_grown
+// - Caches 10x10 previous-turn known masks in LDS (eliminates uncached 9-tap VMEM reads in Grown())
+// - Uses 128-bit uvec4 loads/stores for state and seen planes
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer StillBuf4 { uvec4 words[]; };
+
+layout(push_constant, std430) uniform Args {
+    StillBuf4 still4; // DW 0..1: port.stillUi GPU VA
+    uint sizePacked;  // DW 2: outW | (outH << 16)
+    uint turn;        // DW 3: port.stillTurn (0 or 1; written plane)
+    uint pad0;        // DW 4
+    uint pad1;        // DW 5
+    uint pad2;        // DW 6
+    uint pad3;        // DW 7
+};
+
+shared uvec2 tile[100];
+
+void main() {
+    uint ix = gl_LocalInvocationIndex;
+    uvec2 size = uvec2(sizePacked & 0xFFFFu, sizePacked >> 16u);
+    uvec2 cells = (size + 15u) >> 4u;
+    uint cellCount = cells.x * cells.y;
+    uint prevBase4 = cellCount * (1u + (turn ^ 1u));
+    uint curBase4  = cellCount * (1u + turn);
+    uint seenBase4 = cellCount * 3u;
+
+    ivec2 wgOrigin = ivec2(gl_WorkGroupID.xy) * 8 - 1;
+    for (uint i = ix; i < 100u; i += 64u) {
+        int tx = int(i % 10u);
+        int ty = int(i / 10u);
+        int cx = wgOrigin.x + tx;
+        int cy = wgOrigin.y + ty;
+        if (cx >= 0 && cy >= 0 && cx < int(cells.x) && cy < int(cells.y)) {
+            tile[i] = still4.words[prevBase4 + uint(cy) * cells.x + uint(cx)].xy;
+        } else {
+            tile[i] = uvec2(0u);
+        }
+    }
+    barrier();
+
+    uint lx = ix & 7u;
+    uint ly = ix >> 3u;
+    uint cellX = gl_WorkGroupID.x * 8u + lx;
+    uint cellY = gl_WorkGroupID.y * 8u + ly;
+    if (cellX >= cells.x || cellY >= cells.y)
+        return;
+
+    uint cell = cells.x * cellY + cellX;
+    uvec4 before = still4.words[prevBase4 + cell];
+
+    if (((cellX ^ cellY ^ turn) & 1u) != 0u) {
+        still4.words[curBase4 + cell] = before;
+        return;
+    }
+
+    uvec4 seen = still4.words[seenBase4 + cell * 2u];
+    uvec4 more = still4.words[seenBase4 + cell * 2u + 1u];
+
+    uvec2 known[9];
+    uint baseIdx = ly * 10u + lx;
+    known[0] = tile[baseIdx + 0u];
+    known[1] = tile[baseIdx + 1u];
+    known[2] = tile[baseIdx + 2u];
+    known[3] = tile[baseIdx + 10u];
+    known[4] = tile[baseIdx + 11u];
+    known[5] = tile[baseIdx + 12u];
+    known[6] = tile[baseIdx + 20u];
+    known[7] = tile[baseIdx + 21u];
+    known[8] = tile[baseIdx + 22u];
+
+    uint rows[12], some[12], two[12], three[12], kept[12];
+    [[unroll]] for (uint i = 0u; i < 12u; i++) {
+        uint c = i < 2u ? 0u : (i > 9u ? 6u : 3u);
+        uint y = (i + 6u) & 7u;
+        uint shift = (y & 3u) * 8u;
+        uint wIdx = y >> 2u;
+        uint left  = (known[c + 0u][wIdx] >> shift) & 255u;
+        uint own   = (known[c + 1u][wIdx] >> shift) & 255u;
+        uint right = (known[c + 2u][wIdx] >> shift) & 255u;
+        uint row = (left >> 6u) | (own << 2u) | ((right & 3u) << 10u);
+        uint bef = row << 1u;
+        uint aft = row >> 1u;
+        rows[i] = row;
+        some[i] = row | bef | aft;
+        two[i] = (row & bef) | (row & aft) | (bef & aft);
+        three[i] = row & bef & aft;
+    }
+
+    kept[0] = 0u;
+    kept[11] = 0u;
+    [[unroll]] for (uint i = 1u; i < 11u; i++) {
+        uint a = some[i - 1u], b = some[i], c = some[i + 1u];
+        uint kept3 = rows[i] & (three[i - 1u] | three[i] | three[i + 1u] | (a & b & c)
+            | (two[i - 1u] & (b | c)) | (two[i] & (a | c)) | (two[i + 1u] & (a | b)));
+        kept[i] = kept3 | (kept3 << 1u) | (kept3 >> 1u);
+    }
+
+    uvec2 grown = uvec2(0u);
+    [[unroll]] for (uint i = 0u; i < 8u; i++) {
+        grown[i >> 2u] |= (((kept[i + 1u] | kept[i + 2u] | kept[i + 3u]) >> 2u) & 255u) << ((i & 3u) * 8u);
+    }
+
+    uvec2 shows = seen.xy & (seen.zw | grown);
+    still4.words[curBase4 + cell] = uvec4(
+        (shows & before.zw) | (before.xy & more.xy),
+        (shows & more.zw) | (before.zw & ~more.zw)
+    );
+}
