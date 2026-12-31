@@ -6,10 +6,13 @@
 
 这是 [FakeMichau/dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg) 的 AMD 原生 ACO 优化分支（当前同步至上游 **`build-36`**）。上游让游戏通过 OptiScaler 使用 Intel XeFG，最高支持 6× 插帧；本分支新增 **Dedicated ACO** 开关，在 Windows 原生 DirectX 12 下用面向 AMD GPU 专门编译的原生 ACO 内核替代网络与图像合成管线，进一步降低插帧 GPU 开销。
 
-### 核心特性（`v12-preview`）
+### 核心特性（`v13-preview`）
 
-- **RDNA4 全链路 Native ACO 加速**：覆盖光流/融合网络、MotionMap、`quarters` 四分之一格高精度边缘修复、HDR16 scRGB / HUD-less 直出，以及全套重构版 Cleaner UI（`tail-map-still`、`centre-blend`、`still-ui-grown`）。
-- **低开销 Cleaner UI 4 KB 位图快路径**：`still-ui-grown`（`10×10` LDS 缓存）生成 `≤ 4 KB` 的 L0 摘要位图，`tail-map-still` 复用 WMMA 空闲线程做无分支 `6×5` cell 预扫跳过空白区，并与 StemMap / U-Net 并行重叠。
+- **RDNA4 全链路 19 个 Native ACO 内核加速**：覆盖光流/融合网络、`16×16` 分组读 `MotionMap`、`GROUPED` `StemMap`、`quarters` 四分之一格高精度边缘修复、HDR16 scRGB / HUD-less 直出，以及**全套 5-pass 原生 ACO Cleaner UI**（`still-ui-detect`、`panels-detect`、`still-ui-known`、`panels-found`、`still-ui-grown`、`tail-map-still`、`centre-blend`，不再回退 HLSL DXIL 检测 pass）。
+- **低开销 `16×16` MotionMap + `d16` 打包 FP16 合成 + 4 KB 位图快路径**：
+  - `motion-map-noedge` 升级至 `16×16`（1 cell/thread）+ 256 线程合并加载 `18×18` LDS + 5 路/9 路分组读取（VGPR `72 → 48`）；`stem-map-whole` 同步无分支 9 路 `FlowOf` 与 64-bit 分组 `MapBuf2` 读取。
+  - `tail-map*` / `tail-map-still` 非 scRGB 路径启用打包 FP16 `d16` 采样/混合/写出与延迟掩码（6 路采样全并行在途，SDR/HDR10 实测 `72.1–72.4 dB` PSNR 肉眼无损）；16-bit HDR scRGB 路径保持全 FP32 100% 比特精确。
+  - `still-ui-grown`（`10×10` LDS 缓存）生成 `≤ 4 KB` L0 摘要位图，`tail-map-still` 复用 WMMA 空闲线程做无分支 `6×5` cell 预扫跳过空白区，并与 StemMap / U-Net 并行重叠。
 - **同步上游 `build-31` ~ `build-36` 全部画质与兼容修复**：
   - `Sharper edge` 边缘锐化（默认开启，已同步至 ACO MotionMap / StemMap）
   - Cleaner UI 面板邻域锚点防误判（防止亮墙/路面误判）与屏幕中央 3-pass 检测（防止移动标记与瞄准镜标线重影）
@@ -27,7 +30,7 @@ Dedicated ACO 需要 **Windows x64 和原生 DirectX 12**（需搭配 [OptiScale
 
 ## 快速上手
 
-**[下载最新预发布版（v12-preview）](https://github.com/Overclockers/XeFG-Native-ACO/releases/tag/v12-preview)**（或查看全部 [Releases](https://github.com/Overclockers/XeFG-Native-ACO/releases)）。RX 9000 与 RX 7900 共用主包 `XeFG-ACO-v12-preview-x64.zip`；如需回退至上一版，请使用同页提供的回滚包 `XeFG-ACO-v12-rollback-x64.zip`。首次使用请先按[上游教程](https://github.com/FakeMichau/dlssg-to-xefg#installing)在 OptiScaler v10 中配好 XeFG。请避开有反作弊保护的在线游戏。
+**[下载最新预发布版（v13-preview）](https://github.com/Overclockers/XeFG-Native-ACO/releases/tag/v13-preview)**（或查看全部 [Releases](https://github.com/Overclockers/XeFG-Native-ACO/releases)）。RX 9000 与 RX 7900 共用主包 `XeFG-ACO-v13-preview-x64.zip`；如需回退至上一版，请使用同页提供的回滚包 `XeFG-ACO-v13-rollback-x64.zip`。首次使用请先按[上游教程](https://github.com/FakeMichau/dlssg-to-xefg#installing)在 OptiScaler v10 中配好 XeFG。请避开有反作弊保护的在线游戏。
 
 1. 退出游戏，将原插件备份到游戏目录外，再用压缩包内的 `dlssg_to_xefg_intel_is_better.dll` 覆盖。相对于 `OptiScaler.ini`，路径通常为：
 
@@ -54,12 +57,15 @@ Dedicated ACO 需要 **Windows x64 和原生 DirectX 12**（需搭配 [OptiScale
 <details>
 <summary>性能与画面验证</summary>
 
-- **`v12-preview`（RX 9070 XT，上游 `build-36` + ACO Cleaner UI 4 KB 位图快路径）**：
-  - 正确性回归：通过 `4K SDR (SHARPER_EDGE=1/0)`、`4K SDR Overlay`、`4K HDR16 scRGB`、`4K HDR16 Overlay`、`1440p SDR`、`1440p Centre UI`、`4K CLEAN_UI=0` 全部离线验证（0 错误，HDR16 0 NaN/Inf）。
-  - 离线吞吐（12 轮 `AAAAABBABAAB`，默认 Cleaner UI 100% 对比 `v10-preview`）：
-    - `4K 4× Async`：FG 平均耗时降低 **2.30%**（`4.807 → 4.697 ms`，`later +4.23%`，`P95 +2.94%`）
-    - `1440p 4× Async`：FG 平均耗时降低 **2.05%**（`3.123 → 3.059 ms`）
-    - `4K 4× Idle`：FG 平均耗时降低 **0.51%**（`3.098 → 3.083 ms`）
+- **`v13-preview`（RX 9070 XT，上游 `build-36` + 16×16/GROUPED MotionMap&StemMap + 全 ACO Cleaner UI 检测 + 非 scRGB `d16` FP16 合成）**：
+  - 正确性回归：通过全部 8 组离线验证（`4K SDR SE=1/0`、`4K Overlay`、`4K HUD+UI`、`4K Native Quarters`、`4K CLEAN_UI=0`、`4K HDR16 scRGB`、`1440p Centre UI`），`4K HDR16 scRGB` **100% 逐位一致**，全部 10-bit 场景 **PSNR 72.14–72.43 dB**（`max_diff ≤ 2/1023`，`0` 错误）。
+  - 离线吞吐（12 轮 `AAAAABBABAAB`，默认 Cleaner UI 100% 对比 `v12-preview`）：
+    - `4K Native 4× Async (quarters=1)`：FG 平均耗时再降 **1.81%**（`4.665 → 4.581 ms`，`later +2.11%`，`batch +1.04%`）
+    - `4K Upscaled 4× Async`：FG 平均耗时再降 **1.02%**（`4.589 → 4.543 ms`，`later +1.74%`，`batch +0.73%`）
+    - `1440p Upscaled 4× Async`：FG 平均耗时再降 **0.98%**（`3.040 → 3.011 ms`，`later +1.54%`，`P95 +1.49%`）
+    - `4K HUD+UI 4× Async`：`later` 平均耗时再降 **1.89%**（`2.476 → 2.429 ms`）
+    - `4K Upscaled 4× Idle`：完全持平（`2.998 → 2.998 ms`，`-0.03%`）
+- **`v12-preview`（对比 `v10-preview`）**：`4K 4× Async` FG 平均耗时降低 **2.30%**（`4.807 → 4.697 ms`），`1440p 4× Async` 降低 **2.05%**，`4K 4× Idle` 降低 **0.51%**。
 - 历史基线参考：早期 [v4 回放测试](experiments/native-aco/results/aco-unified.md) 中 RX 9070 XT 的 480 份整图输出与上游逐位一致；下图为早期 R529 4K 离线吞吐基线（[测试说明](experiments/native-aco/results/round540-upstream-street.md)）：
 
 ![RX 9070 XT 早期 R529 离线吞吐基线](docs/assets/throughput-zh.svg)
