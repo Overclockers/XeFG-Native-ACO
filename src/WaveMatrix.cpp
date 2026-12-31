@@ -494,7 +494,8 @@ namespace
 		{
 			// Only the ordinary WMMA path can use an assumed layout. Never
 			// record it as a successful device test for native ELF import.
-			amdLayout = RealVendor::PciIds(device) == 0x1002744c ? AmdLayout::Rdna3 : AmdLayout::Rdna4;
+			const uint32_t pciIds = RealVendor::PciIds(device);
+			amdLayout = (pciIds == 0x1002744c || pciIds == 0x1002747e) ? AmdLayout::Rdna3 : AmdLayout::Rdna4;
 			Log::Info("Wave matrices: AMD intrinsics self-test off (DLSSG_TO_XEFG_WMMA_SELFTEST=0), {} assumed",
 				LayoutName(amdLayout));
 			return true;

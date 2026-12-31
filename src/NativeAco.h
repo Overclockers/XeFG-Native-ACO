@@ -14,6 +14,21 @@ namespace NativeAco
 	using Microsoft::WRL::ComPtr;
 	using WaveMatrix::AmdLayout;
 
+	inline bool IsRdna3Navi31(UINT deviceId)
+	{
+		return deviceId == 0x744c;
+	}
+
+	inline bool IsRdna3Navi32(UINT deviceId)
+	{
+		return deviceId == 0x747e;
+	}
+
+	inline bool IsRdna3DeviceId(UINT deviceId)
+	{
+		return IsRdna3Navi31(deviceId) || IsRdna3Navi32(deviceId);
+	}
+
 	inline bool IsRdna4Navi48(UINT deviceId)
 	{
 		return deviceId >= 0x7550 && deviceId <= 0x755f;
@@ -461,7 +476,7 @@ namespace NativeAco
 			FAILED(adapter->GetProperty(DXCoreAdapterProperty::DriverVersion, &version)) || !version ||
 			hw.vendorID != 0x1002)
 			return {};
-		const auto expected = hw.deviceID == 0x744c ? AmdLayout::Rdna3 :
+		const auto expected = IsRdna3DeviceId(hw.deviceID) ? AmdLayout::Rdna3 :
 			IsRdna4DeviceId(hw.deviceID) ? AmdLayout::Rdna4 : AmdLayout::None;
 		if (expected == AmdLayout::None) return {};
 #ifdef XEFG_ACO_P0
