@@ -5498,7 +5498,7 @@ namespace
 		return true;
 	}
 
-	bool DispatchTailCompose(Recording& r, D3D12_GPU_DESCRIPTOR_HANDLE output, bool hudlessCompose = false, bool keepTailForClean = false, bool scrgbOutput = false)
+	bool DispatchTailCompose(Recording& r, D3D12_GPU_DESCRIPTOR_HANDLE output, bool hudlessCompose = false, bool keepTailForClean = false, bool scrgbOutput = false, ID3D12Resource* destResource = nullptr)
 	{
 		auto& t = r.tail;
 		if (t.pso) r.diagTailReason = !t.transition.Transition.pResource ? "no-tail-transition" :
@@ -5548,7 +5548,9 @@ namespace
 		const bool runCentre = stillCompose && !scrgbOutput && CurrentPort().centreMade &&
 			CurrentPort().acoCentreBlend.pso && CurrentPort().acoCentreBlend.root &&
 			r.stillUi.centre.side && Descriptor(r, Srv, 0).ptr;
-		const UINT keepTail = (((keepTailForClean || runCentre) && !hudlessCompose) ? 1u : auditKeepTail) |
+		const UINT fullKeepTail = ((keepTailForClean && !hudlessCompose) ? 1u : auditKeepTail);
+		const UINT centreKeepTail = (runCentre && !hudlessCompose && !fullKeepTail) ? (1u << 17u) : 0u;
+		const UINT keepTail = fullKeepTail | centreKeepTail |
 			(r.mapped && r.quarters ? 2u : 0u) |
 			(stillCompose ? ((r.stillUi.strength & 255u) << 8u) | (r.stillUi.overlay ? (1u << 16u) : 0u) : 0u);
 		auto& pipe = (r.mapped && activeMapTail.pso) ? activeMapTail :
@@ -5670,7 +5672,7 @@ namespace
 				(r.stillUi.overlay ? 1u : 0u) | (r.quarters ? 2u : 0u), // DW 28: flags
 				0u, 0u, 0u, 0u, 0u,                      // DW 29..33: pad
 			};
-			UavBarrier(r.list);
+			UavBarrier(r.list, destResource);
 			setRootSignature(r.list, port.acoCentreBlend.root.Get());
 			setPipelineState(r.list, port.acoCentreBlend.pso.Get());
 			setTable(r.list, 0, Descriptor(r.stem, Srv, 0));
@@ -6065,7 +6067,7 @@ namespace
 			r.args.size() > 2 ? D3D12_GPU_DESCRIPTOR_HANDLE{r.args[2].value} : D3D12_GPU_DESCRIPTOR_HANDLE{};
 		const D3D12_GPU_DESCRIPTOR_HANDLE targetOutput = view.ptr ? view : fallbackOutput;
 		const bool scrgbDirectDispatch = scrgbTarget && view.ptr != 0;
-		const bool dispatchedFused = full && DispatchTailCompose(r, targetOutput, hudlessCompose, false, scrgbDirectDispatch);
+		const bool dispatchedFused = full && DispatchTailCompose(r, targetOutput, hudlessCompose, false, scrgbDirectDispatch, view.ptr ? target : nullptr);
 		if (dispatchedFused && r.mapped)
 			ran |= NetworkPort::RanSharp;
 		if (!dispatchedFused)

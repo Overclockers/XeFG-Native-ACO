@@ -36,7 +36,7 @@ layout(push_constant, std430) uniform Args {
     Filters filters;     // DW 2..3
     Quant quant;         // DW 4..5
     uint lowPitch;       // DW 6
-    uint keepTail;       // DW 7: bit 0 = store tailOutput, bit 1 = quarters, bits 8..15 = strength %, bit 16 = overlay
+    uint keepTail;       // DW 7: bit 0 = store tailOutput, bit 1 = quarters, bits 8..15 = strength %, bit 16 = overlay, bit 17 = store tailOutput only inside centre square
     MotionMap motionMap; // DW 8..9
     uint flowWidth;      // DW 10
     float flowScale;     // DW 11
@@ -649,8 +649,23 @@ void main() {
     uvec2 p1Lo = subgroupShuffleXor(packed[1], 16u);
     uvec4 myVal = (halfWave == 0u) ? uvec4(packed[0], p0Hi) : uvec4(p1Lo, packed[1]);
     ivec2 myHalf = base + ivec2(col, row + int(halfWave));
-    if ((keepTail & 1u) != 0u && myHalf.x < int(width) && myHalf.y < int(height))
-        imageStore(tailOutput, myHalf, myVal);
+    if (myHalf.x < int(width) && myHalf.y < int(height)) {
+        bool writeTail = (keepTail & 1u) != 0u;
+        if (!writeTail && (keepTail & (1u << 17u)) != 0u) {
+            uvec2 outSize = 2u * halfSize;
+            uint side = ((outSize.y * 8u / 45u + 32u) / 64u) * 64u;
+            side = side < 128u ? ((outSize.y >= 256u && outSize.x >= 256u) ? 128u : 0u)
+                               : (side > outSize.x ? 0u : side);
+            if (side != 0u) {
+                uvec2 hFrom = (((outSize - side) >> 1u) & ~1u) >> 1u;
+                uvec2 hEnd = hFrom + (side >> 1u);
+                writeTail = all(greaterThanEqual(uvec2(myHalf), hFrom)) &&
+                            all(lessThan(uvec2(myHalf), hEnd));
+            }
+        }
+        if (writeTail)
+            imageStore(tailOutput, myHalf, myVal);
+    }
 
     ivec2 fullBase = 2 * myHalf;
     if (fullBase.x < int(2u * width) && fullBase.y < int(2u * height)) {
