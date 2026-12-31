@@ -6,8 +6,10 @@
 
 这是 [FakeMichau/dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg) 的 AMD 原生 ACO 优化分支（当前同步至上游 **`build-36`**）。上游让游戏通过 OptiScaler 使用 Intel XeFG，最高支持 6× 插帧；本分支新增 **Dedicated ACO** 开关，在 Windows 原生 DirectX 12 下用面向 AMD GPU 专门编译的原生 ACO 内核替代网络与图像合成管线，进一步降低插帧 GPU 开销。
 
-### 核心特性（`v13-preview`）
+### 核心特性（`v14-preview`）
 
+- **RDNA3 新增 Navi 32（RX 7700 XT / 7800 XT，`1002:747E`）Dedicated ACO 支持**：将 `1002:747E` 接入 `gfx1100` RDNA3 ACO 路径（首次启用自动运行 `740 clear` + `792 WMMA` 硬件自检），经 RX 7700 XT 实机验证可稳定加速 U-Net 网络（实测插帧耗时再降约 6%）。
+- **RDNA4 `HUD+UI` 中心裁剪写出 + 定向 UAV 屏障**：当游戏提供 HUD-less 且开启 UI 插帧时，`tail-map-still` 仅写出中心方框区域至 `tailOutput`（消除 98.2% 无效 VRAM 写出，4K 4× 每实帧省 ~98 MB 写流量），并将 `centre-blend` 前的全局 UAV 屏障收敛为定向输出纹理屏障；100% 比特精确（`inf dB`），4K HUD+UI 4× Async 平均再快 `0.89%`，1440p HUD+UI `later`/`P95` 再快 `0.84%–0.97%`。
 - **RDNA4 全链路 19 个 Native ACO 内核加速**：覆盖光流/融合网络、`16×16` 分组读 `MotionMap`、`GROUPED` `StemMap`、`quarters` 四分之一格高精度边缘修复、HDR16 scRGB / HUD-less 直出，以及**全套 5-pass 原生 ACO Cleaner UI**（`still-ui-detect`、`panels-detect`、`still-ui-known`、`panels-found`、`still-ui-grown`、`tail-map-still`、`centre-blend`，不再回退 HLSL DXIL 检测 pass）。
 - **低开销 `16×16` MotionMap + `d16` 打包 FP16 合成 + 4 KB 位图快路径**：
   - `motion-map-noedge` 升级至 `16×16`（1 cell/thread）+ 256 线程合并加载 `18×18` LDS + 5 路/9 路分组读取（VGPR `72 → 48`）；`stem-map-whole` 同步无分支 9 路 `FlowOf` 与 64-bit 分组 `MapBuf2` 读取。
@@ -26,11 +28,11 @@
 Dedicated ACO 需要 **Windows x64 和原生 DirectX 12**（需搭配 [OptiScaler v10](https://github.com/optiscaler/OptiScaler-nightly/releases)）。
 
 - **RX 9000 系列（RDNA4，`1002:755x` / `1002:759x`）**：完整支持 2×–6× 全链路 Native ACO（含 MotionMap、`quarters`、Cleaner UI、`Sharper edge`、HDR16 scRGB、HUD-less 及常见缩放分辨率）。新卡或新驱动首次启用会自动运行 `740` + `792` GPU 安全自检。
-- **RX 7900 系列（RDNA3，`1002:744C`）**：实验性支持 2×–6× Dedicated ACO，含可选 `Tail fusion` 与 `Direct output`（详见[支持范围与回放结果](experiments/native-aco/results/navi31-layout.md)、[尾部融合说明](experiments/native-aco/results/navi31-tail.md)）。建议离线验证后再长期启用。
+- **RX 7900 / 7800 / 7700 系列（RDNA3，Navi 31 `1002:744C` & Navi 32 `1002:747E`）**：实验性支持 2×–6× Dedicated ACO（需搭配受识别的 XeFG `1.3.1` 运行库），首次启用自动运行 `740` + `792` GPU 安全自检，含可选 `Tail fusion` 与 `Direct output`（详见[支持范围与回放结果](experiments/native-aco/results/navi31-layout.md)、[尾部融合说明](experiments/native-aco/results/navi31-tail.md)）。建议离线验证后再长期启用。
 
 ## 快速上手
 
-**[下载最新预发布版（v13-preview）](https://github.com/Overclockers/XeFG-Native-ACO/releases/tag/v13-preview)**（或查看全部 [Releases](https://github.com/Overclockers/XeFG-Native-ACO/releases)）。RX 9000 与 RX 7900 共用主包 `XeFG-ACO-v13-preview-x64.zip`；如需回退至上一版，请使用同页提供的回滚包 `XeFG-ACO-v13-rollback-x64.zip`。首次使用请先按[上游教程](https://github.com/FakeMichau/dlssg-to-xefg#installing)在 OptiScaler v10 中配好 XeFG。请避开有反作弊保护的在线游戏。
+**[下载最新预发布版（v14-preview）](https://github.com/Overclockers/XeFG-Native-ACO/releases/tag/v14-preview)**（或查看全部 [Releases](https://github.com/Overclockers/XeFG-Native-ACO/releases)）。RX 9000 与 RX 7900/7800/7700 共用主包 `XeFG-ACO-v14-preview-x64.zip`；如需回退至上一版，请使用同页提供的回滚包 `XeFG-ACO-v14-rollback-x64.zip`。首次使用请先按[上游教程](https://github.com/FakeMichau/dlssg-to-xefg#installing)在 OptiScaler v10 中配好 XeFG。请避开有反作弊保护的在线游戏。
 
 1. 退出游戏，将原插件备份到游戏目录外，再用压缩包内的 `dlssg_to_xefg_intel_is_better.dll` 覆盖。相对于 `OptiScaler.ini`，路径通常为：
 
@@ -57,6 +59,13 @@ Dedicated ACO 需要 **Windows x64 和原生 DirectX 12**（需搭配 [OptiScale
 <details>
 <summary>性能与画面验证</summary>
 
+- **`v14-preview`（RDNA4 HUD+UI 中心裁剪写出 + 定向 UAV 屏障 + Navi 32 放行）**：
+  - RX 9070 XT 正确性回归：与 `v13-preview` 对比全场景 **100% 比特精确（`inf dB`）**，`0` 错误；离线吞吐（12 轮 `AAAAABBABAAB`）：
+    - `4K HUD+UI 4× Async`：FG 平均耗时再降 **0.89%**（`4.554 → 4.513 ms`，`first +1.57%`，`P95 +1.07%`）
+    - `4K HUD+UI 4× Idle`：FG 平均耗时再降 **0.37%**（`3.068 → 3.056 ms`）
+    - `1440p HUD+UI 4× Async`：FG 平均耗时再降 **0.48%**（`3.036 → 3.021 ms`，`later +0.84%`，`P95 +0.97%`）
+    - `4K Upscaled 4× Async`（非 HUD+UI 对照组）：噪声内持平（`-0.18%`，`later +0.13%`）
+  - RX 7700 XT（`1002:747E`，驱动 `32.0.32031.5009`，1440p 6× 实机）：通过 `740 clear` + `792 WMMA` 自检，插帧 GPU 耗时 `6.30–6.37 → 5.94–5.96 ms`（约 **+6%**）。
 - **`v13-preview`（RX 9070 XT，上游 `build-36` + 16×16/GROUPED MotionMap&StemMap + 全 ACO Cleaner UI 检测 + 非 scRGB `d16` FP16 合成）**：
   - 正确性回归：通过全部 8 组离线验证（`4K SDR SE=1/0`、`4K Overlay`、`4K HUD+UI`、`4K Native Quarters`、`4K CLEAN_UI=0`、`4K HDR16 scRGB`、`1440p Centre UI`），`4K HDR16 scRGB` **100% 逐位一致**，全部 10-bit 场景 **PSNR 72.14–72.43 dB**（`max_diff ≤ 2/1023`，`0` 错误）。
   - 离线吞吐（12 轮 `AAAAABBABAAB`，默认 Cleaner UI 100% 对比 `v12-preview`）：

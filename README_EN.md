@@ -6,8 +6,10 @@
 
 This AMD-focused fork of [FakeMichau/dlssg-to-xefg](https://github.com/FakeMichau/dlssg-to-xefg) (currently synced to upstream **`build-36`**) adds a **Dedicated ACO** switch. Upstream brings Intel XeFG to OptiScaler at up to 6× frame generation; this fork replaces the neural network and image composition passes with GPU kernels compiled specifically via ACO for select AMD GPUs on native Windows DirectX 12 to further reduce frame-generation overhead.
 
-### Highlights (`v13-preview`)
+### Highlights (`v14-preview`)
 
+- **Navi 32 (`RX 7700 XT / 7800 XT`, PCI `1002:747E`) Dedicated ACO Support**: Admits `1002:747E` into the existing `gfx1100` RDNA3 ACO path (with automatic `740 clear` + `792 WMMA` hardware self-tests on first use). Verified on real RX 7700 XT hardware (~6% lower GPU frame-gen time).
+- **RDNA4 `HUD+UI` Centre-Cropped `tailOutput` Store + Targeted UAV Barrier**: When HUD-less input and UI interpolation (`runCentre`) are active, `tail-map-still` restricts `tailOutput` writes strictly to the centre square (eliminating 98.2% of wasted VRAM writes, saving ~98 MB/real-frame at 4K 4×) and narrows the UAV barrier before `centre-blend` to the output resource. 100% bit-exact (`inf dB`), improving 4K HUD+UI 4× Async FG mean by `0.89%` and 1440p HUD+UI `later`/`P95` by `0.84%–0.97%`.
 - **Full 19-ELF Native ACO Pipeline on RDNA4**: Covers optical-flow and fusion networks, `16×16` grouped-read `MotionMap`, `GROUPED` `StemMap`, `quarters` sub-cell edge repair, HDR16 scRGB / HUD-less direct output, and the **complete 5-pass Native ACO Cleaner UI pipeline** (`still-ui-detect`, `panels-detect`, `still-ui-known`, `panels-found`, `still-ui-grown`, `tail-map-still`, `centre-blend` — zero HLSL DXIL Cleaner UI detection passes remaining on RDNA4).
 - **`16×16` MotionMap + `d16` Packed FP16 Composition + 4 KB Bitmap Fast Path**:
   - `motion-map-noedge` upgraded to `16×16` (1 cell/thread) with 256-thread coalesced `18×18` LDS loads and grouped 5-way/9-way reads (VGPR `72 → 48`); `stem-map-whole` adopts branchless 9-way `FlowOf` and 64-bit grouped `MapBuf2` reads.
@@ -26,11 +28,11 @@ This AMD-focused fork of [FakeMichau/dlssg-to-xefg](https://github.com/FakeMicha
 Dedicated ACO requires **Windows x64 and native DirectX 12** with [OptiScaler v10](https://github.com/optiscaler/OptiScaler-nightly/releases).
 
 - **RX 9000 series (RDNA4, `1002:755x` / `1002:759x`)**: Full 2×–6× Native ACO support (MotionMap, `quarters`, Cleaner UI, `Sharper edge`, HDR16 scRGB, HUD-less, and upscaled inputs). Unverified SKUs or new drivers automatically run a `740` + `792` GPU safety self-test on first use.
-- **RX 7900 series (RDNA3, `1002:744C`)**: Experimental 2×–6× Dedicated ACO with optional `Tail fusion` and `Direct output` (see [layout results](experiments/native-aco/results/navi31-layout.md) and [tail fusion notes](experiments/native-aco/results/navi31-tail.md)). Test offline first.
+- **RX 7900 / 7800 / 7700 series (RDNA3, Navi 31 `1002:744C` & Navi 32 `1002:747E`)**: Experimental 2×–6× Dedicated ACO (requires a recognized XeFG `1.3.1` runtime), running automatic `740` + `792` GPU safety self-tests on first use, with optional `Tail fusion` and `Direct output` (see [layout results](experiments/native-aco/results/navi31-layout.md) and [tail fusion notes](experiments/native-aco/results/navi31-tail.md)). Test offline first.
 
 ## Quick start
 
-**[Download the latest preview (v13-preview)](https://github.com/Overclockers/XeFG-Native-ACO/releases/tag/v13-preview)** (or browse all [Releases](https://github.com/Overclockers/XeFG-Native-ACO/releases)). Both RX 9000 and RX 7900 use `XeFG-ACO-v13-preview-x64.zip`; if you need to revert to the prior release, use `XeFG-ACO-v13-rollback-x64.zip` from the same release page. Follow [upstream’s installation guide](https://github.com/FakeMichau/dlssg-to-xefg#installing) for OptiScaler v10 first and avoid online games protected by anti-cheat.
+**[Download the latest preview (v14-preview)](https://github.com/Overclockers/XeFG-Native-ACO/releases/tag/v14-preview)** (or browse all [Releases](https://github.com/Overclockers/XeFG-Native-ACO/releases)). RX 9000 and RX 7900/7800/7700 share `XeFG-ACO-v14-preview-x64.zip`; if you need to revert to the prior release, use `XeFG-ACO-v14-rollback-x64.zip` from the same release page. Follow [upstream’s installation guide](https://github.com/FakeMichau/dlssg-to-xefg#installing) for OptiScaler v10 first and avoid online games protected by anti-cheat.
 
 1. Exit the game, back up the original DLL outside the game directory, and replace it with `dlssg_to_xefg_intel_is_better.dll` from the archive. Relative to `OptiScaler.ini`, the usual path is:
 
@@ -57,6 +59,13 @@ Dedicated ACO requires **Windows x64 and native DirectX 12** with [OptiScaler v1
 <details>
 <summary>Performance and image checks</summary>
 
+- **`v14-preview` (RDNA4 HUD+UI centre-cropped `tailOutput` + targeted UAV barrier + Navi 32 support)**:
+  - RX 9070 XT correctness: **100% bit-exact (`inf dB`)** vs `v13-preview` across all tested cases (0 errors); offline throughput (12-run `AAAAABBABAAB`):
+    - `4K HUD+UI 4× Async`: FG mean **−0.89%** (`4.554 → 4.513 ms`, `first −1.57%`, `P95 −1.07%`)
+    - `4K HUD+UI 4× Idle`: FG mean **−0.37%** (`3.068 → 3.056 ms`)
+    - `1440p HUD+UI 4× Async`: FG mean **−0.48%** (`3.036 → 3.021 ms`, `later −0.84%`, `P95 −0.97%`)
+    - `4K Upscaled 4× Async` (non-HUD+UI control): parity (`+0.18%` within `0.016 ms` noise, `later −0.13%`)
+  - RX 7700 XT (`1002:747E`, driver `32.0.32031.5009`, 1440p 6× in-game): passed `740 clear` + `792 WMMA` self-tests, GPU frame-gen time `6.30–6.37 → 5.94–5.96 ms` (~**+6%**).
 - **`v13-preview` (RX 9070 XT, upstream `build-36` + 16×16/GROUPED MotionMap&StemMap + full ACO Cleaner UI detection + non-scRGB `d16` FP16 compose)**:
   - Correctness regression: Passed all 8 offline checks (`4K SDR SE=1/0`, `4K Overlay`, `4K HUD+UI`, `4K Native Quarters`, `4K CLEAN_UI=0`, `4K HDR16 scRGB`, `1440p Centre UI`); `4K HDR16 scRGB` is **100% bit-exact**, and all 10-bit SDR/HDR10 cases measure **72.14–72.43 dB PSNR** (`max_diff ≤ 2/1023`, 0 errors).
   - Offline throughput (12-run `AAAAABBABAAB`, default Cleaner UI 100% vs `v12-preview`):
